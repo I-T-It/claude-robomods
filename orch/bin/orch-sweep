@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# orch-sweep: removes the worktrees and local branches of finished PRs. Git and gh only.
+#
+#   orch-sweep [--dry-run]
+#
+# Run it from any worktree of the repo. It asks gh for every PR once, then:
+#   worktrees: removes one when its branch's PR is merged or closed (and no PR for it is open),
+#     the worktree has no uncommitted or untracked files, and its commits are all in the PR's head.
+#     Keeps it, and says why, for an open PR, a locked worktree, no PR, or the directory you are in.
+#     Lists it as "ask" when the PR is done but something would be lost: uncommitted files, commits
+#     the PR does not have, a detached HEAD, a directory git cannot read.
+#   branches: deletes a local branch whose PR is merged or closed, that no worktree has checked out and
+#     whose tip is in the PR's head. The default branch is never touched.
+#   covered branches: a branch with no PR of its own whose name contains "--" is covered by the PR of the part
+#     before the first "--" (an upgrade's group branches a--pkg and split branches a--pkg--area). While that PR is
+#     open it is kept. Once the PR is merged or closed, the same rules apply, except that "its commits are all in the
+#     PR's head" means: every commit of the branch since its merge base with the PR's head, merges and wip(deps):
+#     commits left out, has its subject among the commits the PR's head gained since then (the PR carries the work
+#     under new SHAs). With no PR for the part before "--", the branch counts as having no PR.
+#
+# --dry-run prints what it would do and changes nothing. Remote branches are never touched.
+# Exit 0 after a sweep (read the "ask" lines), 2 when it cannot judge (no gh, gh failed).
+
+set -uo pipefail
+
+usage() {
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'
+}
+
+die() {
+  printf 'orch-sweep: %s\n' "$*" >&2
+  exit 2
+}
+
+dry=0
+case "${1:-}" in
+  --dry-run) dry=1 ;;
+  -h | --help) usage; exit 0 ;;
+  "") ;;
+  *) die "unknown argument $1 (--help for usage)" ;;
+esac
+
+command -v git >/dev/null || die "git is not on the PATH"
+command -v gh >/dev/null || die "gh is not on the PATH"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git checkout"
+
+paths=() branches=() locks=()
+index=-1
+while IFS= read -r line; do
+  case "$line" in
+    "worktree "*) index=$((index + 1)); paths[index]="${line#worktree }"; branches[index]=""; locks[index]="" ;;
+    "branch "*) branches[index]="${line#branch refs/heads/}" ;;
+    "locked"*) locks[index]="locked" ;;
+  esac
+done < <(git worktree list --porcelain)
+((index >= 0)) || die "git lists no worktrees"
+root="${paths[0]}"
+
+default_branch="$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"
+default_branch="${default_branch#origin/}"
+
+pr_table="$(gh pr list --state all --limit 1000 \
+  --json number,state,headRefName,headRefOid,isCrossRepository \
+  -q '.[] | select(.isCrossRepository | not) | [.number, .state, .headRefName, .headRefOid] | @tsv')" \
+  || die "gh could not list the PRs; nothing was judged or removed"
+
+declare -A open_pr=() done_pr=() done_state=() done_oid=()
+while IFS=$'\t' read -r number state ref oid; do
+  [[ -n "$number" ]] || continue
+  if [[ "$state" == "OPEN" ]]; then
+    open_pr[$ref]="$number"
+  elif [[ "$state" == "MERGED" || "$state" == "CLOSED" ]]; then
+    if [[ -z "${done_pr[$ref]:-}" ]] || ((number > done_pr[$ref])); then
+      done_pr[$ref]="$number"
+      done_state[$ref]="$state"
+      done_oid[$ref]="$oid"
+    fi
+  fi
+done <<<"$pr_table"
+
+if ((dry)); then remove_word="would remove"; else remove_word="removed"; fi
+removed_worktrees=0 removed_branches=0 kept=0 asks=0 branches_without_pr=0
+declare -A checked_out=()
+
+# True when the commit is the PR's head or one of its ancestors, so deleting it loses nothing.
+# A merged PR's branch is often gone from the remote, so fetch GitHub's own ref for it once.
+in_pr_head() {
+  local tip="$1" branch="$2" oid="${done_oid[$2]}"
+  [[ "$tip" == "$oid" ]] && return 0
+  if ! git -C "$root" cat-file -e "$oid^{commit}" 2>/dev/null; then
+    git -C "$root" fetch -q origin "refs/pull/${done_pr[$branch]}/head" 2>/dev/null
+  fi
+  git -C "$root" merge-base --is-ancestor "$tip" "$oid" 2>/dev/null
+}
+
+# covered <branch>: sets cover_parent to the part of the name before the first "--" and succeeds when the branch has no
+# PR of its own and that part has one (open, merged or closed).
+cover_parent=""
+covered() {
+  local branch="$1" parent="${1%%--*}"
+  cover_parent=""
+  [[ -z "${open_pr[$branch]:-}${done_pr[$branch]:-}" && "$branch" == *--* && -n "$parent" ]] || return 1
+  [[ -n "${open_pr[$parent]:-}${done_pr[$parent]:-}" ]] || return 1
+  cover_parent="$parent"
+}
+
+# covered_missing <tip> <parent>: for a branch covered by the merged or closed PR of <parent>, sets missing_why to "" when
+# every one of its commits since the merge base with the PR's head has its subject among the commits the head gained
+# since then, else to the reason (the subjects it lacks, or why it cannot be judged). Merges and wip(deps): commits
+# are not counted. A merged PR's branch is often gone from the remote, so fetch GitHub's own ref for it once.
+missing_why=""
+covered_missing() {
+  local tip="$1" parent="$2" oid="${done_oid[$2]}" base landed subject lacking=""
+  missing_why=""
+  if ! git -C "$root" cat-file -e "$oid^{commit}" 2>/dev/null; then
+    git -C "$root" fetch -q origin "refs/pull/${done_pr[$parent]}/head" 2>/dev/null
+  fi
+  if ! base="$(git -C "$root" merge-base "$tip" "$oid" 2>/dev/null)"; then
+    missing_why="it has no common history with the head of PR #${done_pr[$parent]}, which may not be fetched"
+    return
+  fi
+  landed="$(git -C "$root" log --no-merges --format=%s "$base..$oid")"
+  while IFS= read -r subject; do
+    [[ -n "$subject" && "$subject" != "wip(deps):"* ]] || continue
+    grep -qxF -- "$subject" <<<"$landed" || lacking+="${lacking:+; }$subject"
+  done < <(git -C "$root" log --no-merges --format=%s "$base..$tip")
+  [[ -z "$lacking" ]] || missing_why="it has commits the PR's head does not (by subject): $lacking"
+}
+
+keep() {
+  kept=$((kept + 1))
+  printf 'kept   %s\n' "$*"
+}
+
+ask() {
+  asks=$((asks + 1))
+  printf 'ask    %s\n' "$*"
+}
+
+for ((i = 1; i <= index; i++)); do
+  path="${paths[i]}" branch="${branches[i]}"
+  [[ -n "$branch" ]] && checked_out[$branch]="$path"
+  if [[ -n "${locks[i]}" ]]; then
+    keep "worktree $path${branch:+ ($branch)}: locked, an agent may still be running"
+    continue
+  fi
+  if [[ "$PWD/" == "$path/"* ]]; then
+    keep "worktree $path${branch:+ ($branch)}: this shell is inside it"
+    continue
+  fi
+  if [[ -z "$branch" ]]; then
+    ask "worktree $path: detached HEAD, no branch to look up a PR for"
+    continue
+  fi
+  pr_branch="$branch" cover=0
+  if covered "$branch"; then pr_branch="$cover_parent" cover=1; fi
+  if [[ -n "${open_pr[$pr_branch]:-}" ]]; then
+    if ((cover)); then
+      keep "worktree $path ($branch): covered by open PR #${open_pr[$pr_branch]}"
+    else
+      keep "worktree $path ($branch): PR #${open_pr[$pr_branch]} is open"
+    fi
+    continue
+  fi
+  if [[ -z "${done_pr[$pr_branch]:-}" ]]; then
+    keep "worktree $path ($branch): no PR found for the branch"
+    continue
+  fi
+
+  if ((cover)); then label="covered by #${done_pr[$pr_branch]}"; else label="PR #${done_pr[$pr_branch]} ${done_state[$pr_branch],,}"; fi
+  if ! status="$(git -C "$path" status --porcelain 2>&1)"; then
+    ask "worktree $path ($branch): $label, but git cannot read it: $(head -n1 <<<"$status"). Try git worktree prune"
+    continue
+  fi
+  if [[ -n "$status" ]]; then
+    ask "worktree $path ($branch): $label, but $(grep -c . <<<"$status") uncommitted or untracked file(s)"
+    continue
+  fi
+  tip="$(git -C "$path" rev-parse HEAD)"
+  if ((cover)); then
+    covered_missing "$tip" "$pr_branch"
+    if [[ -n "$missing_why" ]]; then
+      ask "worktree $path ($branch): $label, but $missing_why"
+      continue
+    fi
+  elif ! in_pr_head "$tip" "$branch"; then
+    ask "worktree $path ($branch): $label, but it has commits the PR's head does not"
+    continue
+  fi
+
+  if ((dry)); then
+    printf '%s worktree %s (%s): %s\n' "$remove_word" "$path" "$branch" "$label"
+  elif message="$(git -C "$root" worktree remove "$path" 2>&1)"; then
+    printf '%s worktree %s (%s): %s\n' "$remove_word" "$path" "$branch" "$label"
+  else
+    ask "worktree $path ($branch): $label, but git would not remove it: $(head -n1 <<<"$message")"
+    continue
+  fi
+  removed_worktrees=$((removed_worktrees + 1))
+  unset "checked_out[$branch]"
+done
+
+# The root checkout's own branch, if it has one, is checked out too.
+[[ -n "${branches[0]}" ]] && checked_out[${branches[0]}]="$root"
+
+while IFS= read -r branch; do
+  [[ -n "$branch" ]] || continue
+  [[ "$branch" == "$default_branch" || "$branch" == main || "$branch" == master ]] && continue
+  if [[ -n "${checked_out[$branch]:-}" ]]; then
+    continue
+  fi
+  pr_branch="$branch" cover=0
+  if covered "$branch"; then pr_branch="$cover_parent" cover=1; fi
+  if [[ -n "${open_pr[$pr_branch]:-}" ]]; then
+    if ((cover)); then
+      keep "branch $branch: covered by open PR #${open_pr[$pr_branch]}"
+    else
+      keep "branch $branch: PR #${open_pr[$pr_branch]} is open"
+    fi
+    continue
+  fi
+  if [[ -z "${done_pr[$pr_branch]:-}" ]]; then
+    branches_without_pr=$((branches_without_pr + 1))
+    continue
+  fi
+  if ((cover)); then label="covered by #${done_pr[$pr_branch]}"; else label="PR #${done_pr[$pr_branch]} ${done_state[$pr_branch],,}"; fi
+  tip="$(git -C "$root" rev-parse "refs/heads/$branch")"
+  if ((cover)); then
+    covered_missing "$tip" "$pr_branch"
+    if [[ -n "$missing_why" ]]; then
+      ask "branch $branch: $label, but $missing_why"
+      continue
+    fi
+  elif ! in_pr_head "$tip" "$branch"; then
+    ask "branch $branch: $label, but it has commits the PR's head does not"
+    continue
+  fi
+  if ((dry)); then
+    printf '%s branch %s: %s\n' "$remove_word" "$branch" "$label"
+  elif message="$(git -C "$root" branch -D "$branch" 2>&1)"; then
+    printf '%s branch %s: %s\n' "$remove_word" "$branch" "$label"
+  else
+    ask "branch $branch: $label, but git would not delete it: $(head -n1 <<<"$message")"
+    continue
+  fi
+  removed_branches=$((removed_branches + 1))
+done < <(git -C "$root" for-each-ref --format='%(refname:short)' refs/heads)
+
+((branches_without_pr == 0)) || printf 'kept   %d local branch(es) without any PR\n' "$branches_without_pr"
+printf 'orch-sweep%s: %s %d worktree(s) and %d branch(es); kept %d; %d to ask about\n' \
+  "$( ((dry)) && printf ' (dry run)')" "$remove_word" "$removed_worktrees" "$removed_branches" "$kept" "$asks"

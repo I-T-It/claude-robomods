@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# orch-gate: the commit gate of the orch mod.
+#
+#   orch-gate <pr> [--head <ref>]
+#   orch-gate --base <branch> [<body-file>|-] [--head <ref>]
+#
+# Fetches the base, then checks the commits in origin/<base>..<head> (head defaults to HEAD) for
+#   1. a trailer anywhere in the message (Co-Authored-By, Claude-Session, "Generated with"),
+#   2. any body beyond the subject line,
+# and the PR body for the trailers from 1.
+#
+# With a PR number the base and body come from gh. Before the PR exists, pass the base branch and,
+# optionally, the file with the body you are about to give `gh pr create` (- reads stdin).
+#
+# Prints every hit and exits 1. A clean run prints one line and exits 0. Exit 2 is a usage or tooling
+# error (a PR gh cannot find, a missing ref): never read it as clean.
+
+set -uo pipefail
+
+PATTERN='co-authored-by|claude-session|generated with'
+
+usage() {
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'
+}
+
+die() {
+  printf 'orch-gate: %s\n' "$*" >&2
+  exit 2
+}
+
+pr="" base="" head="HEAD" body="" have_body=0
+positional=()
+while (($#)); do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --base) [[ -n "${2:-}" ]] || die "--base needs a branch"; base="$2"; shift 2 ;;
+    --head) [[ -n "${2:-}" ]] || die "--head needs a ref"; head="$2"; shift 2 ;;
+    -) positional+=("$1"); shift ;;
+    -*) die "unknown option $1 (--help for usage)" ;;
+    *) positional+=("$1"); shift ;;
+  esac
+done
+
+command -v git >/dev/null || die "git is not on the PATH"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git checkout"
+
+if [[ -n "$base" ]]; then
+  ((${#positional[@]} <= 1)) || die "--base takes at most one body file"
+  if ((${#positional[@]} == 1)); then
+    if [[ "${positional[0]}" == "-" ]]; then
+      body="$(cat)"
+    else
+      [[ -r "${positional[0]}" ]] || die "cannot read body file ${positional[0]}"
+      body="$(<"${positional[0]}")"
+    fi
+    have_body=1
+  fi
+else
+  ((${#positional[@]} == 1)) && [[ "${positional[0]}" =~ ^[0-9]+$ ]] || die "give a PR number, or --base <branch> (--help for usage)"
+  pr="${positional[0]}"
+  command -v gh >/dev/null || die "gh is not on the PATH"
+  base="$(gh pr view "$pr" --json baseRefName -q .baseRefName)" || die "gh could not read PR #$pr"
+  [[ -n "$base" ]] || die "PR #$pr has no base branch"
+  body="$(gh pr view "$pr" --json body -q .body)" || die "gh could not read the body of PR #$pr"
+  have_body=1
+fi
+
+git fetch -q origin "$base" || die "could not fetch origin/$base"
+if [[ "$head" == origin/* ]]; then
+  git fetch -q origin "${head#origin/}" || die "could not fetch $head"
+fi
+git rev-parse --verify -q "origin/$base^{commit}" >/dev/null || die "origin/$base does not exist"
+git rev-parse --verify -q "$head^{commit}" >/dev/null || die "$head does not exist"
+
+hits=0
+hit() {
+  printf '%s\n' "$*"
+  hits=$((hits + 1))
+}
+
+count=0
+while IFS= read -r sha; do
+  [[ -n "$sha" ]] || continue
+  count=$((count + 1))
+  label="$(git show -s --format='%h %s' "$sha")"
+  message="$(git show -s --format=%B "$sha")"
+  while IFS= read -r line; do
+    hit "trailer in $label: $line"
+  done < <(grep -iE "$PATTERN" <<<"$message")
+  commit_body="$(git show -s --format=%b "$sha")"
+  if [[ -n "${commit_body//[[:space:]]/}" ]]; then
+    hit "body in $label: $(grep -m1 . <<<"$commit_body")"
+  fi
+done < <(git rev-list "origin/$base..$head")
+
+if ((have_body)); then
+  while IFS= read -r line; do
+    hit "trailer in the PR body: $line"
+  done < <(grep -iE "$PATTERN" <<<"$body")
+fi
+
+if ((hits > 0)); then
+  printf 'orch-gate: %d hit(s) in origin/%s..%s. No push.\n' "$hits" "$base" "$head" >&2
+  exit 1
+fi
+
+scope="$count commit(s) in origin/$base..$head"
+((have_body)) && scope+=", PR body"
+printf 'gate clean: %s\n' "$scope"

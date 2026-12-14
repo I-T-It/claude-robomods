@@ -1,0 +1,590 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Mounted } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const PANEL = {
+  component: 'Pane',
+  requestId: 'orch',
+  props: { title: 'Orchestrator', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+const QUESTIONS = {
+  component: 'Pane',
+  requestId: 'orch-questions',
+  props: { title: 'Questions', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+const DIR = '/repo/.ai/orchestrator/questions'
+
+const orch = (args: string) => ({ command: 'orch', args }) as never
+
+/** The question files of the tests, by file name. q58 is blocking, so it comes first; q44 and q57 follow in file order. */
+const FILES: Record<string, string> = {
+  'q57-deck-loading.md': [
+    '---',
+    'label: Loading onto a playing deck',
+    'pr: 588',
+    'hint: Say what should happen to the song on air',
+    '---',
+    'A song that plays on the deck can be replaced by loading a new one.',
+    '',
+    'Today the old song keeps playing until the new one is ready.',
+    '',
+    '- a) Keep playing until the new one is ready (recommended)',
+    '- b) Refuse the load while the deck plays',
+    '- c) Ask first (recommended)',
+  ].join('\n'),
+  'q44-audio-host.md': ['---', 'label: Audio host select', '---', 'Where does the audio host setting live?', '', '- a) A small select in the main window', '- b) Strings only, no control (recommended)'].join('\n'),
+  'q58-last-started.md': [
+    '---',
+    'label: When does a song count as started',
+    'blocking: true',
+    'issue: 12',
+    '---',
+    'The deck sets "last started at" when you press Play on a paused song.',
+    '',
+    '- a) Only on Play',
+    '- b) Also when a new song is loaded onto a playing deck (recommended)',
+  ].join('\n'),
+}
+
+type Host = {
+  /** The question files by file name; the plugin lists and reads them. */
+  files: Record<string, string>
+  /** The prompts submitted, the toasts, the calls to `$.ui.open` and the ids of the open panes. */
+  prompts: { text: string; asUser: boolean }[]
+  toasts: string[]
+  opened: Record<string, unknown>[]
+  open: string[]
+  /** Makes sending a prompt fail. */
+  isSubmitFailing: boolean
+}
+
+/** What the host answers beneath the plugin: a repo at /repo, the question files, and a `state.md` that is `stateMd`. */
+function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host {
+  const state: Host = { files: { ...files }, prompts: [], toasts: [], opened: [], open: [], isSubmitFailing: false }
+
+  mock.clock(on)
+  mock.store(on)
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('process.run', (_$, e) => {
+    const command = e.argv.join(' ')
+    const stdout = command.includes('rev-parse')
+      ? '/repo/.git\n'
+      : command.includes('worktree')
+        ? 'worktree /repo\nHEAD aaaa\ndetached\n'
+        : command.startsWith('gh ')
+          ? '[]'
+          : ''
+
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('fs.read', (_$, e) => {
+    const path = String(e.path)
+
+    return { value: path === '/repo/.ai/orchestrator/state.md' ? stateMd : path.startsWith(`${DIR}/`) ? (state.files[path.slice(DIR.length + 1)] ?? '') : '' }
+  })
+  on('fs.list', (_$, e) => {
+    if (String(e.path) !== DIR || Object.keys(state.files).length === 0) {
+      throw new Error('ENOENT')
+    }
+
+    return {
+      value: [
+        ...Object.keys(state.files).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 1, isLink: false })),
+        { name: 'answered', kind: 'dir', size: 0, mtimeMs: 0, isLink: false },
+      ],
+    } as never
+  })
+  on('ui.open', (_$, e) => {
+    state.opened.push(e as Record<string, unknown>)
+
+    if (!state.open.includes((e as { id: string }).id)) {
+      state.open.push((e as { id: string }).id)
+    }
+
+    return { value: { isPlaced: true } } as never
+  })
+  on('ui.panes', () => ({ value: state.open.map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })) }) as never)
+  on('ui.close', (_$, e) => {
+    state.open = state.open.filter(id => id !== (e as { id: string }).id)
+
+    return { value: undefined }
+  })
+  on('ui.focus', () => ({ value: {} }) as never)
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', (_$, e) => {
+    state.toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('command.list', () => ({ value: [] }))
+  on('agent.list', () => ({ value: [] }))
+  on('prompt.submit', (_$, e) => {
+    if (state.isSubmitFailing) {
+      throw new Error('busy')
+    }
+
+    state.prompts.push({ text: e.text, asUser: (e.origin as { asUser?: boolean }).asUser === true })
+
+    return { text: e.text }
+  })
+
+  return state
+}
+
+/** The panel's collapsed question lines: each Button that opens a question, by its key and label. */
+async function questionLines(ui: Pick<Mounted, 'findAll'>): Promise<{ key: string | undefined; text: string }[]> {
+  return (await ui.findAll({ type: 'Button' })).filter(button => button.key?.startsWith('question-')).map(button => ({ key: button.key, text: button.text }))
+}
+
+/** The texts drawn in the Questions pane, in order. */
+async function paneTexts(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
+  return (await ui.findAll({ type: 'Text' })).map(item => item.text)
+}
+
+/** The option buttons of the question the pane shows, as drawn: `○ a) text` or `● a) text`, with ` recommended` where it says so. */
+async function optionLines(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
+  return (await ui.findAll({ type: 'Button' })).filter(button => button.key?.startsWith('option-')).map(button => button.text.trim())
+}
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: the panel lists each question collapsed, numbered by its label, blocking ones first, with nothing of the explanation or options`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    expect(await ui.find({ type: 'Text', text: /^Open questions \(3\)$/ })).toBeDefined()
+    expect(await questionLines(ui)).toEqual([
+      { key: 'question-q58-last-started', text: 'When does a song count as started' },
+      { key: 'question-q44-audio-host', text: 'Audio host select' },
+      { key: 'question-q57-deck-loading', text: 'Loading onto a playing deck' },
+    ])
+    expect((await ui.findAll({ type: 'Text', text: /^ {2}\d+\. $/ })).map(item => item.text)).toEqual(['  1. ', '  2. ', '  3. '])
+    // Only the blocking one is marked; the explanation, the options and the file names are not drawn.
+    expect((await ui.findAll({ type: 'Text', text: /blocking/ })).length).toBe(1)
+    expect(await ui.find({ text: /deck sets|a\) |Keep playing|q57-deck-loading|answered/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test(`${surface}: a click on a label opens the Questions pane, asking for the keyboard, at that question`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q44-audio-host' })
+
+    expect(state.opened.at(-1)).toEqual({ id: 'orch-questions', title: 'Questions', focus: true, rows: 24 })
+    expect(state.open).toContain('orch-questions')
+
+    const pane = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+    const texts = await paneTexts(pane)
+
+    expect(texts).toContain('Question 2 of 3')
+    expect(texts).toContain('Audio host select')
+    await pane.unmount()
+    await panel.unmount()
+  })
+}
+
+test('the old ## Questions bullets of state.md still show as plain numbered lines when there are no question files', async ($, on) => {
+  host(on, {}, ['## Questions', '- Merge #9 first?', '- Rename the panel?'].join('\n'))
+  await $.command.run(orch(''))
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  expect(await ui.find({ type: 'Text', text: /^Open questions \(2\)$/ })).toBeDefined()
+  expect((await ui.findAll({ type: 'Text', text: /^ {2}\d\. / })).map(item => item.text)).toEqual(['  1. Merge #9 first?', '  2. Rename the panel?'])
+  expect(await questionLines(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('bullets left in state.md show after the question files, numbered on from them', async ($, on) => {
+  host(on, FILES, ['## Questions', '- Merge #9 first?'].join('\n'))
+  await $.command.run(orch(''))
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  expect(await ui.find({ type: 'Text', text: /^Open questions \(4\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ {2}4\. Merge #9 first\?$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('without a questions folder or any bullet the panel says nothing is open', async ($, on) => {
+  host(on, {})
+  await $.command.run(orch(''))
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  expect(await ui.find({ type: 'Text', text: /^Open questions \(0\)$/ })).toBeDefined()
+  expect(await questionLines(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('a file that is blank, not .md or in answered/ is no question', async ($, on) => {
+  host(on, { 'q1-real.md': 'Real one?\n- a) yes', 'q2-blank.md': '  \n', 'notes.txt': 'not a question' })
+  await $.command.run(orch(''))
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  expect((await questionLines(ui)).map(line => line.key)).toEqual(['question-q1-real'])
+  await ui.unmount()
+})
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: the pane shows the explanation as paragraphs, every option as a button with recommended marked, and nothing preselected`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+    await $.ui.mount({ plugin: 'orch', surface, ...PANEL }).then(panel => panel.press({ key: 'question-q57-deck-loading' }))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+    const texts = await paneTexts(ui)
+
+    expect(texts).toContain('Question 3 of 3')
+    expect(texts).toContain('PR #588')
+    expect(texts).toContain('Loading onto a playing deck')
+    expect(texts).toContain('A song that plays on the deck can be replaced by loading a new one.')
+    expect(texts).toContain('Today the old song keeps playing until the new one is ready.')
+    expect(await optionLines(ui)).toEqual([
+      '○ a) Keep playing until the new one is ready recommended',
+      '○ b) Refuse the load while the deck plays',
+      '○ c) Ask first recommended',
+    ])
+    expect((await ui.findAll({ type: 'Text', text: /recommended/ })).length).toBe(2)
+    expect(texts.some(text => text.includes('●'))).toBe(false)
+    expect(texts).toContain('nothing answered yet')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the field says the hint when the question has one, and a plain line when it has not`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await panel.press({ key: 'question-q57-deck-loading' })
+    expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Say what should happen to the song on air')
+    expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Changes or extra wishes:')
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('')
+
+    await panel.press({ key: 'question-q44-audio-host' })
+    expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Anything to change or add (optional)')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: Next question is the default button and steps through every question from the one clicked, round to the first`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q44-audio-host' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+    const next = await ui.find({ key: 'next-question' })
+    const heading = async () => (await paneTexts(ui)).find(text => text.startsWith('Question '))
+
+    expect(next?.props.label).toBe('Next question')
+    expect(next?.props.variant).toBe('primary')
+    expect(next?.props.autoFocus).toBe(true)
+    expect((await ui.find({ key: 'send-answers' }))?.props.label).toBe('Send')
+    expect((await ui.find({ key: 'send-answers' }))?.props.autoFocus).toBeUndefined()
+    expect(await heading()).toBe('Question 2 of 3')
+    await ui.press({ key: 'next-question' })
+    expect(await heading()).toBe('Question 3 of 3')
+    await ui.press({ key: 'next-question' })
+    expect(await heading()).toBe('Question 1 of 3')
+    await ui.press({ key: 'next-question' })
+    expect(await heading()).toBe('Question 2 of 3')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: Enter in the text field steps on too, and the blocking question says so`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q58-last-started' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    expect(await paneTexts(ui)).toContain('blocking')
+    expect(await paneTexts(ui)).toContain('issue #12')
+    await ui.input({ key: 'text-q58-last-started', text: 'only on Play', kind: 'submit' })
+    expect(await paneTexts(ui)).toContain('Question 2 of 3')
+    expect(await paneTexts(ui)).not.toContain('blocking')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: picking an option marks it, another replaces it, the same again takes it back`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q57-deck-loading' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await ui.press({ key: 'option-q57-deck-loading-1' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '●', '○'])
+    expect(await paneTexts(ui)).toContain('1 answered')
+    await ui.press({ key: 'option-q57-deck-loading-2' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '○', '●'])
+    await ui.press({ key: 'option-q57-deck-loading-2' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '○', '○'])
+    expect(await paneTexts(ui)).toContain('nothing answered yet')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: the pane keeps what was picked and typed while stepping on, until it is sent`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q58-last-started' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await ui.press({ key: 'option-q58-last-started-1' })
+    await ui.input({ key: 'text-q58-last-started', text: 'also on load', kind: 'change' })
+    await ui.press({ key: 'next-question' })
+    // Another question starts empty; its field has no text of the first.
+    expect((await optionLines(ui)).every(line => line.startsWith('○'))).toBe(true)
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('')
+    await ui.press({ key: 'next-question' })
+    await ui.press({ key: 'next-question' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '●'])
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('also on load')
+    expect(await paneTexts(ui)).toContain('1 answered')
+    await ui.unmount()
+    await panel.unmount()
+  })
+}
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: Send sends one prompt, as the user's own words, with only the questions that got an answer`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q58-last-started' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    // q58: an option picked, q44: only text typed, q57: nothing.
+    await ui.press({ key: 'option-q58-last-started-1' })
+    await ui.press({ key: 'next-question' })
+    await ui.input({ key: 'text-q44-audio-host', text: 'make it a select in Settings later', kind: 'change' })
+    await ui.press({ key: 'next-question' })
+    await ui.press({ key: 'send-answers' })
+
+    expect(state.prompts).toEqual([
+      {
+        asUser: true,
+        text: [
+          'Questions: my answers to 2 open questions.',
+          '',
+          'q58-last-started (When does a song count as started)',
+          'Picked: b) Also when a new song is loaded onto a playing deck',
+          '',
+          'q44-audio-host (Audio host select)',
+          'Text: make it a select in Settings later',
+        ].join('\n'),
+      },
+    ])
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: after Send the answered questions are sent, the others stay open in the pane and the panel`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q58-last-started' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await ui.press({ key: 'option-q58-last-started-0' })
+    await ui.press({ key: 'send-answers' })
+
+    // The pane shows what is left, from the first: two questions, nothing answered.
+    expect(state.open).toContain('orch-questions')
+    expect(await paneTexts(ui)).toContain('Question 1 of 2')
+    expect(await paneTexts(ui)).toContain('Audio host select')
+    expect(await paneTexts(ui)).toContain('nothing answered yet')
+    // The panel counts the two still to answer, and shows the sent one dim, as no button.
+    expect(await panel.find({ type: 'Text', text: /^Open questions \(2\)$/ })).toBeDefined()
+    expect((await questionLines(panel)).map(line => line.key)).toEqual(['question-q44-audio-host', 'question-q57-deck-loading'])
+    expect(await panel.find({ type: 'Text', text: /When does a song count as started \(sent\)/ })).toBeDefined()
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: Send with nothing answered sends nothing and says so`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q44-audio-host' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await ui.input({ key: 'text-q44-audio-host', text: '   ', kind: 'change' })
+    await ui.press({ key: 'send-answers' })
+
+    expect(state.prompts).toEqual([])
+    expect(state.toasts).toEqual(['orch: answer a question first, by picking an option or typing text'])
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: a prompt that cannot be sent keeps the answers and marks nothing sent`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q44-audio-host' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await ui.press({ key: 'option-q44-audio-host-0' })
+    state.isSubmitFailing = true
+    await ui.press({ key: 'send-answers' })
+
+    expect(state.toasts).toEqual(['orch: could not send the answers'])
+    expect(state.open).toContain('orch-questions')
+    expect(await paneTexts(ui)).toContain('1 answered')
+    expect(await panel.find({ type: 'Text', text: /^Open questions \(3\)$/ })).toBeDefined()
+    expect(await panel.find({ text: /\(sent\)/ })).toBeUndefined()
+
+    state.isSubmitFailing = false
+    await ui.press({ key: 'send-answers' })
+
+    expect(state.prompts.map(prompt => prompt.text)).toEqual([
+      'Questions: my answers to 1 open question.\n\nq44-audio-host (Audio host select)\nPicked: a) A small select in the main window',
+    ])
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: sending the last open questions closes the pane, and a file moved to answered/ leaves the panel`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q58-last-started' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    for (const key of ['option-q58-last-started-0', 'next-question', 'option-q44-audio-host-1', 'next-question', 'option-q57-deck-loading-0']) {
+      await ui.press({ key })
+    }
+
+    await ui.press({ key: 'send-answers' })
+
+    expect(state.prompts[0]?.text.startsWith('Questions: my answers to 3 open questions.')).toBe(true)
+    expect(state.open).not.toContain('orch-questions')
+    expect(await panel.find({ type: 'Text', text: /^Open questions \(0\)$/ })).toBeDefined()
+    expect((await panel.findAll({ type: 'Text', text: /\(sent\)/ })).length).toBe(3)
+
+    // The orchestrator moves the files to answered/: the next refresh finds the folder empty, and the sent marks go with the files.
+    state.files = {}
+    await $.command.run(orch('refresh'))
+
+    expect(await panel.find({ text: /\(sent\)/ })).toBeUndefined()
+    expect(await panel.find({ type: 'Text', text: /^Open questions \(0\)$/ })).toBeDefined()
+    expect(await panel.find({ type: 'Text', text: /^ {2}nothing$/ })).toBeDefined()
+    await ui.unmount()
+    await panel.unmount()
+  })
+}
+
+test('on the phone app, which has no text field, the options still pick and Send still sends', async ($, on) => {
+  const state = host(on)
+  await $.command.run(orch(''))
+
+  const panel = await $.ui.mount({ plugin: 'orch', surface: 'mobile', ...PANEL })
+
+  await panel.press({ key: 'question-q44-audio-host' })
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'mobile', ...QUESTIONS })
+
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Type changes from a terminal or the desktop app/ })).toBeDefined()
+  await ui.press({ key: 'option-q44-audio-host-1' })
+  await ui.press({ key: 'send-answers' })
+
+  expect(state.prompts.map(prompt => prompt.text)).toEqual(['Questions: my answers to 1 open question.\n\nq44-audio-host (Audio host select)\nPicked: b) Strings only, no control'])
+  await ui.unmount()
+  await panel.unmount()
+})
+
+test('with one question open, Send is the default button and there is no Next question', async ($, on) => {
+  host(on, { 'q1-only.md': '---\nlabel: Only one\n---\nShall we?\n- a) yes\n- b) no' })
+  await $.command.run(orch(''))
+
+  const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  await panel.press({ key: 'question-q1-only' })
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  expect(await ui.find({ key: 'next-question' })).toBeUndefined()
+  expect((await ui.find({ key: 'send-answers' }))?.props).toMatchObject({ variant: 'primary', autoFocus: true })
+  expect(await paneTexts(ui)).toContain('Question 1 of 1')
+  await ui.unmount()
+  await panel.unmount()
+})
+
+test('a question without options is a free-text question: no option buttons, and its text alone is an answer', async ($, on) => {
+  const state = host(on, { 'q1-name.md': '---\nlabel: Name it\n---\nWhat should the module be called?' })
+  await $.command.run(orch(''))
+
+  const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  await panel.press({ key: 'question-q1-name' })
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  expect(await optionLines(ui)).toEqual([])
+  await ui.input({ key: 'text-q1-name', text: 'Deck', kind: 'change' })
+  await ui.press({ key: 'send-answers' })
+
+  expect(state.prompts.map(prompt => prompt.text)).toEqual(['Questions: my answers to 1 open question.\n\nq1-name (Name it)\nText: Deck'])
+  await ui.unmount()
+  await panel.unmount()
+})
+
+test('the Questions pane says so when mode is off or no question is open, and /orch off closes it', async ($, on) => {
+  const state = host(on, {})
+
+  const off = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  expect(await off.find({ type: 'Text', text: /Orchestrator mode is off/ })).toBeDefined()
+  await off.unmount()
+  await $.command.run(orch(''))
+
+  const none = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  expect(await none.find({ type: 'Text', text: 'No open questions.' })).toBeDefined()
+  await none.unmount()
+  state.open.push('orch-questions')
+  await $.command.run(orch('off'))
+  expect(state.open).not.toContain('orch-questions')
+})

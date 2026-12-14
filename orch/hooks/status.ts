@@ -1,0 +1,509 @@
+import type { AcceptAgain, AgentLimit, Hold, PullRequest, RootCheckout, RunningAgent, Snapshot, TaskLine, Worktree } from '../types'
+
+/** The fields `gh pr list --json` is asked for; `parsePullRequests` reads them. */
+export const PR_FIELDS = 'number,title,url,isDraft,headRefName,baseRefName,headRefOid,reviewDecision'
+
+/** The refs that count as `main` for the test checkout; `MAIN_REFS_FORMAT` makes `git for-each-ref` print `<name> <sha>` per ref. */
+export const MAIN_REFS = [
+  'refs/heads/main',
+  'refs/heads/master',
+  'refs/remotes/origin/main',
+  'refs/remotes/origin/master',
+  'refs/remotes/origin/HEAD',
+]
+export const MAIN_REFS_FORMAT = '%(refname:short) %(objectname)'
+
+/** Every worktree in `git worktree list --porcelain`, the root checkout first. */
+export function parseWorktrees(porcelain: string): Worktree[] {
+  return porcelain
+    .split(/\n\s*\n/)
+    .map(block => block.trim())
+    .filter(block => block.startsWith('worktree '))
+    .map(block => {
+      const lines = block.split('\n')
+      const field = (name: string): string | undefined =>
+        lines.find(line => line.startsWith(`${name} `))?.slice(name.length + 1)
+      const branch = field('branch')
+
+      return {
+        path: field('worktree') ?? '',
+        branch: branch === undefined ? null : branch.replace(/^refs\/heads\//, ''),
+        head: field('HEAD') ?? '',
+      }
+    })
+}
+
+/** The root checkout as the first worktree entry says it: a branch, or detached at a head. */
+export function rootCheckoutOf(worktrees: Worktree[]): RootCheckout | null {
+  const root = worktrees[0]
+
+  return root === undefined ? null : { branch: root.branch, head: root.head }
+}
+
+/** Whether the root checkout is on `main`: its branch is `main`/`master`, or its head is where one of those refs points. */
+export function isOnMain(checkout: RootCheckout, mainRefs: string): boolean {
+  if (checkout.branch === 'main' || checkout.branch === 'master') {
+    return true
+  }
+
+  return mainRefs
+    .split('\n')
+    .map(line => line.trim().split(' ')[1])
+    .some(sha => sha !== undefined && sha !== '' && sha === checkout.head)
+}
+
+/** `gh pr list --json PR_FIELDS` output; anything unreadable is no PRs. */
+export function parsePullRequests(json: string): PullRequest[] {
+  try {
+    const list = JSON.parse(json) as unknown
+
+    if (!Array.isArray(list)) {
+      return []
+    }
+
+    return list
+      .filter((pr): pr is Record<string, unknown> => typeof pr === 'object' && pr !== null && typeof pr.number === 'number')
+      .map(pr => ({
+        number: pr.number as number,
+        title: String(pr.title ?? ''),
+        url: String(pr.url ?? ''),
+        isDraft: pr.isDraft === true,
+        headRefName: String(pr.headRefName ?? ''),
+        baseRefName: String(pr.baseRefName ?? ''),
+        headRefOid: String(pr.headRefOid ?? ''),
+        reviewDecision: String(pr.reviewDecision ?? ''),
+      }))
+      .sort((a, b) => a.number - b.number)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The list items under the first heading of `state.md` that matches `heading`, up to the next
+ * heading. Only the item's own line counts: continuation lines and nested bullets are left out.
+ */
+function listUnder(stateMd: string, heading: RegExp): string[] {
+  const lines = stateMd.split('\n')
+  const start = lines.findIndex(line => /^#{1,6}\s/.test(line) && heading.test(line))
+
+  if (start === -1) {
+    return []
+  }
+
+  const items: string[] = []
+  // The indent of the first item: a bullet indented further than that is nested under an item, so it is detail.
+  let indent: number | null = null
+
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,6}\s/.test(line)) {
+      break
+    }
+
+    const item = line.match(/^(\s{0,3})(?:[-*+]|\d+[.)])\s+(.*\S)/)
+
+    if (item?.[2] !== undefined && (indent === null || (item[1] ?? '').length <= indent)) {
+      indent ??= (item[1] ?? '').length
+      items.push(item[2].replace(/\*\*/g, ''))
+    }
+  }
+
+  return items
+}
+
+/** The first line (a bullet or plain) under the first heading of `state.md` that says "testing now", up to the next heading. */
+function testingLine(stateMd: string): string | null {
+  const lines = stateMd.split('\n')
+  const start = lines.findIndex(line => /^#{1,6}\s/.test(line) && /testing\s+now/i.test(line))
+
+  if (start === -1) {
+    return null
+  }
+
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,6}\s/.test(line)) {
+      break
+    }
+
+    const text = line
+      .trim()
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+      .replace(/\*\*/g, '')
+
+    if (text !== '') {
+      return text
+    }
+  }
+
+  return null
+}
+
+/**
+ * What the PR on the test checkout changes, from `.ai/orchestrator/state.md`: the first line (a bullet
+ * or plain) under the first heading that says "testing now", up to the next heading.
+ *
+ * The line may start with `#300:` (or `PR #300:`) to say which PR it describes. When it names another
+ * PR than `pullRequestNumber`, it is left over from an earlier checkout and nothing is returned.
+ * The line completes "You are testing PR #300 now, where ...".
+ */
+export function testingSummary(stateMd: string, pullRequestNumber: number): string | null {
+  const text = testingLine(stateMd)
+
+  if (text === null) {
+    return null
+  }
+
+  const named = text.match(/^(?:PR\s*)?#(\d+)\s*:\s*(.*\S)/i)
+
+  if (named === null) {
+    return text
+  }
+
+  return Number(named[1]) === pullRequestNumber ? (named[2] ?? null) : null
+}
+
+/** The number of the PR the "testing now" line names (`#300:` or `PR #300:`), or null when it names none. */
+export function testingPullRequest(stateMd: string): number | null {
+  const named = testingLine(stateMd)?.match(/^(?:PR\s*)?#(\d+)\s*:/i)
+
+  return named?.[1] === undefined ? null : Number(named[1])
+}
+
+/** The open questions in `.ai/orchestrator/state.md`: the items under the first heading that mentions questions. */
+export function parseQuestions(stateMd: string): string[] {
+  return listUnder(stateMd, /question/i)
+}
+
+/** The parked items in `.ai/orchestrator/state.md`: the items under the first heading that says "saved for later". */
+export function parseSavedForLater(stateMd: string): string[] {
+  return listUnder(stateMd, /saved\s+for\s+later/i)
+}
+
+/**
+ * The user's to-do list in `.ai/orchestrator/state.md`: the items under the first heading that says
+ * "to do" (also "todo" and "to-do"), in the order written. The panel numbers them itself, so a bullet
+ * or a number in the file makes no difference.
+ */
+export function parseToDo(stateMd: string): string[] {
+  return listUnder(stateMd, /\bto[\s-]?do\b/i)
+}
+
+/** The first heading line of `state.md` that matches `heading`, or undefined. */
+function headingLine(stateMd: string, heading: RegExp): string | undefined {
+  return stateMd.split('\n').find(line => /^#{1,6}\s/.test(line) && heading.test(line))
+}
+
+const UP_NEXT_HEADING = /^#{1,6}\s+up[\s-]+next\b/i
+const NEXT_HEADING = /^#{1,6}\s+next\b/i
+
+/**
+ * What still has to be done for the whole project but cannot start yet, in the order written: the items under the
+ * first heading that starts with "Up next". Without such a heading, the items under the first heading that starts
+ * with "Next" (`## Next (after the reset)`, the older name) stand in for it; what that heading says it waits for is
+ * not shown. An Up next heading with no items is an empty list, not a reason to fall back.
+ */
+export function parseUpNext(stateMd: string): string[] {
+  return listUnder(stateMd, headingLine(stateMd, UP_NEXT_HEADING) === undefined ? NEXT_HEADING : UP_NEXT_HEADING)
+}
+
+/** The steps only the user can take, with no deadline: the items under the first heading that says "only you". */
+export function parseOnlyYou(stateMd: string): string[] {
+  return listUnder(stateMd, /\bonly\s+you\b/i)
+}
+
+/**
+ * The `/orch agents` setting, from the `Agents: <n>` or `Agents: edge` line above the first heading of `state.md`: the
+ * most agents at once, `edge` for a pace set by the usage windows, or null when there is no such line.
+ */
+export function parseAgentLimit(stateMd: string): AgentLimit | null {
+  for (const line of stateMd.split('\n')) {
+    if (/^#{1,6}\s/.test(line)) {
+      return null
+    }
+
+    const value = /^agents:\s*(edge|[1-9]\d*)\b/i.exec(line.trim())?.[1]
+
+    if (value !== undefined) {
+      return value.toLowerCase() === 'edge' ? 'edge' : Number(value)
+    }
+  }
+
+  return null
+}
+
+/** The Running heading's count: the agents at work, out of the `/orch agents` count (`3/5`), or marked `3, edge`. */
+export function agentCountOf(running: number, limit: AgentLimit | null): string {
+  return limit === null ? String(running) : limit === 'edge' ? `${running}, edge` : `${running}/${limit}`
+}
+
+/**
+ * The `#<n>: <text>` lines under the first heading of `state.md` that matches `heading`: bulleted, numbered or plain, in
+ * the order written. A PR named twice keeps its first line; a line that names no PR is left out.
+ */
+function prLinesUnder(stateMd: string, heading: RegExp): { pr: number; reason: string }[] {
+  const lines = stateMd.split('\n')
+  const start = lines.findIndex(line => /^#{1,6}\s/.test(line) && heading.test(line))
+  const found: { pr: number; reason: string }[] = []
+
+  if (start === -1) {
+    return found
+  }
+
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,6}\s/.test(line)) {
+      break
+    }
+
+    const text = line
+      .trim()
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+      .replace(/\*\*/g, '')
+    const named = text.match(/^(?:PR\s*)?#(\d+)\s*(?:[:\-\u2013\u2014]\s*(.*\S))?\s*$/i)
+
+    if (named?.[1] !== undefined && !found.some(item => item.pr === Number(named[1]))) {
+      found.push({ pr: Number(named[1]), reason: named[2] ?? '' })
+    }
+  }
+
+  return found
+}
+
+/**
+ * The PRs the orchestrator holds back, from the first heading in `.ai/orchestrator/state.md` that says "hold" (`## Hold`,
+ * `## On hold`): one line per PR, `#<n>: <reason>`, bulleted, numbered or plain, in the order written. A PR named twice
+ * keeps its first line; a line that names no PR is left out.
+ */
+export function parseHolds(stateMd: string): Hold[] {
+  return prLinesUnder(stateMd, /\bholds?\b/i)
+}
+
+/**
+ * The PRs the user has to accept again at the same head, from the first heading that says "accept again": one line per
+ * PR, `#<n>: <why>`, read like the Hold lines.
+ */
+export function parseAcceptAgain(stateMd: string): AcceptAgain[] {
+  return prLinesUnder(stateMd, /\baccept\s+again\b/i)
+}
+
+/**
+ * The open PR the root checkout holds: the one whose head is the checkout's head commit (the newest
+ * when a stack shares it), else, on a branch, the one from that branch.
+ */
+export function pullRequestOfCheckout(checkout: RootCheckout, pullRequests: PullRequest[]): PullRequest | undefined {
+  const byHead = pullRequests.filter(pr => pr.headRefOid !== '' && pr.headRefOid === checkout.head)
+
+  return byHead.at(-1) ?? (checkout.branch === null ? undefined : pullRequests.find(pr => pr.headRefName === checkout.branch))
+}
+
+/** The parents of a commit, from `git rev-list --parents -n1 <commit>`: every sha after the commit's own on the line. */
+export function parseParents(revList: string): string[] {
+  return revList.trim().split(/\s+/).slice(1)
+}
+
+/**
+ * The open PR a root checkout holds when it is detached at a local merge of PR heads: each parent of the merge
+ * commit that is an open PR's head is a PR under test. The one the "testing now" line names (`testingNumber`) wins
+ * when it is among them, else the first parent's.
+ */
+export function pullRequestOfMergeCheckout(parents: string[], pullRequests: PullRequest[], testingNumber: number | null): PullRequest | undefined {
+  const tested = parents.flatMap(head => pullRequestOfCheckout({ branch: null, head }, pullRequests) ?? [])
+
+  return tested.find(pr => pr.number === testingNumber) ?? tested[0]
+}
+
+/**
+ * The branches the PRs of a local merge sit on, to read its own commits against: each PR's base, followed down a stack
+ * (a base that is another open PR's head branch) to a branch that is no open PR's. Each once, in the order found.
+ */
+export function stackBasesOf(tested: PullRequest[], pullRequests: PullRequest[]): string[] {
+  const bases = new Set<string>()
+
+  for (const pr of tested) {
+    const seen = new Set<string>()
+    let base = pr.baseRefName
+
+    while (!seen.has(base)) {
+      seen.add(base)
+
+      const below = pullRequests.find(other => other.headRefName === base)
+
+      if (below === undefined) {
+        bases.add(base)
+        break
+      }
+
+      base = below.baseRefName
+    }
+  }
+
+  return [...bases].filter(base => base !== '')
+}
+
+/**
+ * Every open PR a local merge tests, in number order: the PRs of its parents, and every other whose head is among
+ * `commits`, the merge's commits that are not on its base (`git rev-list <head> --not origin/<base>`, see `stackBasesOf`).
+ * Empty when that is fewer than two PRs: a merge that tests one PR (merged with its base, say) tests it alone.
+ */
+export function pullRequestsTestedTogether(parents: string[], commits: string[], pullRequests: PullRequest[]): PullRequest[] {
+  const heads = new Set([...parents, ...commits])
+  const tested = pullRequests.filter(pr => pr.headRefOid !== '' && heads.has(pr.headRefOid))
+
+  return tested.length < 2 ? [] : tested.sort((a, b) => a.number - b.number)
+}
+
+/** The open PR a worktree belongs to: by its branch, or by its head commit when detached. */
+export function pullRequestFor(worktree: { branch: string | null; head: string }, pullRequests: PullRequest[]): PullRequest | undefined {
+  return worktree.branch === null
+    ? pullRequests.find(pr => pr.headRefOid !== '' && pr.headRefOid === worktree.head)
+    : pullRequests.find(pr => pr.headRefName === worktree.branch)
+}
+
+/**
+ * How long an agent the host calls `waiting` has, after the last background command it waits on ended, to wake for
+ * that end. The engine wakes it within seconds; one that slept through this never wakes.
+ */
+export const WAKE_GRACE_MS = 2 * 60_000
+
+/** What `backgroundOutputsOf` reads of an agent's conversation (a SessionMessage): the answers to its tool calls. */
+type ConversationRow = {
+  toolUses: readonly { tool: string; text?: string; isError?: true }[]
+  toolResults?: readonly { text: string }[]
+}
+
+/**
+ * The output files of the commands an agent sent to the background, from its own conversation: the engine's answer
+ * to such a Bash call names the file ("Output is being written to: <path>."), whether the agent asked for the
+ * background or the call was moved there. Each file once, in the order first named. `null` when the agent started
+ * background work the panel cannot follow to its end: a Monitor (one the engine refused started nothing).
+ */
+export function backgroundOutputsOf(rows: readonly ConversationRow[]): string[] | null {
+  const paths = new Set<string>()
+
+  for (const row of rows) {
+    if (row.toolUses.some(use => use.tool === 'Monitor' && use.isError !== true)) {
+      return null
+    }
+
+    for (const text of [...row.toolUses.map(use => use.text ?? ''), ...(row.toolResults ?? []).map(result => result.text)]) {
+      for (const match of text.matchAll(/Output is being written to: (\S+?\.output)\b/g)) {
+        paths.add(match[1] ?? '')
+      }
+    }
+  }
+
+  return [...paths].filter(path => path !== '')
+}
+
+/** Whether a background command's output closes with the line the engine adds when it ends: its exit code, killed or stopped. */
+export function hasCommandEnded(output: string): boolean {
+  return /\[(?:exited with code [^\]\n]*|killed|stopped[^\]\n]*)\]\s*$/.test(output)
+}
+
+/**
+ * Whether the wait of an agent the host calls `waiting` is over: `ends` holds, for each background command it sent off,
+ * when that command ended (`null` while it runs, or when its output cannot be read). The wait is over once every one
+ * ended and the last ended `WAKE_GRACE_MS` ago, so a wake that is due still comes first. An agent that sent nothing to
+ * the background waits on something else, and one the panel cannot follow (`null`) is never called over.
+ */
+export function isWaitOver(ends: readonly (number | null)[] | null, now: number): boolean {
+  return ends !== null && ends.length > 0 && ends.every(at => at !== null && now - at >= WAKE_GRACE_MS)
+}
+
+/**
+ * The open PRs in four groups. A PR is in progress when its head branch is checked out in the worktree of an
+ * agent that is running: Claude Code names an agent's worktree directory `agent-<id>`, so a running agent's
+ * worktree is the one whose path ends in that name. An agent the host still lists as waiting whose wait is over
+ * (`isWaitOver`) has finished and holds no PR. The rest are ready for review (not a draft), to test (a draft) or
+ * waiting (a draft the orchestrator holds back, so it cannot be tested yet), as before. A ready PR under Hold stays
+ * ready. Each group keeps the order of `pullRequests`.
+ */
+export function splitPullRequests(
+  pullRequests: PullRequest[],
+  worktrees: Worktree[],
+  runningAgents: Pick<RunningAgent, 'id' | 'isWaitOver'>[],
+  holds: Pick<Hold, 'pr'>[] = [],
+): { inProgress: PullRequest[]; ready: PullRequest[]; toTest: PullRequest[]; waiting: PullRequest[] } {
+  const names = new Set(runningAgents.filter(agent => agent.isWaitOver !== true).map(agent => `agent-${agent.id}`))
+  const branches = new Set(
+    worktrees.flatMap(tree => (tree.branch !== null && names.has(tree.path.split('/').filter(Boolean).at(-1) ?? '') ? [tree.branch] : [])),
+  )
+  const held = new Set(holds.map(hold => hold.pr))
+  const inProgress = pullRequests.filter(pr => branches.has(pr.headRefName))
+  const others = pullRequests.filter(pr => !branches.has(pr.headRefName))
+  const drafts = others.filter(pr => pr.isDraft)
+
+  return {
+    inProgress,
+    ready: others.filter(pr => !pr.isDraft),
+    toTest: drafts.filter(pr => !held.has(pr.number)),
+    waiting: drafts.filter(pr => held.has(pr.number)),
+  }
+}
+
+/** The repository's root checkout, from `git rev-parse --path-format=absolute --git-common-dir`. */
+export function repoRootOf(gitCommonDir: string): string {
+  return gitCommonDir.trim().replace(/\/\.git\/?$/, '')
+}
+
+/** Whether two snapshots show the same panel: everything but the times they were taken and last changed. */
+function isSameContent(a: Snapshot, b: Omit<Snapshot, 'changedAt'>): boolean {
+  const content = (key: string, value: unknown): unknown => (key === 'fetchedAt' || key === 'changedAt' ? undefined : value)
+
+  return JSON.stringify(a, content) === JSON.stringify(b, content)
+}
+
+/**
+ * A fresh snapshot stamped with when the panel last changed: now if its content differs from the
+ * current one (or there is none), else the time the current one already carried.
+ */
+export function withChangedAt(current: Snapshot | null, fresh: Omit<Snapshot, 'changedAt'>): Snapshot {
+  // A snapshot taken before a reload may lack `changedAt`; its fetch time stands in.
+  const keptAt = current === null || !isSameContent(current, fresh) ? undefined : (current.changedAt ?? current.fetchedAt)
+
+  return { ...fresh, changedAt: keptAt ?? fresh.fetchedAt }
+}
+
+/** How long ago the panel last changed, by the minute: the panel redraws at least that often. */
+export function changedLabel(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000)
+
+  if (minutes < 1) {
+    return 'changed just now'
+  }
+
+  return minutes < 60 ? `changed ${minutes}m ago` : `changed ${Math.floor(minutes / 60)}h ago`
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+
+/** A string worth showing: present and not blank. */
+const nonBlank = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+
+/**
+ * The current task and counter of one agent, from the progress mod's `agents` state
+ * (`[{ id, tasks: [{ subject, activeForm?, status }] }]`), which this reads as untrusted data so the
+ * panel needs neither the mod nor its types. The current task is the `in_progress` one's
+ * `activeForm` (else its subject), the counter its place in the list (`4/12`); with none running the
+ * counter is the done count, and a finished list reads `done 12/12`. Null when the mod is absent,
+ * has no row for the agent, or the agent has no list yet: the agent's line stays as it was.
+ */
+export function taskLineOf(lists: unknown, agentId: string): TaskLine | null {
+  const row = Array.isArray(lists) ? lists.find(list => isObject(list) && list.id === agentId) : undefined
+  const tasks = isObject(row) && Array.isArray(row.tasks) ? row.tasks.filter(isObject) : []
+
+  if (tasks.length === 0) {
+    return null
+  }
+
+  const doing = tasks.findIndex(task => task.status === 'in_progress')
+
+  if (doing >= 0) {
+    const task = tasks[doing]
+
+    return { current: nonBlank(task?.activeForm) ?? nonBlank(task?.subject) ?? '', counter: `${doing + 1}/${tasks.length}` }
+  }
+
+  const completed = tasks.filter(task => task.status === 'completed').length
+
+  return { current: completed === tasks.length ? 'done' : '', counter: `${completed}/${tasks.length}` }
+}

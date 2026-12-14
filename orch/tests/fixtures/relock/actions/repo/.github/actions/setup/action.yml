@@ -1,0 +1,6 @@
+name: Setup
+description: Node with the repo's defaults
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2

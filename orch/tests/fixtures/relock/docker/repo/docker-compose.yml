@@ -1,0 +1,9 @@
+services:
+  web:
+    image: nginx:1.27@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  db:
+    image: "postgres:16@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  cache:
+    image: redis:7
+  app:
+    image: ghcr.io/acme/app:2.1.0@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee # pinned

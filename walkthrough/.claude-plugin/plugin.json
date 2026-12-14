@@ -1,0 +1,6 @@
+{
+  "name": "walkthrough",
+  "version": "0.4.0",
+  "description": "/walkthrough <PR, branch, range, commit, wip or session>: a guided code check, stop by stop through the real diff, with questions, flags, and approve or merge at the end",
+  "types": "./types/index.d.ts"
+}

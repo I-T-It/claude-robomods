@@ -1,0 +1,43 @@
+{
+  "name": "robomods",
+  "owner": {
+    "name": "Robbin Schepers"
+  },
+  "plugins": [
+    {
+      "name": "usage-line",
+      "source": "./usage-line",
+      "description": "Context fill, 5-hour and 7-day limits with pace, session tokens and cost in euros, above the prompt"
+    },
+    {
+      "name": "pop-quiz",
+      "source": "./pop-quiz",
+      "description": "Now and then asks you a question about the codebase and coaches you to the right answer"
+    },
+    {
+      "name": "orch",
+      "source": "./orch",
+      "description": "Orchestrator mode, off until /orch: the rules, the orch:* agents, a live panel of agents, PRs and worktrees, and agent-candidate nudges"
+    },
+    {
+      "name": "progress",
+      "source": "./progress",
+      "description": "A pane with the done, current and next tasks of the session and every subagent"
+    },
+    {
+      "name": "walkthrough",
+      "source": "./walkthrough",
+      "description": "/walkthrough: a guided code check of a PR, branch, range, commit, wip or this session's edits, stop by stop through the real diff, ending in approve, merge or what happens next"
+    },
+    {
+      "name": "flutter",
+      "source": "./flutter",
+      "description": "Flutter skills: designer for a distinctive UI look, interact for driving the app on an emulator or device"
+    },
+    {
+      "name": "roboskills",
+      "source": "./roboskills",
+      "description": "Skills: shutdown-when-done, upgrade-dependencies"
+    }
+  ]
+}

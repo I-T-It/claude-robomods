@@ -1,0 +1,144 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      axios:
+        specifier: ^1.6.0
+        version: 1.6.2
+      lodash:
+        specifier: ^4.17.0
+        version: 4.17.21
+      mime-types:
+        specifier: ^2.1.35
+        version: 2.1.35
+      react:
+        specifier: ^18.2.0
+        version: 18.2.0
+      send:
+        specifier: ^0.18.0
+        version: 0.18.0
+    devDependencies:
+      '@types/react':
+        specifier: ^18.2.0
+        version: 18.2.45
+
+packages:
+
+  '@types/prop-types@15.7.11':
+    resolution: {integrity: sha512-peibDH4K8Tu9fiOGhZ2lYmNzSeJ04sHY2lcslpn/zq3rh94X0hqfHZ1NJ1zDB5pM3KY0a6K+ua9hnY+3mt7Ddg==}
+
+  '@types/react@18.2.45':
+    resolution: {integrity: sha512-OP4ivpZLVEW6zfViSlZcFzzfAdKT6cg4O8dwAgKZveTaaZif7wxG/9o8BTdjZG6vXN/qYrsxUDMTFykHsipBsg==}
+
+  asynckit@0.4.0:
+    resolution: {integrity: sha512-O4qdBMraSCTLMtHalgLwtEKrFsD8V3/OAm4PQlBtmz7TYSRuSteFzZaFx5ZrTxSI3aEOOTkDAR+vrfjX5/P2Rg==}
+
+  axios@1.6.2:
+    resolution: {integrity: sha512-ubxy5fYB3F6M1CwENLJBkRiTQVisoEK1KCJxbgfa8TUjbzHmOYuIdiHU7+MSVVHc9ZxD1twkDG+oB0xPYsslOA==}
+
+  csstype@3.1.3:
+    resolution: {integrity: sha512-nn4YAF2akFr0tn22Q3fpTnhyh6NgJpZypPjuKSCBC5ww2dA+W2a/DtMGjS5Mv8algdoQpgyeZb48sG+3htbjjA==}
+
+  debug@2.6.9:
+    resolution: {integrity: sha512-IGyVRcglbQuX9vghGUdjPizKtlC9kF6pKI4iF0VbeM2D4OcU4I7EVNu7jF1NtCnvCg2K4VRgeCD4JBcMVJvekg==}
+
+  follow-redirects@1.15.3:
+    resolution: {integrity: sha512-fYkiWt4Bjrr6NXPaLSKIIOqumNZwza8oFm3pmELJANglY8nU36lDtNAGDAiUEsT2nf9piXmTKwuFI9+eOKdH8g==}
+
+  form-data@4.0.0:
+    resolution: {integrity: sha512-2oyHssufm2200Z3jLRL+vKOUF1Ub93BjPLfqkQN6m2QjUeWu6eDk6UWHTy1wCb2VSrK5W/YxpZLDPq45WIF6IA==}
+
+  js-tokens@4.0.0:
+    resolution: {integrity: sha512-hgvFIIZXEh0qKUvHJA9tb+6uMdEHBUTTBVdE5bnB0HXjEjOjXG0NsMmG74DF0EoiAWA+OCL55ZseKfL6rFqqEw==}
+
+  lodash@4.17.21:
+    resolution: {integrity: sha512-fxzPxCwrTent7KYhmQeq0bJWwlz0JeL/i+kQPiTfMp16m0A2Xb0sMtBqoprlMokIPx1b6Wjvam1PKY+foW2HVQ==}
+
+  loose-envify@1.4.0:
+    resolution: {integrity: sha512-p6tV/43Z8c4seu03wSajLEoUgCE8tth0qwIk9TQuGL/l4A1cGuu5pJMkpTfGeg4X8Ex5aYGsz2uKe7iYEkGBGw==}
+
+  mime-db@1.52.0:
+    resolution: {integrity: sha512-CU/S7eYpNb4cthuXUUuJlNoLWEFVZknnlU6t4F7dHlbaRvjWusMnQ+bP+0GbQgt6/K4snctkkSqPqS9H6Ex/HQ==}
+
+  mime-types@2.1.35:
+    resolution: {integrity: sha512-rYQV1PcyALx7gsUi4MnkO75BKZiVXUOxKMFcyFrZqyyCaYnkcdX+8Lis8k0DnEkoTHdfzYT9Ce2IuqA0EFCUmw==}
+
+  ms@2.0.0:
+    resolution: {integrity: sha512-GzDco1VK+DfxVedli4bMu6XC47vqtBmY8/ezspZotp8r4Hs/5pUXBizBu70MZuxmkTa9Zk713DWfcC47dVLcaA==}
+
+  ms@2.1.3:
+    resolution: {integrity: sha512-SNPMCfwMJciLloOwk1dR7uiNbEGq+2NV3Dxrg760V/KNK+Uq4w5U2vcmL31cswWNU1Fht3QgPY4jDq3ysrp7FQ==}
+
+  proxy-from-env@1.1.0:
+    resolution: {integrity: sha512-LZO425+qdPlZnyWcKpJg92f1XqnLpweQwr0eX37PkLvTnECLg9X82xAJTeMta3LnLResxYNEaG1aHCbcUvXnGQ==}
+
+  react@18.2.0:
+    resolution: {integrity: sha512-eemt7WyP4lp5p56A5e8Te6hpPeeAcZLyKxqn7Q9XbG1N8f90duI8MAVdbJZrtLZ89Q8Ro8yv0+rHeWHYZIWngQ==}
+
+  send@0.18.0:
+    resolution: {integrity: sha512-pTZEObEL6vF2IJ9OCPojkfom1Rtyhc1aa/3EAvJvoPDXt4Hv+P/n20+chJu+c0KrdKaS7TuTFcCgPQ6jg908cg==}
+
+snapshots:
+
+  '@types/prop-types@15.7.11': {}
+
+  '@types/react@18.2.45':
+    dependencies:
+      '@types/prop-types': 15.7.11
+      csstype: 3.1.3
+
+  asynckit@0.4.0: {}
+
+  axios@1.6.2:
+    dependencies:
+      follow-redirects: 1.15.3
+      form-data: 4.0.0
+      proxy-from-env: 1.1.0
+
+  csstype@3.1.3: {}
+
+  debug@2.6.9:
+    dependencies:
+      ms: 2.0.0
+
+  follow-redirects@1.15.3: {}
+
+  form-data@4.0.0:
+    dependencies:
+      asynckit: 0.4.0
+      mime-types: 2.1.35
+
+  js-tokens@4.0.0: {}
+
+  lodash@4.17.21: {}
+
+  loose-envify@1.4.0:
+    dependencies:
+      js-tokens: 4.0.0
+
+  mime-db@1.52.0: {}
+
+  mime-types@2.1.35:
+    dependencies:
+      mime-db: 1.52.0
+
+  ms@2.0.0: {}
+
+  ms@2.1.3: {}
+
+  proxy-from-env@1.1.0: {}
+
+  react@18.2.0:
+    dependencies:
+      loose-envify: 1.4.0
+
+  send@0.18.0:
+    dependencies:
+      debug: 2.6.9
+      ms: 2.1.3

@@ -1,0 +1,11 @@
+[package]
+name = "relock-demo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bitflags = "2"
+bitflags1 = { package = "bitflags", version = "1" }
+either = "1"
+itoa = "1"
+thiserror = "1"

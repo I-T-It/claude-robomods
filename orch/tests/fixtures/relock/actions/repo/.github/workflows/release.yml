@@ -1,0 +1,11 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  build:
+    uses: acme/shared/.github/workflows/build.yml@2222222222222222222222222222222222222222 # v2.0.0
+    with:
+      target: prod
+  publish:
+    uses: "acme/shared/.github/workflows/publish.yml@2222222222222222222222222222222222222222" # v2.0.0

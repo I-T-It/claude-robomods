@@ -1,0 +1,181 @@
+/** An open pull request as the panel shows it. */
+export type PullRequest = {
+  number: number
+  title: string
+  url: string
+  isDraft: boolean
+  headRefName: string
+  baseRefName: string
+  headRefOid: string
+  reviewDecision: string
+}
+
+/** A PR the orchestrator holds back, from `state.md`'s Hold heading: the merge waits for something, `reason` says what. */
+export type Hold = { pr: number; reason: string }
+
+/** The `/orch agents` setting: the most agents at once, or `edge` for a pace set by the usage windows. */
+export type AgentLimit = number | 'edge'
+
+/** A PR the user has to accept again at the same head, from `state.md`'s "Accept again" heading: `reason` says why. */
+export type AcceptAgain = { pr: number; reason: string }
+
+/**
+ * A PR's Accept the user pressed, kept per repo so the button stays hidden (the panel shows `accepted at <sha7>`) until
+ * a re-accept is needed. `kind` is which Accept: the code review's (`review`) or the manual test's (`tested`); `sha` is
+ * the 12 characters of the head the prompt carried; `at` is when it was sent, in milliseconds.
+ */
+export type Accept = { pr: number; kind: 'review' | 'tested'; sha: string; at: number }
+
+/** One option of a question file: a line `- a) text`, `isRecommended` when the text says `(recommended)` (more than one option may). */
+export type QuestionOption = { letter: string; text: string; isRecommended: boolean }
+
+/**
+ * An open question, read from a file in `.ai/orchestrator/questions/`: `id` is the file name without `.md`, `label` the
+ * short text shown collapsed, `hint` what the free-text field says to type, `isBlocking` that it holds up an agent or a
+ * wave. `explanation` is the body before the first option, as plain paragraphs split by a blank line.
+ */
+export type Question = {
+  id: string
+  label: string
+  pr: number | null
+  issue: number | null
+  hint: string | null
+  isBlocking: boolean
+  explanation: string
+  options: QuestionOption[]
+}
+
+/** What the user answered to a question in the Questions pane, as Send takes it: the letter of the option picked (null: none) and the free text. */
+export type QuestionAnswer = { option: string | null; text: string }
+
+/** A git worktree other than the root checkout. */
+export type Worktree = { path: string; branch: string | null; head: string }
+
+/** What the root checkout has checked out: a branch, or a detached head. */
+export type RootCheckout = { branch: string | null; head: string }
+
+/** What the user is testing in the root checkout: `main`, an open PR, or neither. */
+export type TestCheckout = {
+  branch: string | null
+  head: string
+  isOnMain: boolean
+  pullRequest: PullRequest | null
+  /**
+   * When the checkout is a local merge that tests two or more open PRs: every one of them, in number order (the PRs of
+   * the merge's parents, and any other whose head the merge holds off its base). Left out otherwise.
+   */
+  testedTogether?: PullRequest[]
+}
+
+/** Everything the panel shows that comes from git, gh and state.md, read in one refresh. */
+export type Snapshot = {
+  repoRoot: string
+  repoName: string
+  testCheckout: TestCheckout | null
+  /** The line under `state.md`'s "Testing now" heading: what the PR on the test checkout changes. */
+  testingSummary: string | null
+  pullRequests: PullRequest[]
+  worktrees: Worktree[]
+  /** The PRs held back, from `state.md`'s "Hold" heading, in the order written; empty when it has none. */
+  holds: Hold[]
+  /** The user's own actions in the order to do them, from `state.md`'s "To do" heading; empty when it has none. */
+  todo: string[]
+  /** The old `## Questions` bullets of `state.md`: shown as plain numbered lines after the question files. */
+  questions: string[]
+  /** The open questions from the files in `.ai/orchestrator/questions/`, blocking first; a snapshot taken before a reload may lack it until the next refresh. */
+  questionFiles?: Question[]
+  savedForLater: string[]
+  /** What still has to be done for the whole project but cannot start yet, from `state.md`'s "Up next" heading (else the older "Next"), in the order written; a snapshot taken before a reload may lack it until the next refresh. */
+  upNext?: string[]
+  /** The steps only the user can take, with no deadline, from `state.md`'s "Only you" heading; a snapshot taken before a reload may lack it until the next refresh. */
+  onlyYou?: string[]
+  /** The PRs to accept again, from `state.md`'s "Accept again" heading; a snapshot taken before a reload may lack it until the next refresh. */
+  acceptAgain?: AcceptAgain[]
+  /** The `/orch agents` setting, from the `Agents:` line above the first heading of `state.md`; null without one. A snapshot taken before a reload may lack it until the next refresh. */
+  agentLimit?: AgentLimit | null
+  /** Whether the session has the walkthrough mod's command: the PR rows then get a walk button and walked marks. */
+  hasWalkthrough?: boolean
+  fetchedAt: number
+  /** When the content above last differed from the refresh before; `fetchedAt` is always just now, this is not. */
+  changedAt: number
+  errors: string[]
+}
+
+/** A subagent still at work, from `$.agent.list()`. */
+export type RunningAgent = {
+  id: string
+  type: string
+  description: string
+  status: string
+  /**
+   * Set on a `waiting` agent whose wait is over: every command it sent to the background ended a while ago and it did
+   * not wake for them, so it has finished though the host still lists it. It holds no PR in progress.
+   */
+  isWaitOver?: boolean
+}
+
+/** What the Running section adds under an agent from its task list: the current task and where it stands in the list. */
+export type TaskLine = { current: string; counter: string }
+
+/** A block of instructions that went into several briefs: a candidate for an agent of its own. */
+export type Candidate = { hash: string; excerpt: string; count: number; agentTypes: string[] }
+
+/** One remembered brief block, per repo, kept across sessions in `$.store`. */
+export type SeenBlock = {
+  excerpt: string
+  count: number
+  agentTypes: string[]
+  lastAt: number
+  isNudged: boolean
+}
+
+/**
+ * The plan the Plan panel shows: the file as last read. `error` is set instead of `text` when the file cannot be read.
+ * `isAccepted` is read from the accepted file beside the plan; a view kept from before it existed lacks it.
+ */
+export type PlanView = { path: string; text: string; mtimeMs: number; size: number; error: string | null; isAccepted?: boolean }
+
+/**
+ * The one PR button the panel waits on a second answer from: Stop asks to be pressed again (`stop`), Accept on a
+ * Ready for code review row asks "Add mark?" (`mark`), Accept on a held PR shows the hold and asks "Accept anyway?"
+ * first (`hold`). Those lapse on their own, so they are never left armed. Problem found on the testing line opens a text
+ * field for what the user saw (`problem`): it waits for the text, and closes on Cancel, Esc or the focus leaving it.
+ */
+export type PendingButton = { kind: 'stop' | 'mark' | 'hold' | 'problem'; pr: number }
+
+/**
+ * Where a subagent runs, as the root-checkout guard learned when it started: `cwd` is the directory it was given
+ * (null: unknown), `isWorktree` that it runs in a worktree of its own (`isolation: "worktree"`, or `EnterWorktree`)
+ * whose path the hook cannot see. Kept by agent id, so a plugin reload does not forget it.
+ */
+export type AgentHome = { cwd: string | null; isWorktree: boolean }
+
+declare module 'claude-code' {
+  interface PluginState {
+    orch: {
+      isOn: boolean
+      snapshot: Snapshot | null
+      agents: RunningAgent[]
+      candidates: Candidate[]
+      plan: PlanView | null
+      pending: PendingButton | null
+      agentHomes: Record<string, AgentHome>
+      /** Whether the Up next list is folded, by repo root; the store key `upNextFolded:<root>` keeps it across sessions. */
+      upNextFolded: Record<string, boolean>
+      /** The Accepts the user pressed, by repo root; the store key `accepts:<root>` keeps them across sessions. */
+      accepts: Record<string, Accept[]>
+      /** When the panel first saw each PR's line under "Accept again", by repo root and PR number; a PR leaves it with its line. */
+      againSeenAt: Record<string, Record<number, number>>
+      /** The heads found to carry an accepted head's patch, by repo root: `<pr>:<accepted sha>` to the PR's head whose own diff against its base is the accepted one. */
+      carried: Record<string, Record<string, string>>
+      /** The options picked in the Questions pane and not sent yet, by repo root, then question id to option letter; the free text is kept apart (see register.tsx). */
+      questionPicks: Record<string, Record<string, string>>
+      /** The questions answered with Send, by repo root: the panel shows them as sent until the orchestrator moves their files to `answered/`. */
+      questionsSent: Record<string, string[]>
+      /** The id of the question the Questions pane shows; null before one was opened. */
+      questionAt: string | null
+      /** The load of the module that claimed the session last (its `session.start`); an older load that sees another id stops its timers. */
+      loadId: string
+    }
+  }
+}

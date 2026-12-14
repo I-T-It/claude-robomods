@@ -1,0 +1,5 @@
+{
+  "name": "roboskills",
+  "version": "0.3.0",
+  "description": "Skills: shutdown-when-done (power the machine off once work finishes), upgrade-dependencies (bump dependencies across package managers)"
+}

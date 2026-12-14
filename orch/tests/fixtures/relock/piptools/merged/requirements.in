@@ -1,0 +1,4 @@
+packaging>=21
+rich>=13
+pytest>=7
+tqdm>=4

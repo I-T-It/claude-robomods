@@ -1,0 +1,10 @@
+name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: node:20-alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    services:
+      db:
+        image: postgres:16@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc

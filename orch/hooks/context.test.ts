@@ -1,0 +1,119 @@
+import { describe, expect, test } from 'claude-code/testing'
+
+import { agentsContextOf, compactionReminderOf, continueContextOf, rulesContextOf, stopContextOf } from './context'
+
+const ROOT = '/home/me/.claude/mods/orch'
+
+describe('rules context', () => {
+  test('is the intro and the rules alone while the walkthrough mod is absent', () => {
+    expect(rulesContextOf(ROOT, '# orch rules', null)).toBe(
+      [
+        `The orch mod turned orchestrator mode on. <mod> is ${ROOT}.`,
+        'Follow these rules until the user runs /orch off:',
+        '',
+        '# orch rules',
+      ].join('\n'),
+    )
+  })
+
+  test('adds the walkthrough rules after the orch rules when the mod is installed', () => {
+    const text = rulesContextOf(ROOT, '# orch rules', '# walkthrough rules')
+
+    expect(text.startsWith(rulesContextOf(ROOT, '# orch rules', null))).toBe(true)
+    expect(text.endsWith('\n\n# walkthrough rules')).toBe(true)
+  })
+
+  test('an empty walkthrough rules file adds nothing', () => {
+    expect(rulesContextOf(ROOT, '# orch rules', '')).toBe(rulesContextOf(ROOT, '# orch rules', null))
+  })
+})
+
+describe('compaction reminder', () => {
+  test('names the orch rules alone while the walkthrough mod is absent', () => {
+    const text = compactionReminderOf(ROOT, false)
+
+    expect(text).toBe(
+      `orch mod: orchestrator mode is still on. Read the rules again from ${ROOT}/rules/orch.md (<mod> is ${ROOT}), then .ai/orchestrator/index.md and state.md, before the next action.`,
+    )
+    expect(text).not.toContain('walkthrough')
+  })
+
+  test('also names the walkthrough rules when the mod is installed', () => {
+    const text = compactionReminderOf(ROOT, true)
+
+    expect(text).toContain(`${ROOT}/rules/orch.md and ${ROOT}/rules/walkthrough.md`)
+    expect(text).toContain('(<mod> is ' + ROOT + ')')
+    expect(text).toContain('state.md, before the next action.')
+  })
+})
+
+describe('stop and continue notes', () => {
+  test('the stop note names the rules file, the three steps and the mod folder, and tells the model to dispatch nothing', () => {
+    const text = stopContextOf(ROOT)
+
+    expect(text).toContain(`<mod> is ${ROOT}`)
+    expect(text).toContain(`${ROOT}/rules/orch.md`)
+    expect(text).toContain('push what is green and stop')
+    expect(text).toContain('delete the edge check-in and resume crons that state.md lists')
+    expect(text).toContain('full handover')
+    expect(text).toContain('safe to quit')
+    expect(text).toContain('Dispatch nothing new')
+  })
+
+  test('the continue note names the rules file and the steps in order', () => {
+    const text = continueContextOf(ROOT)
+
+    expect(text).toContain(`<mod> is ${ROOT}`)
+    expect(text).toContain(`${ROOT}/rules/orch.md`)
+
+    const steps = ['read the memory', 'run the sweep', 'check every item under ## In flight', 'resume the agents that are alive', 'take over the work of the dead ones', 'create the edge wake-ups that apply', 'report what is next']
+    const at = steps.map(step => text.indexOf(step))
+
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  })
+})
+
+describe('agents note', () => {
+  test('a count names the rules section, the state.md line, and raising and lowering it', () => {
+    const text = agentsContextOf(ROOT, 5)
+
+    expect(text).toContain('/orch agents 5.')
+    expect(text).toContain(`<mod> is ${ROOT}`)
+    expect(text).toContain(`"Agent count" in ${ROOT}/rules/orch.md`)
+    expect(text).toContain('`Agents: 5` at the top of state.md and a decisions.md line')
+    expect(text).toContain('with fewer than 5 agents running, dispatch more of the queued work now')
+    expect(text).toContain('with 5 or more, let every running agent finish and start nothing new until fewer than 5 run')
+    expect(text).toContain('Stop none.')
+    expect(text).toContain("waits for /orch continue or the user's go")
+  })
+
+  test('edge names the state.md line, the 98% and 85% targets, the dispatch line, a gradual ramp-up, small jobs, catching up, a pause, the check-in and resume crons, unattended work and the usage cap that still wins', () => {
+    const text = agentsContextOf(ROOT, 'edge')
+
+    expect(text).toContain('/orch agents edge.')
+    expect(text).toContain('`Agents: edge` at the top of state.md')
+    expect(text).toContain('run unattended on orch-pace')
+    expect(text).toContain('end at about 98% when it resets')
+    expect(text).toContain("under 85% while the user's other sessions are active")
+    expect(text).toContain('"dispatch: up to K agents" pull the next ready work')
+    expect(text).toContain('ramping up a few agents per turn')
+    expect(text).toContain('small single-PR jobs')
+    expect(text).toContain('"dispatch: 1 agent (catching up)" keep one agent working and start no second')
+    expect(text).toContain('"dispatch: pause" start nothing new (even one agent would run a window out well before its reset) and let the running agents finish')
+    expect(text).toContain('keep one recurring CronCreate check-in every 15 minutes, off the :00 and :30 marks')
+    expect(text).toContain('delete it and create one one-shot CronCreate (recurring false) at orch-pace\'s "resume at"')
+    expect(text).toContain('keep the cron ids in state.md, /orch stop deletes them and /orch continue creates what applies')
+    expect(text).not.toContain('keep exactly one agent working')
+    expect(text).not.toContain('hold new dispatches')
+    expect(text).toContain('park every question as a file instead of waiting')
+    expect(text).toContain('UI PRs go to the click-through and then wait for the user')
+    expect(text).toContain("greet the user's return with a short digest")
+    expect(text).toContain('the pause message from "Agent count" word for word')
+    expect(text).toContain('no new PR')
+    expect(text).toContain('TaskStop only an agent that has pushed nothing yet, never the one that keeps working')
+    expect(text).toContain('a usage cap still does')
+    expect(text).toContain("waits for /orch continue or the user's go")
+    expect(text).not.toContain('Stop none')
+  })
+})

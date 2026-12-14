@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# orch-merge: merges a PR once its checks are green. The panel's Accept runs it, in the background.
+#
+#   orch-merge <pr> <sha> [--comment] [--required] [--stack]
+#
+# <sha> is the head the user's code review accepted (7 to 40 hex characters). In order:
+#   1. checks the PR is open, not a draft, not stacked on an open PR, and its head is covered by the review: it
+#      starts with <sha>, or the PR's own diff against its base (orch-patch-id) is the one at <sha>. A head that
+#      only merged the base in is covered; the merge and the comment then use that new head. In a GitHub stack
+#      (gh stack link) the diff at <sha> counts from the head of the PR below it, so a head GitHub rebased onto the
+#      base after that PR merged is covered too. --stack: the open PRs below it in its GitHub stack were accepted as
+#      well, so a PR stacked on one of them is no refusal, and they merge along;
+#   2. waits for the checks, polling every 30 seconds (ORCH_MERGE_INTERVAL changes that). It stops at the first
+#      failed or cancelled check, and when the head moves to one the review does not cover. A repo whose PR
+#      reports no checks at all is merged after 180 seconds (ORCH_MERGE_NO_CHECKS_WAIT). --required waits for
+#      the required checks only (a PR with none counts as having no checks);
+#   3. runs orch-gate on the PR, and checks the head is still covered;
+#   4. with --comment, posts "Checked at <sha7>." (or "Checked at <sha7> (code unchanged at <head7>)." for a
+#      head with the same diff) unless that comment is already there;
+#   5. squash merges with --match-head-commit, never deleting the branch. A PR in a GitHub stack, which gh pr merge
+#      refuses, merges with `gh stack merge <pr> --yes --squash` (with the PRs below it, if any, in one go). That
+#      pins no head, so the heads (and those of the PRs below) are read once more right before;
+#   6. runs orch-sweep.
+# Run it from any checkout of the repo, in the background. A wait longer than 3 hours (ORCH_MERGE_TIMEOUT) gives up.
+#
+# Exit 0: merged (or already merged). 1: refused: a check failed, the gate has hits, the PR is a draft, closed or
+# stacked, or gh would not merge. 2: it could not judge (usage, no network, a timeout). 3: the head moved and the
+# review no longer covers what is on the PR (its own diff changed, or could not be compared), so nothing was posted
+# or merged; or, with --stack, a PR below it moved or closed before the merge, so nothing was merged.
+
+set -uo pipefail
+
+INTERVAL="${ORCH_MERGE_INTERVAL:-30}"
+SETTLE="${ORCH_MERGE_SETTLE:-10}"
+NO_CHECKS_WAIT="${ORCH_MERGE_NO_CHECKS_WAIT:-180}"
+TIMEOUT="${ORCH_MERGE_TIMEOUT:-10800}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+usage() {
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'
+}
+
+die() {
+  printf 'orch-merge: %s\n' "$*" >&2
+  exit 2
+}
+
+refuse() {
+  printf 'orch-merge: %s\n' "$*"
+  exit 1
+}
+
+moved() {
+  printf 'orch-merge: head moved: #%s is at %s, the review was at %s%s. Nothing was posted or merged.\n' "$pr" "${1:0:12}" "$sha" "${why:+ ($why)}"
+  exit 3
+}
+
+ARGS=("$@")
+pr="" sha="" want_comment=0 required=() why="" with_stack=0
+positional=()
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) usage; exit 0 ;;
+    --comment) want_comment=1 ;;
+    --required) required=(--required) ;;
+    --stack) with_stack=1 ;;
+    -*) die "unknown option $arg (--help for usage)" ;;
+    *) positional+=("$arg") ;;
+  esac
+done
+((${#positional[@]} == 2)) || die "give a PR number and the reviewed head (--help for usage)"
+pr="${positional[0]}" sha="${positional[1],,}"
+[[ "$pr" =~ ^[0-9]+$ ]] || die "the PR must be a number, not '$pr'"
+[[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || die "the head must be 7 to 40 hex characters, not '$sha'"
+command -v git >/dev/null || die "git is not on the PATH"
+command -v gh >/dev/null || die "gh is not on the PATH"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git checkout"
+
+# One field of the PR, as gh prints it.
+field() {
+  gh pr view "$pr" --json "$1" -q ".$1" 2>/dev/null
+}
+
+# The open GitHub stack the PR is in (gh stack link): one line per PR, bottom up, `<number> <state> <head sha>` with tabs.
+# Empty when it is in none, or when gh cannot say.
+stack_of() {
+  gh api "repos/{owner}/{repo}/stacks?pull_request=$pr" \
+    -q '[.[] | select(.open)][0].pull_requests[]? | [.number, .state, .head.sha] | @tsv' 2>/dev/null
+}
+
+# The lines of the PRs below this one in a stack_of output, bottom up; with --open, only the open ones.
+stack_below() {
+  awk -F'\t' -v pr="$pr" -v open="${2:-}" '$1 == pr {found = 1; exit} open == "" || $2 == "open" {rows = rows $0 "\n"} END {if (found) printf "%s", rows}' <<<"$1"
+}
+
+stack="" # stack_of, read once at the start
+
+# Whether the PR's own diff at <oid> is the one at the reviewed head, after fetching: orch-patch-id of the new head against
+# origin/<base> (read again: GitHub retargets a PR once the PR below it merges), and of the reviewed head against the head
+# of the PR right below it in its GitHub stack, else against origin/<base> too. Sets $why when it is not.
+same_patch() {
+  local oid="$1" reviewed now on under from
+  on="$(field baseRefName)" && [[ -n "$on" ]] || on="$base"
+  under="$(stack_below "$stack" | tail -n1)"
+  from="origin/$on"
+  [[ -z "$under" ]] || from="${under##*$'\t'}"
+  git fetch -q origin "$on" "$branch" ${under:+"refs/pull/${under%%$'\t'*}/head"} 2>/dev/null || { why="its code could not be compared: the fetch failed"; return 1; }
+  now="$(git rev-parse -q --verify "origin/$branch^{commit}")"
+  [[ "$now" == "$oid" ]] || { why="its code could not be compared: origin/$branch is not at that head"; return 1; }
+  reviewed="$("$HERE/orch-patch-id" "$from" "$sha" 2>/dev/null)" || { why="its code could not be compared: no diff for the reviewed head"; return 1; }
+  now="$("$HERE/orch-patch-id" "origin/$on" "$oid" 2>/dev/null)" || { why="its code could not be compared: no diff for the new head"; return 1; }
+  [[ "$reviewed" == "$now" ]] || { why="the PR's own diff changed"; return 1; }
+}
+
+# The head the merge is pinned to: the reviewed one, or a later one whose own diff is the reviewed one. Empty until covers ran.
+head=""
+
+# Whether the review still covers the head <oid>: it starts with the reviewed sha, is the head already found covered, or
+# carries the reviewed diff. A covered head becomes $head.
+covers() {
+  local oid="$1"
+  if [[ "$oid" != "$sha"* && "$oid" != "$head" ]]; then
+    same_patch "$oid" || return 1
+    printf 'orch-merge: head moved to %s; the PR diff is the one reviewed at %s, code unchanged; going on\n' "${oid:0:12}" "${sha:0:12}"
+  fi
+  head="$oid"
+}
+
+state="$(field state)" || die "gh could not read PR #$pr"
+tip="$(field headRefOid)" || die "gh could not read the head of PR #$pr"
+branch="$(field headRefName)" || die "gh could not read the branch of PR #$pr"
+base="$(field baseRefName)" || die "gh could not read the base of PR #$pr"
+is_draft="$(field isDraft)" || die "gh could not read PR #$pr"
+stack="$(stack_of)"
+
+covers "$tip" || moved "$tip"
+printf 'orch-merge: #%s at %s\n' "$pr" "${head:0:12}"
+
+if [[ "$state" == "MERGED" ]]; then
+  echo "orch-merge: #$pr is already merged"
+  "$HERE/orch-sweep"
+  exit 0
+fi
+[[ "$state" == "OPEN" ]] || refuse "#$pr is $state, not open"
+[[ "$is_draft" != "true" ]] || refuse "#$pr is still a draft; mark it ready first"
+below="$(gh pr list --state open --head "$base" --json number -q '.[0].number' 2>/dev/null)" || die "gh could not look for a PR below #$pr"
+if [[ -n "$below" ]]; then
+  if ((with_stack)) && stack_below "$stack" --open | grep -q "^$below"$'\t'; then
+    printf 'orch-merge: #%s is stacked on #%s in its GitHub stack; --stack merges the open PRs below it along: %s\n' \
+      "$pr" "$below" "$(stack_below "$stack" --open | cut -f1 | sed 's/^/#/' | paste -sd' ' -)"
+  else
+    refuse "#$pr is stacked on #$below, which is still open (its base is $base); merge #$below first"
+  fi
+fi
+
+# Waits until every check has passed. Returns when they have; exits for a failure, a moved head, a timeout.
+wait_for_checks() {
+  local started=$SECONDS bad=0 last="" out total pending failed names settled=0
+  while true; do
+    if ! now="$(field headRefOid)"; then
+      bad=$((bad + 1))
+      ((bad < 5)) || die "gh could not read PR #$pr five times in a row"
+      sleep "$INTERVAL"
+      continue
+    fi
+    covers "$now" || moved "$now"
+    out="$(gh pr checks "$pr" "${required[@]}" --json name,bucket -q '.[] | [.bucket, .name] | @tsv' 2>/dev/null)"
+    total=$(grep -c . <<<"$out")
+    failed="$(awk -F'\t' '$1 == "fail" || $1 == "cancel" {print $2}' <<<"$out")"
+    if [[ -n "$failed" ]]; then
+      refuse "a check failed on #$pr: $(paste -sd, - <<<"$failed" | sed 's/,/, /g')"
+    fi
+    pending="$(awk -F'\t' '$1 == "pending" {print $2}' <<<"$out")"
+    if ((total == 0)); then
+      if ((SECONDS - started >= NO_CHECKS_WAIT)); then
+        echo "orch-merge: no checks reported on #$pr; going on"
+        return 0
+      fi
+      names="no checks yet"
+    elif [[ -z "$pending" ]]; then
+      # All green. Once more after a short pause, so a check that registers late is not missed.
+      if ((settled == 0 && SETTLE > 0)); then
+        settled=1
+        sleep "$SETTLE"
+        continue
+      fi
+      echo "orch-merge: $total check(s) passed on #$pr"
+      return 0
+    else
+      settled=0
+      names="$(paste -sd, - <<<"$pending" | sed 's/,/, /g')"
+    fi
+    if [[ "$names" != "$last" ]]; then
+      echo "orch-merge: waiting for $names"
+      last="$names"
+    fi
+    ((SECONDS - started < TIMEOUT)) || { echo "orch-merge: timed out after $((SECONDS - started))s waiting for the checks of #$pr" >&2; exit 2; }
+    sleep "$INTERVAL"
+  done
+}
+
+wait_for_checks
+
+"$HERE/orch-gate" "$pr" --head "origin/$branch"
+case $? in
+  0) ;;
+  1) refuse "the commit gate has hits on #$pr; they go back to the PR's agent" ;;
+  *) die "the commit gate could not check #$pr" ;;
+esac
+covers "$(git rev-parse "origin/$branch")" || moved "$(git rev-parse "origin/$branch")"
+
+if ((want_comment)); then
+  if [[ "$head" == "$sha"* ]]; then mark="Checked at ${head:0:7}."; else mark="Checked at ${sha:0:7} (code unchanged at ${head:0:7})."; fi
+  if gh pr view "$pr" --json comments -q '.comments[].body' 2>/dev/null | grep -qxF "$mark"; then
+    echo "orch-merge: the comment '$mark' is already on #$pr"
+  else
+    gh pr comment "$pr" --body "$mark" >/dev/null || die "gh could not post the comment on #$pr"
+    echo "orch-merge: commented '$mark'"
+  fi
+fi
+
+# Merges the PR, squashed, at $head; $message gets what gh said. A PR in a GitHub stack merges with gh stack merge, which
+# pins no head: the head, and with --stack those of the open PRs below, are read once more just before.
+merge_at_head() {
+  if [[ -z "$stack" ]]; then
+    message="$(gh pr merge "$pr" --squash --match-head-commit "$head" 2>&1)" && return 0
+    [[ "$message" == *"part of a stack"* ]] || return 1
+    echo "orch-merge: #$pr is part of a stack; merging it with gh stack merge"
+  fi
+  if ((with_stack)) && [[ "$(stack_below "$(stack_of)" --open)" != "$(stack_below "$stack" --open)" ]]; then
+    printf 'orch-merge: a PR below #%s in its stack moved or closed since the start (%s). Nothing was merged.\n' "$pr" \
+      "$(stack_below "$stack" --open | cut -f1 | sed 's/^/#/' | paste -sd' ' -)"
+    exit 3
+  fi
+  now="$(field headRefOid)"
+  [[ "$now" == "$head" ]] || { message="the head moved to ${now:0:12}"; return 1; }
+  message="$(gh stack merge "$pr" --yes --squash 2>&1)"
+}
+
+if merge_at_head; then
+  printf 'orch-merge: merged #%s at %s\n' "$pr" "${head:0:12}"
+else
+  now="$(field headRefOid)"
+  # A head that moved right at the merge but kept the reviewed diff: start over, so its checks and the gate run too.
+  if [[ -n "$now" && "$now" != "$head" ]]; then
+    covers "$now" || moved "$now"
+    exec "${BASH_SOURCE[0]}" "${ARGS[@]}"
+  fi
+  refuse "gh would not merge #$pr: $(head -n3 <<<"$message" | paste -sd' ' -)"
+fi
+
+"$HERE/orch-sweep"
+exit 0

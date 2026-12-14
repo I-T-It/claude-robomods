@@ -1,0 +1,15 @@
+[project]
+name = "acme-app"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "packaging>=21",
+    "click>=8.0",
+    "tqdm>=4",
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=7"

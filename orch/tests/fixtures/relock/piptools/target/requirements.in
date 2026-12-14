@@ -1,0 +1,4 @@
+packaging>=21
+click>=8.0
+pytest>=7
+tqdm>=4

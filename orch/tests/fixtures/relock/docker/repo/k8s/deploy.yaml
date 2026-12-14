@@ -1,0 +1,4 @@
+spec:
+  containers:
+    - name: app
+      image: registry.local:5000/team/img:1.0@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

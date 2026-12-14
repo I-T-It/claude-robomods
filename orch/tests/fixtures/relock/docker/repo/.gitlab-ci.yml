@@ -1,0 +1,9 @@
+image:
+  name: node:20-alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  entrypoint: [""]
+services:
+  - postgres:16@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  - name: redis:7@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    alias: cache
+test:
+  script: [npm test]

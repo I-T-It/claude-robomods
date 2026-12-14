@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# orch-watch: the checkout watcher of the orch mod. Waits until origin/<branch> moves.
+#
+#   orch-watch <branch> [<base>]
+#
+# Polls the remote every 30 seconds (ORCH_WATCH_INTERVAL changes that) until origin/<branch> is
+# somewhere other than where this repo last saw it. Then it fetches, prints "moved <old> -> <new>" and
+# the new commits, runs orch-gate on them, and exits. Run it from the repo root, in the background.
+#
+# The gate runs against the branch's open PR. With no PR yet it runs against <base> when you pass one,
+# and is skipped when you don't.
+#
+# Exit 0: the branch moved and the gate is clean (or was skipped). 1: it moved and the gate has hits.
+# 2: usage or tooling error. 3: origin/<branch> is gone (merged and deleted, most likely).
+
+set -uo pipefail
+
+INTERVAL="${ORCH_WATCH_INTERVAL:-30}"
+GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/orch-gate"
+
+usage() {
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'
+}
+
+die() {
+  printf 'orch-watch: %s\n' "$*" >&2
+  exit 2
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "" | -*) die "give a branch (--help for usage)" ;;
+esac
+branch="$1" base="${2:-}"
+((${#} <= 2)) || die "too many arguments (--help for usage)"
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git checkout"
+
+# Where the repo last saw the branch. Not fetched first: a push since the last fetch counts as a move.
+cur="$(git rev-parse --verify -q "origin/$branch^{commit}")"
+if [[ -z "$cur" ]]; then
+  git fetch -q origin "$branch" 2>/dev/null || die "origin/$branch does not exist"
+  cur="$(git rev-parse --verify -q "origin/$branch^{commit}")" || die "origin/$branch does not exist"
+fi
+
+while true; do
+  remote="$(git ls-remote origin "refs/heads/$branch" 2>/dev/null)"
+  status=$?
+  if ((status == 0)); then
+    if [[ -z "$remote" ]]; then
+      printf 'origin/%s is gone (merged and deleted, most likely); last seen at %s\n' "$branch" "${cur:0:9}"
+      exit 3
+    fi
+    [[ "${remote%%$'\t'*}" != "$cur" ]] && break
+  fi
+  sleep "$INTERVAL"
+done
+
+git fetch -q origin "$branch" || die "origin/$branch moved but could not be fetched"
+new="$(git rev-parse "origin/$branch")"
+printf 'moved %s -> %s\n' "${cur:0:9}" "${new:0:9}"
+if ! git merge-base --is-ancestor "$cur" "$new" 2>/dev/null; then
+  echo "force-pushed: the old head is not in the new history"
+fi
+git log --oneline "$cur..$new" 2>/dev/null
+
+pr="$(gh pr list --head "$branch" --state open --json number -q '.[0].number' 2>/dev/null)"
+gh_status=$?
+if ((gh_status != 0)); then
+  echo "orch-watch: gh could not look up the PR for $branch; gate not run" >&2
+  exit 2
+fi
+
+if [[ -n "$pr" ]]; then
+  "$GATE" "$pr" --head "origin/$branch"
+elif [[ -n "$base" ]]; then
+  "$GATE" --base "$base" --head "origin/$branch"
+else
+  echo "no open PR for $branch and no base given; gate not run"
+  exit 0
+fi

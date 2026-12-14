@@ -1,0 +1,14 @@
+#!/bin/sh
+# orch-relock: runs relock.d/_main.py, where the usage and the exit codes are described, on a python3 started from "/".
+# A pyenv, asdf or mise shim picks its interpreter from the .python-version (.tool-versions) of the folder it runs in,
+# and a repo that pins a version that is not installed would stop orch-relock before its first line. That pin is for the
+# repo's own tools: _main.py goes back to the folder from ORCH_RELOCK_CWD once python3 is running.
+# POSIX sh and builtins only: the PATH may hold nothing but python3 and git.
+case $0 in
+  */*) here=${0%/*} ;;
+  *) here=. ;;
+esac
+here=$(cd "$here" && pwd -P)
+ORCH_RELOCK_CWD=$(pwd)
+export ORCH_RELOCK_CWD
+cd / && exec python3 -I "$here/relock.d/_main.py" "$@"

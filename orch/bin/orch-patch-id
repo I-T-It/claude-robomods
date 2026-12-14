@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# orch-patch-id: the stable patch-id of what a PR changes, so two heads of a PR can be told apart by their code alone.
+#
+#   orch-patch-id <base> <rev>
+#
+# Prints the patch-id of `git diff $(git merge-base <base> <rev>) <rev>` (git patch-id --stable): the PR's own diff
+# against its base branch. Two heads with the same id carry the same change, however main was merged into the PR
+# in between; a merge that changed the PR's own lines gives another id. <base> is a ref such as origin/main.
+#
+# Exit 0: the id is on stdout. 1: it could not be worked out (a ref or commit this checkout lacks, no common
+# ancestor, an empty diff); nothing is printed on stdout and the reason is on stderr. 2: usage.
+
+set -uo pipefail
+
+usage() {
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'
+}
+
+case "${1:-}" in -h | --help) usage; exit 0 ;; esac
+(($# == 2)) || { printf 'orch-patch-id: give a base ref and a rev (--help for usage)\n' >&2; exit 2; }
+base="$1" rev="$2"
+
+fail() {
+  printf 'orch-patch-id: %s\n' "$*" >&2
+  exit 1
+}
+
+git rev-parse --verify -q "$base^{commit}" >/dev/null || fail "$base is not a commit here"
+git rev-parse --verify -q "$rev^{commit}" >/dev/null || fail "$rev is not a commit here"
+fork="$(git merge-base "$base" "$rev" 2>/dev/null)" || fail "$rev and $base have no common ancestor"
+id="$(git diff --no-ext-diff --no-color "$fork" "$rev" 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
+[[ -n "$id" ]] || fail "$rev has no diff against $base"
+printf '%s\n' "$id"

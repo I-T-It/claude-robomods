@@ -1,0 +1,6 @@
+name: Gone
+on: [push]
+jobs:
+  test:
+    steps:
+      - uses: acme/shared@5555555555555555555555555555555555555555 # v9.9.9

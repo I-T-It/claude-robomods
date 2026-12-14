@@ -1,0 +1,6 @@
+{
+  "name": "usage-line",
+  "version": "0.3.0",
+  "description": "Context fill, 5-hour and 7-day limits with pace, session tokens and cost in euros, under the prompt",
+  "types": "./types/index.d.ts"
+}

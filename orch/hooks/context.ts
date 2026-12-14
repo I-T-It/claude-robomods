@@ -1,0 +1,55 @@
+/**
+ * The text orch hands the model: the rules on `/orch`, and the reminder after a compaction. The walkthrough
+ * mod's rules ride along only when that mod is installed (the caller knows by its command); without it
+ * both texts are what they were before the mod existed.
+ */
+
+/** The `/orch` context: a line saying where `<mod>` is, the orch rules and, with the mod installed, the walkthrough rules. */
+export function rulesContextOf(root: string, rules: string, walkthroughRules: string | null): string {
+  return [
+    `The orch mod turned orchestrator mode on. <mod> is ${root}.`,
+    'Follow these rules until the user runs /orch off:',
+    '',
+    rules,
+    ...(walkthroughRules === null || walkthroughRules === '' ? [] : ['', walkthroughRules]),
+  ].join('\n')
+}
+
+/** What the model is told after a compaction dropped the rules: where to read them again. */
+export function compactionReminderOf(root: string, hasWalkthrough: boolean): string {
+  const files = hasWalkthrough ? `${root}/rules/orch.md and ${root}/rules/walkthrough.md` : `${root}/rules/orch.md`
+
+  return `orch mod: orchestrator mode is still on. Read the rules again from ${files} (<mod> is ${root}), then .ai/orchestrator/index.md and state.md, before the next action.`
+}
+
+/** The `/orch stop` context: where the steps are, so the model runs them and starts nothing new. */
+export function stopContextOf(root: string): string {
+  return `The user ran /orch stop. <mod> is ${root}. Follow "Stopping and continuing", "/orch stop", in ${root}/rules/orch.md: tell every running agent to push what is green and stop, delete the edge check-in and resume crons that state.md lists, write state.md as a full handover, then tell the user it is safe to quit. Dispatch nothing new.`
+}
+
+/** The `/orch continue` context: where the steps are. With the mode just turned on, the rules come before it. */
+export function continueContextOf(root: string): string {
+  return `The user ran /orch continue. <mod> is ${root}. Follow "Stopping and continuing", "/orch continue", in ${root}/rules/orch.md: read the memory, run the sweep, check every item under ## In flight, resume the agents that are alive, take over the work of the dead ones, create the edge wake-ups that apply, then report what is next.`
+}
+
+/**
+ * The `/orch agents <n>` and `/orch agents edge` context: where the rule is, and what the new setting asks of the next
+ * dispatches. `limit` is the most agents at once, or `edge` for a pace set by the usage windows.
+ */
+export function agentsContextOf(root: string, limit: number | 'edge'): string {
+  const intro = `The user ran /orch agents ${limit}. <mod> is ${root}. Follow "Agent count" in ${root}/rules/orch.md: write \`Agents: ${limit}\` at the top of state.md and a decisions.md line, say it in one line,`
+  const scope = ` This paces work running in this session; work that only sits in a state.md handover waits for /orch continue or the user's go.`
+
+  return limit === 'edge'
+    ? `${intro} then run unattended on orch-pace (run with --agents N, N from ListAgents; act on its dispatch line, never work the pace out by hand): the 7-day window should end at about 98% when it resets and the 5-hour window stay under 85% while the user's other sessions are active, so orch spends what those sessions leave unused. With no user input keep going: on "dispatch: up to K agents" pull the next ready work (queued items, ready tickets of an approved plan or board, reviews, merges of approved non-UI PRs) up to K at once, ramping up a few agents per turn and preferring small single-PR jobs; on "dispatch: 1 agent (catching up)" keep one agent working and start no second; on "dispatch: pause" start nothing new (even one agent would run a window out well before its reset) and let the running agents finish; while any agent works keep one recurring CronCreate check-in every 15 minutes, off the :00 and :30 marks, for stuck agents, orch-pace and scaling up or down, and CronDelete it when none works; on a pause delete it and create one one-shot CronCreate (recurring false) at orch-pace's "resume at", run orch-pace again when it fires and create another if still paused; keep the cron ids in state.md, /orch stop deletes them and /orch continue creates what applies; with more agents running than the line allows send all but the one furthest along the pause message from "Agent count" word for word (push only to an open PR, no new PR, leave other work committed but unpushed, report the branches); TaskStop only an agent that has pushed nothing yet, never the one that keeps working, and only when usage is far ahead. Build the recommended default and park every question as a file instead of waiting; UI PRs go to the click-through and then wait for the user's test; stop only when nothing is left or everything waits on the user, and greet the user's return with a short digest (merged, waiting for test, questions). No fixed count applies; a usage cap still does.${scope}`
+    : `${intro} then fit the count: with fewer than ${limit} agents running, dispatch more of the queued work now; with ${limit} or more, let every running agent finish and start nothing new until fewer than ${limit} run. Stop none.${scope}`
+}
+
+/**
+ * The prompts that start the turn for `/orch`, `/orch stop`, `/orch continue` and `/orch agents`: a command's answer
+ * records its context but starts no turn, so without one the steps waited for the user's next message.
+ */
+export const ON_PROMPT = 'Orchestrator mode is on: load the memory, run the sweep, then announce it.'
+export const STOP_PROMPT = 'Stop the orchestrator work: run the /orch stop steps now.'
+export const CONTINUE_PROMPT = 'Pick the orchestrator work up: run the /orch continue steps now.'
+export const AGENTS_PROMPT = 'The agent count changed: record it and act on it now.'

@@ -1,0 +1,2350 @@
+import { atom, read, update } from 'claude-code'
+import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
+
+import type { Accept, AgentHome, Candidate, PendingButton, PlanView, PullRequest, Question, RunningAgent, SeenBlock, TestCheckout } from '../types'
+import {
+  acceptedRecord,
+  acceptedText,
+  acceptsOf,
+  againSeenAtOf,
+  carriedKey,
+  patchIdOf,
+  pruneAccepts,
+  pruneCarried,
+  shasToCompare,
+  withAccept,
+  withCarried,
+} from './accepted'
+import type { AcceptKind } from './accepted'
+import { candidatesOf, isOwnDispatch, nudgeText, recordBrief, withoutInstructionBlocks } from './candidates'
+import {
+  AGENTS_PROMPT,
+  agentsContextOf,
+  compactionReminderOf,
+  CONTINUE_PROMPT,
+  continueContextOf,
+  ON_PROMPT,
+  rulesContextOf,
+  STOP_PROMPT,
+  stopContextOf,
+} from './context'
+import { checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
+import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
+import {
+  acceptedMarker,
+  acceptedPathOf,
+  acceptPrompt,
+  feedbackPrompt,
+  hasPlanChanged,
+  isAcceptedText,
+  isPlanPath,
+  newestPlan,
+  PLAN_POLL_MS,
+  PLAN_TOOL,
+  planDirOf,
+  planViewOf,
+  reopenedMarker,
+} from './plan'
+import {
+  answeredQuestions,
+  answersPrompt,
+  nextQuestionId,
+  orderQuestions,
+  parseQuestion,
+  questionFileNames,
+  questionsDirOf,
+  sentStill,
+  shownQuestion,
+  unsentQuestions,
+  withoutIds,
+  withPick,
+} from './questions'
+import {
+  openPrompt,
+  problemFoundPrompt,
+  reviewAcceptedMarkedPrompt,
+  reviewAcceptedPrompt,
+  shaOf,
+  statusPrompt,
+  stopPrompt,
+  testedPrompt,
+  testedTogetherPrompt,
+  testThisPrompt,
+} from './prompts'
+import {
+  agentCountOf,
+  backgroundOutputsOf,
+  changedLabel,
+  hasCommandEnded,
+  isOnMain,
+  isWaitOver,
+  MAIN_REFS,
+  MAIN_REFS_FORMAT,
+  parseAcceptAgain,
+  parseAgentLimit,
+  parseHolds,
+  parseOnlyYou,
+  parseParents,
+  parsePullRequests,
+  parseQuestions,
+  parseSavedForLater,
+  parseToDo,
+  parseUpNext,
+  parseWorktrees,
+  PR_FIELDS,
+  pullRequestFor,
+  pullRequestOfCheckout,
+  pullRequestOfMergeCheckout,
+  pullRequestsTestedTogether,
+  repoRootOf,
+  rootCheckoutOf,
+  splitPullRequests,
+  stackBasesOf,
+  taskLineOf,
+  testingPullRequest,
+  testingSummary,
+  withChangedAt,
+} from './status'
+import { isTypedToOrchAgent, sendOrHold, TYPED_TO_AGENT_WARNING } from './typed'
+import type { HeldMessages } from './typed'
+import { hasCommand, walkedHeadsOf, walkedLabelOf } from './walked'
+
+const isOn = atom({ plugin: 'orch', key: 'isOn' } as const, false)
+const snapshot = atom({ plugin: 'orch', key: 'snapshot' } as const, null)
+const agents = atom({ plugin: 'orch', key: 'agents' } as const, [])
+const candidates = atom({ plugin: 'orch', key: 'candidates' } as const, [])
+const plan = atom({ plugin: 'orch', key: 'plan' } as const, null)
+const pending = atom({ plugin: 'orch', key: 'pending' } as const, null)
+const agentHomes = atom({ plugin: 'orch', key: 'agentHomes' } as const, {})
+const upNextFolded = atom({ plugin: 'orch', key: 'upNextFolded' } as const, {})
+const accepts = atom({ plugin: 'orch', key: 'accepts' } as const, {})
+const againSeenAt = atom({ plugin: 'orch', key: 'againSeenAt' } as const, {})
+const carried = atom({ plugin: 'orch', key: 'carried' } as const, {})
+const questionPicks = atom({ plugin: 'orch', key: 'questionPicks' } as const, {})
+const questionsSent = atom({ plugin: 'orch', key: 'questionsSent' } as const, {})
+const questionAt = atom({ plugin: 'orch', key: 'questionAt' } as const, null)
+const loadId = atom({ plugin: 'orch', key: 'loadId' } as const, '')
+
+/**
+ * This load of the module. Each load's `session.start` claims the session with it (`loadId`). After /reload-plugins the
+ * engine keeps the old load running, timers and all, until its hooks still in flight return (an agent's long Bash call
+ * goes through one); a load that finds another load's id stops its timers and writes nothing, so it cannot draw an
+ * older snapshot into the panel between the new load's refreshes.
+ */
+const LOAD_ID = crypto.randomUUID()
+
+const PANE = 'orch'
+const PANE_TITLE = 'Orchestrator'
+const PLAN_PANE = 'orch-plan'
+const PLAN_TITLE = 'Plan'
+const QUESTIONS_PANE = 'orch-questions'
+const QUESTIONS_TITLE = 'Questions'
+const REFRESH_EVERY_MS = 60_000
+const AGENTS_EVERY_MS = 5_000
+/** The least time between two refreshes that a finished turn asks for. */
+const TURN_REFRESH_GAP_MS = 10_000
+const GH_TIMEOUT_MS = 20_000
+const PATCH_TIMEOUT_MS = 20_000
+const LIVE = new Set(['pending', 'running', 'waiting'])
+/** How long Stop reads "Confirm stop", and how long the "Add mark?" question stays, before the plain button is back. */
+const STOP_CONFIRM_MS = 3_000
+const MARK_ASK_MS = 10_000
+/** How long the "Accept anyway?" question on a held PR stays. */
+const HOLD_ASK_MS = 10_000
+/** How often the panel looks again at the wait of an agent the host lists as `waiting`. */
+const WAIT_CHECK_EVERY_MS = 30_000
+/** The largest background output `$.fs.read` takes; a longer one is taken to be still running. */
+const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+
+/** Timers of this load; a reload drops them and `session.start` starts them again. */
+let timers: Timer[] = []
+let planTimer: Timer | null = null
+/** Runs out the button the panel waits on a second answer from (`pending`). */
+let pendingTimer: Timer | null = null
+/** Whether the panel was seen holding the keyboard since `pending` was set: then it losing it (Esc, a click elsewhere) closes the question. */
+let pendingSawFocus = false
+let isRefreshing = false
+let isRefreshingAgents = false
+let lastRefreshAt = 0
+/**
+ * The free text typed in the Questions pane and not sent yet, by repo root and question id; a reload forgets it. It is kept
+ * here, not in `$.state`: a write there redraws the pane, and a redraw that hands a field a stale `value` can overwrite
+ * what is being typed. The field is drawn with this text, which always is what it holds.
+ */
+let questionTexts: Record<string, Record<string, string>> = {}
+/** Messages typed into an orch agent's transcript view and held once, by agent; a reload forgets them. */
+let heldMessages: HeldMessages = new Map()
+/** What the last look at each waiting agent's wait came to, by agent id; a reload looks afresh. */
+const waitChecks = new Map<string, { at: number; isOver: boolean }>()
+/** The accepted heads found to have another patch than the PR's head, as `<pr>:<sha>:<head>`: not compared again. A reload compares afresh. */
+const patchChecked = new Set<string>()
+/** Each background output file as last read: its size and modification time, and when its command ended (`null` while it runs). */
+const commandEnds = new Map<string, { size: number; mtimeMs: number; endedAt: number | null }>()
+
+async function isModeOn($: EngineInterface): Promise<boolean> {
+  return await read($, isOn)
+}
+
+/**
+ * Whether a newer load claimed the session; it then stops this load's timers. Nothing claimed yet (a fresh session
+ * before `session.start` ran) is not newer. A read that fails leaves the load running, as it was.
+ */
+async function isReplaced($: EngineInterface): Promise<boolean> {
+  const claimed = await read($, loadId).catch(() => '')
+
+  if (claimed === '' || claimed === LOAD_ID) {
+    return false
+  }
+
+  stopTimers()
+  stopPlanTimer()
+
+  return true
+}
+
+async function repoRoot($: EngineInterface): Promise<string | null> {
+  const cwd = await $.session.cwd()
+  const result = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd })
+
+  return result.exitCode === 0 ? repoRootOf(result.stdout) : null
+}
+
+async function readText($: EngineInterface, path: string): Promise<string> {
+  try {
+    return await $.fs.read(path)
+  } catch {
+    return ''
+  }
+}
+
+/** The open questions: each `.md` file in the repo's questions folder, blocking first. No folder, or a file that cannot be read, is no question. */
+async function readQuestions($: EngineInterface, root: string): Promise<Question[]> {
+  const dir = questionsDirOf(root)
+  const entries = await $.fs.list(dir).catch(() => [])
+  const names = Array.isArray(entries) ? questionFileNames(entries) : []
+  const questions = await Promise.all(names.map(async name => parseQuestion(name.replace(/\.md$/, ''), await readText($, `${dir}/${name}`))))
+
+  return orderQuestions(questions.filter((question): question is Question => question !== null))
+}
+
+/**
+ * The task lists the progress mod keeps per agent id, for the Running section. That mod is optional:
+ * nothing here imports it or declares its state, so when it is not installed, has written nothing or
+ * the read fails, this is `undefined` and the section draws as it did before. Read while the panel
+ * draws, it also redraws the panel whenever the mod updates a list.
+ */
+async function progressLists($: EngineInterface): Promise<unknown> {
+  try {
+    return (await $.state.get({ plugin: 'progress', key: 'agents' } as never)).value
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The walkthrough mod's `walked` marks, for the PR rows. That mod is optional too: nothing here imports
+ * it or declares its state, so when it is not installed, has written nothing or the read fails, this is
+ * `undefined` and no row gets a mark. Read while the panel draws, it also redraws the panel whenever the
+ * mod records a walk.
+ */
+async function walkedMarks($: EngineInterface): Promise<unknown> {
+  try {
+    return (await $.state.get({ plugin: 'walkthrough', key: 'walked' } as never)).value
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether the session has the walkthrough mod's command. A listing that fails means it has not. */
+async function walkthroughInstalled($: EngineInterface): Promise<boolean> {
+  try {
+    return hasCommand(await $.command.list(), 'walkthrough')
+  } catch {
+    return false
+  }
+}
+
+/** Starts the walkthrough of a PR, as if `/walkthrough <n>` was typed. */
+async function startWalk($: EngineInterface, number: number): Promise<void> {
+  try {
+    await $.command.run({ command: 'walkthrough', args: String(number) })
+  } catch {
+    $.ui.toast(`orch: could not start the walkthrough of #${number}`)
+  }
+}
+
+/**
+ * What the root checkout is testing: `main`, or the open PR whose head commit is the checkout's head.
+ * A detached head that is no PR's head may be a local merge of several: the PRs of its parents are tested, and the
+ * one `testingNumber` (the PR the Testing now line names) names wins. A merge that tests two or more PRs also lists
+ * every one (`testedTogether`), read from its own commits off the base. The user's own PRs are matched first; one gh
+ * call over every open PR covers a PR of someone else.
+ */
+async function testCheckoutOf(
+  $: EngineInterface,
+  root: string,
+  worktrees: ReturnType<typeof parseWorktrees>,
+  ownPullRequests: ReturnType<typeof parsePullRequests>,
+  testingNumber: number | null,
+): Promise<TestCheckout | null> {
+  const checkout = rootCheckoutOf(worktrees)
+
+  if (checkout === null) {
+    return null
+  }
+
+  const refs = await $.process
+    .run(['git', 'for-each-ref', `--format=${MAIN_REFS_FORMAT}`, ...MAIN_REFS], { cwd: root })
+    .catch(() => null)
+
+  if (isOnMain(checkout, refs !== null && refs.exitCode === 0 ? refs.stdout : '')) {
+    return { ...checkout, isOnMain: true, pullRequest: null }
+  }
+
+  let parents: string[] | null = null
+  let testedTogether: PullRequest[] = []
+  const find = async (pullRequests: ReturnType<typeof parsePullRequests>) => {
+    const own = pullRequestOfCheckout(checkout, pullRequests)
+
+    if (own !== undefined || checkout.branch !== null) {
+      return own
+    }
+
+    // One local git call, only for a detached head that is no PR's head.
+    parents ??= await $.process
+      .run(['git', 'rev-list', '--parents', '-n1', checkout.head], { cwd: root })
+      .then(run => (run.exitCode === 0 ? parseParents(run.stdout) : []))
+      .catch(() => [])
+
+    const merged = pullRequestOfMergeCheckout(parents, pullRequests, testingNumber)
+
+    if (merged !== undefined && parents.length > 1) {
+      testedTogether = await testedTogetherOf($, root, checkout.head, parents, pullRequests)
+    }
+
+    return merged
+  }
+  let pullRequest = await find(ownPullRequests)
+
+  if (pullRequest === undefined) {
+    const all = await $.process
+      .run(['gh', 'pr', 'list', '--state', 'open', '--limit', '100', '--json', PR_FIELDS], { cwd: root, timeoutMs: GH_TIMEOUT_MS })
+      .catch(() => null)
+
+    pullRequest = all !== null && all.exitCode === 0 ? await find(parsePullRequests(all.stdout)) : undefined
+  }
+
+  return { ...checkout, isOnMain: false, pullRequest: pullRequest ?? null, ...(testedTogether.length === 0 ? {} : { testedTogether }) }
+}
+
+/**
+ * The open PRs a local merge at `head` tests together (`pullRequestsTestedTogether`): its parents' PRs, and every PR whose
+ * head is among the merge's own commits off the base of their stack, read with one local git call. When that call fails
+ * the parents' PRs stand alone.
+ */
+async function testedTogetherOf(
+  $: EngineInterface,
+  root: string,
+  head: string,
+  parents: string[],
+  pullRequests: PullRequest[],
+): Promise<PullRequest[]> {
+  const bases = stackBasesOf(
+    parents.flatMap(parent => pullRequestOfCheckout({ branch: null, head: parent }, pullRequests) ?? []),
+    pullRequests,
+  )
+  const run =
+    bases.length === 0
+      ? null
+      : await $.process.run(['git', 'rev-list', head, '--not', ...bases.map(base => `origin/${base}`)], { cwd: root }).catch(() => null)
+  const commits = run !== null && run.exitCode === 0 ? run.stdout.trim().split(/\s+/) : []
+
+  return pullRequestsTestedTogether(parents, commits, pullRequests)
+}
+
+/** Reads git, gh and state.md into one snapshot the panel draws from. */
+async function refresh($: EngineInterface): Promise<void> {
+  if (isRefreshing || (await isReplaced($))) {
+    return
+  }
+
+  isRefreshing = true
+
+  try {
+    const root = await repoRoot($)
+    const fetchedAt = await $.clock.now()
+    const isWalkthrough = await walkthroughInstalled($)
+
+    if (root === null) {
+      await update($, snapshot, current =>
+        withChangedAt(current, {
+          repoRoot: '',
+          repoName: '',
+          testCheckout: null,
+          testingSummary: null,
+          pullRequests: [],
+          worktrees: [],
+          holds: [],
+          todo: [],
+          questions: [],
+          questionFiles: [],
+          savedForLater: [],
+          upNext: [],
+          onlyYou: [],
+          acceptAgain: [],
+          agentLimit: null,
+          hasWalkthrough: isWalkthrough,
+          fetchedAt,
+          errors: ['Not in a git repository.'],
+        }),
+      )
+
+      return
+    }
+
+    const errors: string[] = []
+    const [worktreeRun, prRun, stateMd, questionFiles] = await Promise.all([
+      $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: root }),
+      $.process
+        .run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json', PR_FIELDS], {
+          cwd: root,
+          timeoutMs: GH_TIMEOUT_MS,
+        })
+        .catch(() => null),
+      readText($, `${root}/.ai/orchestrator/state.md`),
+      readQuestions($, root),
+    ])
+
+    if (prRun === null || prRun.exitCode !== 0) {
+      errors.push(`gh pr list failed${prRun === null ? '' : `: ${prRun.stderr.trim().split('\n')[0]}`}`)
+    }
+
+    const worktrees = parseWorktrees(worktreeRun.stdout)
+    const pullRequests = prRun !== null && prRun.exitCode === 0 ? parsePullRequests(prRun.stdout) : []
+    const testCheckout = await testCheckoutOf($, root, worktrees, pullRequests, testingPullRequest(stateMd))
+    const acceptAgain = parseAcceptAgain(stateMd)
+
+    // A newer load may have claimed the session while git and gh ran: what this one read is not drawn then.
+    if (await isReplaced($)) {
+      return
+    }
+
+    // A question the orchestrator moved to `answered/` is no longer sent: its file is gone.
+    await update($, questionsSent, current => {
+      const kept = sentStill(current[root] ?? [], questionFiles)
+
+      return kept.length === (current[root] ?? []).length ? current : { ...current, [root]: kept }
+    })
+
+    // A PR gets a first-seen time the first refresh its line under "Accept again" is there, and loses it with the line.
+    await update($, againSeenAt, current => ({ ...current, [root]: againSeenAtOf(current[root] ?? {}, acceptAgain, fetchedAt) }))
+
+    // The marks of PRs that are no longer open go, but only when the list is known: a failed gh call lists nothing.
+    if (prRun !== null && prRun.exitCode === 0) {
+      const checkoutNumber = testCheckout?.pullRequest?.number
+      await pruneAcceptRecords($, root, [...pullRequests.map(pr => pr.number), ...(checkoutNumber === undefined ? [] : [checkoutNumber])])
+    }
+
+    // A head that moved since an accept may still have the PR's own diff the accept saw; found here, so the draw reads it.
+    await refreshCarried(
+      $,
+      root,
+      testCheckout?.pullRequest == null ? pullRequests : [...pullRequests, testCheckout.pullRequest],
+      prRun !== null && prRun.exitCode === 0,
+      isWalkthrough ? await walkedMarks($) : undefined,
+    )
+
+    await update($, snapshot, current =>
+      withChangedAt(current, {
+        repoRoot: root,
+        repoName: root.split('/').pop() ?? root,
+        testCheckout,
+        testingSummary: testCheckout?.pullRequest == null ? null : testingSummary(stateMd, testCheckout.pullRequest.number),
+        pullRequests,
+        worktrees: worktrees.slice(1),
+        holds: parseHolds(stateMd),
+        todo: parseToDo(stateMd),
+        questions: parseQuestions(stateMd),
+        questionFiles,
+        savedForLater: parseSavedForLater(stateMd),
+        upNext: parseUpNext(stateMd),
+        onlyYou: parseOnlyYou(stateMd),
+        acceptAgain,
+        agentLimit: parseAgentLimit(stateMd),
+        hasWalkthrough: isWalkthrough,
+        fetchedAt,
+        errors,
+      }),
+    )
+    lastRefreshAt = fetchedAt
+    await showStatus($)
+  } finally {
+    isRefreshing = false
+  }
+}
+
+async function refreshAgents($: EngineInterface): Promise<void> {
+  if (await isReplaced($)) {
+    return
+  }
+
+  if (isRefreshingAgents) {
+    return
+  }
+
+  isRefreshingAgents = true
+
+  try {
+    const listed = await $.agent.list()
+    const now = await $.clock.now()
+    const live = listed.filter(agent => LIVE.has(agent.status))
+    const waiting = new Set(live.filter(agent => agent.status === 'waiting').map(agent => agent.id))
+
+    for (const id of waitChecks.keys()) {
+      if (!waiting.has(id)) {
+        waitChecks.delete(id)
+      }
+    }
+
+    const list = await Promise.all(
+      live.map(async agent => ({
+        id: agent.id,
+        type: agent.type,
+        description: agent.description,
+        status: agent.status,
+        ...(waiting.has(agent.id) && (await waitOverOf($, agent.id, listed, now)) ? { isWaitOver: true } : {}),
+      })),
+    )
+    const before = await read($, agents)
+
+    if (JSON.stringify(before) !== JSON.stringify(list)) {
+      await update($, agents, () => list)
+      await update($, snapshot, current => (current === null ? current : { ...current, changedAt: now }))
+      await showStatus($)
+    }
+  } finally {
+    isRefreshingAgents = false
+  }
+}
+
+/**
+ * Whether the wait of an agent the host lists as `waiting` is over (`isWaitOver`), looked at again every
+ * `WAIT_CHECK_EVERY_MS`. The host keeps an agent waiting until it wakes for the end of the background work it owns, and
+ * one whose wake never came stays waiting after it finished, its worktree's PR shown in progress for good. One with
+ * a live agent of its own still waits; one whose conversation cannot be read is taken to wait, as before.
+ */
+async function waitOverOf($: EngineInterface, id: string, listed: readonly AgentInfo[], now: number): Promise<boolean> {
+  const checked = waitChecks.get(id)
+
+  if (checked !== undefined && now - checked.at < WAIT_CHECK_EVERY_MS) {
+    return checked.isOver
+  }
+
+  let isOver = false
+
+  if (!listed.some(other => other.parentId === id && LIVE.has(other.status))) {
+    const rows = await $.session.messages({ agentId: id }).catch(() => null)
+    const paths = Array.isArray(rows) ? backgroundOutputsOf(rows) : null
+
+    isOver = paths !== null && isWaitOver(await Promise.all(paths.map(path => commandEndOf($, path))), now)
+  }
+
+  waitChecks.set(id, { at: now, isOver })
+
+  return isOver
+}
+
+/**
+ * When a background command ended, from its output file: the file's last write once the engine's closing line is in
+ * it; `null` while it runs, and for a file that cannot be read or is too long to read. A file is read again only
+ * once it changed.
+ */
+async function commandEndOf($: EngineInterface, path: string): Promise<number | null> {
+  const stat = await $.fs.stat(path).catch(() => null)
+
+  if (stat === null || stat.kind !== 'file' || stat.size > MAX_OUTPUT_BYTES) {
+    return null
+  }
+
+  const known = commandEnds.get(path)
+
+  if (known !== undefined && known.size === stat.size && known.mtimeMs === stat.mtimeMs) {
+    return known.endedAt
+  }
+
+  const text = await $.fs.read(path).catch(() => null)
+
+  if (typeof text !== 'string') {
+    return null
+  }
+
+  const endedAt = hasCommandEnded(text) ? stat.mtimeMs : null
+
+  commandEnds.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, endedAt })
+
+  return endedAt
+}
+
+/** One line under the prompt, so the mode shows even where the panel has no room. */
+async function showStatus($: EngineInterface): Promise<void> {
+  if (!(await isModeOn($))) {
+    $.ui.status(undefined)
+
+    return
+  }
+
+  const running = await read($, agents)
+  const data = await read($, snapshot)
+  // A ready PR an agent still works on is not there to check yet, and one whose Accept was pressed is checked.
+  const records = (await read($, accepts))[data?.repoRoot ?? ''] ?? []
+  const seenAgain = (await read($, againSeenAt))[data?.repoRoot ?? ''] ?? {}
+  const found = (await read($, carried))[data?.repoRoot ?? ''] ?? {}
+  const ready = splitPullRequests(data?.pullRequests ?? [], data?.worktrees ?? [], running).ready.filter(
+    pr => acceptedRecord(records, pr, 'review', seenAgain, found) === undefined,
+  ).length
+  $.ui.status(`orch · ${running.length} running · ${ready} to check`)
+}
+
+/** Starts work nobody awaits. Work that fails, as when the session ends or the load is unloaded under it, is dropped: the next run reads afresh. */
+function background(work: Promise<void>): void {
+  work.catch(() => undefined)
+}
+
+function startTimers($: EngineInterface): void {
+  stopTimers()
+  timers = [
+    $.clock.every(REFRESH_EVERY_MS, () => background(refresh($))),
+    $.clock.every(AGENTS_EVERY_MS, () => background(refreshAgents($))),
+  ]
+}
+
+function stopTimers(): void {
+  timers.forEach(timer => timer.cancel())
+  timers = []
+  pendingTimer?.cancel()
+  pendingTimer = null
+}
+
+async function readSeen($: EngineInterface, root: string): Promise<Record<string, SeenBlock>> {
+  return ((await $.store.get(`seen:${root}`)) ?? {}) as Record<string, SeenBlock>
+}
+
+async function readDismissed($: EngineInterface, root: string): Promise<string[]> {
+  return ((await $.store.get(`dismissed:${root}`)) ?? []) as string[]
+}
+
+/**
+ * Reads whether Up next is folded in this repo from the store into the atom. A store that cannot be read, or holds
+ * something else, counts as unfolded.
+ */
+async function loadUpNextFolded($: EngineInterface): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    let isFolded = false
+
+    try {
+      isFolded = (await $.store.get(`upNextFolded:${root}`)) === true
+    } catch {
+      // Unfolded is what the panel shows without a memory.
+    }
+
+    await update($, upNextFolded, current => ({ ...current, [root]: isFolded }))
+  }
+}
+
+/**
+ * Reads the Accepts pressed in this repo from the store into the atom. A store that cannot be read leaves the atom as it
+ * is; what it holds that is not a record is left out.
+ */
+async function loadAccepts($: EngineInterface): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    try {
+      const records = acceptsOf(await $.store.get(`accepts:${root}`))
+
+      await update($, accepts, current => ({ ...current, [root]: records }))
+    } catch {
+      // Without a memory every Accept shows, as it did before the panel kept them.
+    }
+  }
+}
+
+/** Keeps the repo's records in the store; no records leave no key. A store that cannot be written is the caller's to tell the user. */
+async function storeAccepts($: EngineInterface, root: string, records: Accept[]): Promise<void> {
+  await (records.length === 0 ? $.store.delete(`accepts:${root}`) : $.store.set(`accepts:${root}`, records))
+}
+
+/**
+ * Notes that the user pressed an Accept, after its prompt was sent: the button stays hidden (`accepted at <sha7>`) until
+ * the head moves (with another patch than the accepted one) or the PR is listed under "Accept again". The store keeps it for the next session; when that cannot be
+ * written the mark holds for this load, and a toast says so.
+ */
+async function recordAccept($: EngineInterface, root: string, pr: { number: number; headRefOid: string }, kind: AcceptKind): Promise<void> {
+  const record: Accept = { pr: pr.number, kind, sha: shaOf(pr.headRefOid), at: await $.clock.now() }
+  let records: Accept[] = []
+
+  await update($, accepts, current => {
+    records = withAccept(current[root] ?? [], record)
+
+    return { ...current, [root]: records }
+  })
+
+  try {
+    await storeAccepts($, root, records)
+  } catch {
+    $.ui.toast(`orch: could not remember the accept of #${pr.number}`)
+  }
+
+  await showStatus($)
+}
+
+/** The patch-id of the PR's own diff at `rev` against `origin/<base>`, or null when `orch-patch-id` could not work it out. */
+async function patchIdAt($: EngineInterface, root: string, base: string, rev: string): Promise<string | null> {
+  const run = await $.process
+    .run([`${$.plugin.root}/bin/orch-patch-id`, `origin/${base}`, rev], { cwd: root, timeoutMs: PATCH_TIMEOUT_MS })
+    .catch(() => null)
+
+  return patchIdOf(run)
+}
+
+/**
+ * For each PR whose head moved since an accept of it (or since the walkthrough mod walked it, `walked`), compares the PR's own
+ * diff against its base at the old head and at the head now (`orch-patch-id`). The same patch (a clean merge of the base into
+ * the PR) keeps the accept: `carried` holds it, and the panel draws `accepted at <old7> (code unchanged at <new7>)`, or `walked`
+ * instead of `walked (stale)`. When a patch-id cannot be worked out (objects missing)
+ * nothing is kept, and the next refresh tries again. With `isListKnown` false (a failed `gh pr list`) nothing is dropped.
+ */
+async function refreshCarried($: EngineInterface, root: string, prs: PullRequest[], isListKnown: boolean, walked: unknown): Promise<void> {
+  const records = (await read($, accepts))[root] ?? []
+  const before = (await read($, carried))[root] ?? {}
+  let found = before
+
+  for (const pr of prs) {
+    const shas = shasToCompare(
+      pr,
+      [...records.filter(record => record.pr === pr.number).map(record => record.sha), ...walkedHeadsOf(walked, root, pr.number)],
+      found,
+      patchChecked,
+    )
+    const now = shas.length === 0 ? null : await patchIdAt($, root, pr.baseRefName, pr.headRefOid)
+
+    for (const sha of now === null ? [] : shas) {
+      const then = await patchIdAt($, root, pr.baseRefName, sha)
+
+      if (then === null) {
+        continue
+      }
+
+      if (then === now) {
+        found = withCarried(found, pr.number, sha, pr.headRefOid)
+      } else {
+        patchChecked.add(`${carriedKey(pr.number, sha)}:${pr.headRefOid}`)
+      }
+    }
+  }
+
+  found = isListKnown ? pruneCarried(found, prs.map(pr => pr.number)) : found
+
+  if (JSON.stringify(found) !== JSON.stringify(before)) {
+    await update($, carried, current => ({ ...current, [root]: found }))
+  }
+}
+
+/** Drops the records of PRs that are not in `openPrs`, from the atom and the store. */
+async function pruneAcceptRecords($: EngineInterface, root: string, openPrs: number[]): Promise<void> {
+  let records: Accept[] = []
+  let isChanged = false
+
+  await update($, accepts, current => {
+    const before = current[root] ?? []
+
+    records = pruneAccepts(before, openPrs, true)
+    isChanged = records.length !== before.length
+
+    return isChanged ? { ...current, [root]: records } : current
+  })
+
+  if (isChanged) {
+    await storeAccepts($, root, records).catch(() => undefined)
+  }
+}
+
+/** The title of Up next folds it or unfolds it, and the store keeps the choice for the next session; the fold holds for this load even when the store cannot be written. */
+async function toggleUpNext($: EngineInterface, root: string): Promise<void> {
+  const isFolded = (await read($, upNextFolded))[root] !== true
+
+  await update($, upNextFolded, current => ({ ...current, [root]: isFolded }))
+
+  try {
+    await (isFolded ? $.store.set(`upNextFolded:${root}`, true) : $.store.delete(`upNextFolded:${root}`))
+  } catch {
+    $.ui.toast('orch: could not remember the Up next fold')
+  }
+}
+
+/**
+ * The text of every instruction file that applies to the session's directory, normalized: the user's CLAUDE.md,
+ * and in the working directory, the repo root and each parent, CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and
+ * AGENTS.md, with the files they `@`-import. Read when asked, so an edit counts at once; a file that is not
+ * there, or cannot be read, is left out.
+ */
+async function instructionTexts($: EngineInterface, root: string | null): Promise<string[]> {
+  try {
+    return await readInstructionTexts($, root)
+  } catch {
+    // Without them every block counts, as it did before they were excluded; the dispatch goes on.
+    return []
+  }
+}
+
+async function readInstructionTexts($: EngineInterface, root: string | null): Promise<string[]> {
+  const home = (await $.env.get('HOME').catch(() => undefined)) ?? (await $.env.get('USERPROFILE').catch(() => undefined))
+  const configDir = await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)
+  const queue = instructionPathsOf(await $.session.cwd(), root, home, configDir).map(path => ({ path, depth: 0 }))
+  const visited = new Set<string>()
+  const texts: string[] = []
+
+  for (let index = 0; index < queue.length && visited.size < MAX_INSTRUCTION_FILES; index++) {
+    const { path, depth } = queue[index] ?? { path: '', depth: 0 }
+
+    if (visited.has(path)) {
+      continue
+    }
+
+    visited.add(path)
+
+    const text = await readText($, path)
+
+    if (text.trim() === '') {
+      continue
+    }
+
+    texts.push(normalizeText(text))
+
+    if (depth < MAX_IMPORT_DEPTH) {
+      queue.push(...importsOf(text, path, home).map(imported => ({ path: imported, depth: depth + 1 })))
+    }
+  }
+
+  return texts
+}
+
+async function loadCandidates($: EngineInterface): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    const stored = await readSeen($, root)
+    // Blocks counted before the detector skipped instruction files leave the list, and the store.
+    const seen = withoutInstructionBlocks(stored, await instructionTexts($, root))
+
+    if (Object.keys(seen).length !== Object.keys(stored).length) {
+      await $.store.set(`seen:${root}`, seen)
+    }
+
+    const list = candidatesOf(seen, await readDismissed($, root))
+    await update($, candidates, () => list)
+  }
+}
+
+async function dismissCandidate($: EngineInterface, hash: string): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    await $.store.set(`dismissed:${root}`, [...(await readDismissed($, root)), hash])
+    await update($, candidates, list => list.filter(candidate => candidate.hash !== hash))
+  }
+}
+
+/** Counts the blocks of a brief and tells the orchestrator about any that just became a candidate. */
+async function recordDispatch($: EngineInterface, prompt: string, agentType: string): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root === null) {
+    return
+  }
+
+  const instructions = await instructionTexts($, root)
+  const { seen, repeated } = recordBrief(
+    withoutInstructionBlocks(await readSeen($, root), instructions),
+    prompt,
+    agentType,
+    await $.clock.now(),
+    instructions,
+  )
+  await $.store.set(`seen:${root}`, seen)
+  const dismissed = await readDismissed($, root)
+  await update($, candidates, () => candidatesOf(seen, dismissed))
+  const fresh = repeated.filter(candidate => !dismissed.includes(candidate.hash))
+
+  if (fresh.length > 0) {
+    await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: nudgeText(fresh) }] } })
+    $.ui.toast(`orch: agent candidate, ${fresh.length} brief block(s) repeated`)
+  }
+}
+
+async function rulesContext($: EngineInterface): Promise<string> {
+  const rules = await readText($, `${$.plugin.root}/rules/orch.md`)
+  // The walkthrough rules ride along only while that mod is installed, so without it nothing changes.
+  const walkthroughRules = (await walkthroughInstalled($)) ? await readText($, `${$.plugin.root}/rules/walkthrough.md`) : null
+
+  return rulesContextOf($.plugin.root, rules, walkthroughRules)
+}
+
+/** Reads the plan file into a view; a file that cannot be read becomes a view that says why. */
+async function readPlan($: EngineInterface, path: string): Promise<PlanView> {
+  try {
+    // The stat comes first: a change between the two calls then shows as a newer file on the next check.
+    const stat = await $.fs.stat(path)
+    const text = await $.fs.read(path)
+
+    const isAccepted = isAcceptedText(await readText($, acceptedPathOf(path)))
+
+    return planViewOf(path, { text, mtimeMs: stat.mtimeMs, size: stat.size }, undefined, isAccepted)
+  } catch (error) {
+    return planViewOf(path, null, `Cannot read the plan: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function stopPlanTimer(): void {
+  planTimer?.cancel()
+  planTimer = null
+}
+
+/** While the Plan pane is open, a plan changed on disk (by the orchestrator, or by hand) is read again. */
+async function checkPlan($: EngineInterface): Promise<void> {
+  if (await isReplaced($)) {
+    return
+  }
+
+  const view = await read($, plan)
+  const isOpen = (await $.ui.panes().catch(() => [])).some(pane => pane.id === PLAN_PANE)
+
+  if (view === null || !isOpen) {
+    stopPlanTimer()
+
+    return
+  }
+
+  const stat = await $.fs.stat(view.path).catch(() => null)
+
+  if (hasPlanChanged(view, stat)) {
+    const fresh = await readPlan($, view.path)
+
+    await update($, plan, () => fresh)
+  }
+}
+
+function startPlanTimer($: EngineInterface): void {
+  stopPlanTimer()
+  planTimer = $.clock.every(PLAN_POLL_MS, () => background(checkPlan($)))
+}
+
+/**
+ * Puts the plan in the Plan pane. The pane takes the keyboard when the surface lets it (an empty prompt), so its
+ * hotkeys work at once; `isShown` says whether it is on screen, `isPlaced` whether the surface seated it at all.
+ */
+async function openPlan(
+  $: EngineInterface,
+  path: string,
+): Promise<{ view: PlanView; isPlaced: boolean; isShown: boolean }> {
+  const view = await readPlan($, path)
+
+  if (view.error !== null) {
+    return { view, isPlaced: false, isShown: false }
+  }
+
+  await update($, plan, () => view)
+  startPlanTimer($)
+
+  const opened = await $.ui.open({ id: PLAN_PANE, title: PLAN_TITLE, focus: true, rows: 30 })
+  const isShown = opened.isPlaced && (await $.ui.panes()).some(pane => pane.id === PLAN_PANE && pane.isShown)
+
+  return { view, isPlaced: opened.isPlaced, isShown }
+}
+
+/** What the model reads after `open_plan`. */
+function planOpenedText(path: string, opened: { isPlaced: boolean; isShown: boolean }, isAccepted: boolean): string {
+  if (!opened.isPlaced) {
+    return `The Plan panel could not be shown now (the terminal is too narrow for a panel nobody asked for). The plan is at ${path}. Give the user the path and tell them to run /orch plan, which opens it at any width.`
+  }
+
+  const accepted = isAccepted
+    ? ' This plan was already accepted: the panel shows Accepted and has no Accept button; only Feedback sends it back for revision.'
+    : ''
+
+  return opened.isShown
+    ? `The plan is open in the Plan panel: ${path}. The user reads it there and answers with Feedback or Accept in the panel, or go in chat.${accepted}`
+    : `The plan is open as the Plan tab, behind another panel: ${path}. Tell the user to switch with ctrl+x tab. They answer with Feedback or Accept in the panel, or go in chat.${accepted}`
+}
+
+/** Sends a prompt the Plan pane wrote, as the user's own words, like the walkthrough mod's buttons do. Whether it was sent. */
+async function sendPlanPrompt($: EngineInterface, text: string): Promise<boolean> {
+  try {
+    await $.prompt.submit({ text, asUser: true })
+
+    return true
+  } catch {
+    $.ui.toast('orch: could not send the plan prompt')
+
+    return false
+  }
+}
+
+/**
+ * Records that the plan in the pane is accepted (or, after Feedback or a go that was not sent, that it is not) in the file
+ * beside it, so it holds when the plan is opened again, and in the pane's own view. A file that cannot be written
+ * leaves the view right for this session.
+ */
+async function setPlanAccepted($: EngineInterface, path: string, isAccepted: boolean): Promise<void> {
+  const at = new Date(await $.clock.now()).toISOString()
+
+  await $.fs.write(acceptedPathOf(path), isAccepted ? acceptedMarker(at) : reopenedMarker(at)).catch(() => undefined)
+  await update($, plan, current => (current !== null && current.path === path ? { ...current, isAccepted } : current))
+}
+
+/**
+ * Sends the prompt of a PR button as the user's own words, like the Plan panel's buttons and the walkthrough mod's do.
+ * Whether it was sent: an Accept is noted only then.
+ */
+async function sendPanelPrompt($: EngineInterface, number: number, text: string): Promise<boolean> {
+  try {
+    await $.prompt.submit({ text, asUser: true })
+
+    return true
+  } catch {
+    $.ui.toast(`orch: could not send the prompt for #${number}`)
+
+    return false
+  }
+}
+
+/**
+ * Starts the turn a typed `/orch` command needs: a command's answer records its context and starts no turn. The
+ * prompt goes in as the user's own words, like the panel's buttons, once the hook has returned: one submitted from
+ * the `command.run` hook would wait on the turn that hook holds, and the engine refuses it. So call it last, with
+ * nothing awaited after it. A prompt that cannot be sent leaves the context for the user's next message.
+ */
+function startCommandTurn($: EngineInterface, typed: string, text: string): void {
+  $.clock.after(0, () => {
+    void $.prompt.submit({ text, asUser: true }).catch(() => $.ui.toast(`orch: could not start a turn for ${typed}; send any message to go on`))
+  })
+}
+
+/**
+ * Arms (or, with null, disarms) the one button that waits on a second answer. It lapses by itself, so a
+ * button is never left asking: Stop after `STOP_CONFIRM_MS`, the Accept questions after `MARK_ASK_MS` and `HOLD_ASK_MS`.
+ */
+async function setPending($: EngineInterface, next: PendingButton | null): Promise<void> {
+  pendingTimer?.cancel()
+  pendingTimer = null
+  pendingSawFocus = false
+  await update($, pending, () => next)
+
+  // The problem field waits for the user to type: it has no lapse.
+  if (next !== null && next.kind !== 'problem') {
+    const lapse = next.kind === 'stop' ? STOP_CONFIRM_MS : next.kind === 'hold' ? HOLD_ASK_MS : MARK_ASK_MS
+
+    pendingTimer = $.clock.after(lapse, () => void setPending($, null))
+  }
+}
+
+/** The `key`s of the buttons that answer a pending button: moving the focus onto one of them leaves it asking. */
+const pendingKeys = (waiting: PendingButton): string[] =>
+  waiting.kind === 'stop'
+    ? [`stop-${waiting.pr}`]
+    : waiting.kind === 'hold'
+      ? [`hold-yes-${waiting.pr}`, `hold-no-${waiting.pr}`, `hold-yes-now-${waiting.pr}`, `hold-no-now-${waiting.pr}`]
+      : waiting.kind === 'problem'
+        ? [`problem-input-${waiting.pr}`, `problem-cancel-${waiting.pr}`]
+        : [`mark-yes-${waiting.pr}`, `mark-no-${waiting.pr}`]
+
+/** Stop: the first press asks, a second one while it asks stops the PR's agent. */
+async function pressStop($: EngineInterface, number: number): Promise<void> {
+  const waiting = await read($, pending)
+
+  if (waiting?.kind === 'stop' && waiting.pr === number) {
+    await setPending($, null)
+    await sendPanelPrompt($, number, stopPrompt(number))
+
+    return
+  }
+
+  await setPending($, { kind: 'stop', pr: number })
+}
+
+/** What the user saw while testing, from the field Problem found opens. Empty text sends nothing; the field closes once the prompt is sent. */
+async function sendProblem($: EngineInterface, number: number, text: string): Promise<void> {
+  if (text.trim() !== '' && (await sendPanelPrompt($, number, problemFoundPrompt(number, text)))) {
+    await setPending($, null)
+  }
+}
+
+/** Yes or No to "Add mark?": either way the code review is accepted, Yes asks for the comment too. The accept is noted once its prompt is sent. */
+async function answerMark($: EngineInterface, root: string, pr: PullRequest, isMarked: boolean): Promise<void> {
+  await setPending($, null)
+
+  const text = isMarked ? reviewAcceptedMarkedPrompt(pr) : reviewAcceptedPrompt(pr)
+
+  if (text !== null && (await sendPanelPrompt($, pr.number, text))) {
+    await recordAccept($, root, pr, 'review')
+  }
+}
+
+/**
+ * The text field takes every printable key, so the ring must not be left on it: after a send it goes back to
+ * the Feedback button, whose hotkey (f) focuses the field again. A site that does not hold the keyboard refuses.
+ */
+async function focusFeedbackButton($: EngineInterface): Promise<void> {
+  await $.ui.focus({ requestId: PLAN_PANE, key: 'go-feedback' }).catch(() => undefined)
+}
+
+async function sendFeedback($: EngineInterface, text: string): Promise<void> {
+  const view = await read($, plan)
+
+  if (view !== null && text.trim() !== '') {
+    const isSent = await sendPlanPrompt($, feedbackPrompt(view.path, text))
+
+    // Feedback sends the plan back for revision: it is no longer accepted.
+    if (isSent && view.isAccepted === true) {
+      await setPlanAccepted($, view.path, false)
+    }
+  }
+
+  await focusFeedbackButton($)
+}
+
+/**
+ * Accept sends the go and closes the pane: the plan is settled. The pane closes without waiting for the turn the prompt
+ * starts. The plan is marked accepted first, so a second press, or the plan opened again, finds it accepted and sends
+ * nothing; a go that could not be sent takes the mark back.
+ */
+async function acceptPlan($: EngineInterface): Promise<void> {
+  const view = await read($, plan)
+
+  if (view === null || view.error !== null || view.isAccepted === true) {
+    return
+  }
+
+  await setPlanAccepted($, view.path, true)
+
+  const sending = sendPlanPrompt($, acceptPrompt(view.path))
+
+  stopPlanTimer()
+  await $.ui.close({ id: PLAN_PANE })
+
+  if (!(await sending)) {
+    await setPlanAccepted($, view.path, false)
+  }
+}
+
+/** The repo the panel shows and the questions the user can still answer in it: the question files that were not sent yet. */
+async function unsentQuestionsOf($: EngineInterface): Promise<{ root: string; open: Question[] }> {
+  const data = await read($, snapshot)
+  const root = data?.repoRoot ?? ''
+
+  return { root, open: unsentQuestions(data?.questionFiles ?? [], (await read($, questionsSent))[root] ?? []) }
+}
+
+/** A click on a question of the panel opens the Questions pane at it. */
+async function openQuestions($: EngineInterface, id: string): Promise<void> {
+  await update($, questionAt, () => id)
+
+  try {
+    const opened = await $.ui.open({ id: QUESTIONS_PANE, title: QUESTIONS_TITLE, focus: true, rows: 24 })
+
+    if (!opened.isPlaced) {
+      $.ui.toast('orch: the Questions pane could not be shown now')
+    }
+  } catch {
+    $.ui.toast('orch: could not open the Questions pane')
+  }
+}
+
+/** Clicking an option picks it; clicking the picked one again takes the pick back. */
+async function pickOption($: EngineInterface, id: string, letter: string): Promise<void> {
+  const { root } = await unsentQuestionsOf($)
+
+  await update($, questionPicks, current => ({ ...current, [root]: withPick(current[root] ?? {}, id, letter) }))
+}
+
+/** Next question: the pane goes on to the question after the one it shows, the first after the last. */
+async function stepQuestion($: EngineInterface): Promise<void> {
+  const { open } = await unsentQuestionsOf($)
+  const next = nextQuestionId(open, shownQuestion(open, await read($, questionAt))?.id ?? null)
+
+  if (next !== null) {
+    await update($, questionAt, () => next)
+  }
+}
+
+/**
+ * Send: one prompt with the questions that have an answer (an option picked, text typed), as the user's own words. The ones
+ * sent are marked so the panel stops asking them while their files wait for the orchestrator, and their answers leave. A
+ * prompt that cannot be sent keeps everything. The pane closes when nothing is left to answer, else it shows what is.
+ */
+async function sendAnswers($: EngineInterface): Promise<void> {
+  const { root, open } = await unsentQuestionsOf($)
+  const answered = answeredQuestions(open, (await read($, questionPicks))[root] ?? {}, questionTexts[root] ?? {})
+  const text = answersPrompt(answered)
+
+  if (text === null) {
+    $.ui.toast('orch: answer a question first, by picking an option or typing text')
+
+    return
+  }
+
+  try {
+    await $.prompt.submit({ text, asUser: true })
+  } catch {
+    $.ui.toast('orch: could not send the answers')
+
+    return
+  }
+
+  const ids = answered.map(({ question }) => question.id)
+  const left = open.filter(question => !ids.includes(question.id))
+
+  questionTexts = { ...questionTexts, [root]: withoutIds(questionTexts[root] ?? {}, ids) }
+  await update($, questionsSent, current => ({ ...current, [root]: [...(current[root] ?? []), ...ids] }))
+  await update($, questionPicks, current => ({ ...current, [root]: withoutIds(current[root] ?? {}, ids) }))
+
+  if (left[0] === undefined) {
+    await $.ui.close({ id: QUESTIONS_PANE })
+  } else {
+    await update($, questionAt, () => left[0]?.id ?? null)
+  }
+}
+
+async function turnOn($: EngineInterface): Promise<void> {
+  await update($, isOn, () => true)
+  startTimers($)
+  await $.ui.open({ id: PANE, title: PANE_TITLE })
+  await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadUpNextFolded($), loadAccepts($)])
+}
+
+async function turnOff($: EngineInterface): Promise<void> {
+  await update($, isOn, () => false)
+  stopTimers()
+  await setPending($, null)
+  await $.ui.close({ id: PANE })
+  await $.ui.close({ id: PLAN_PANE })
+  await $.ui.close({ id: QUESTIONS_PANE })
+  stopPlanTimer()
+  $.ui.status(undefined)
+}
+
+/** `/orch plan [path]`: opens the named plan, or the newest one in the repo's plans folder, in the Plan pane. */
+async function openPlanCommand($: EngineInterface, named: string): Promise<string> {
+  let path = named
+
+  if (path === '') {
+    const root = await repoRoot($)
+
+    if (root === null) {
+      return 'Not in a git repository, so there is no plans folder. Use /orch plan <path to a .md file>.'
+    }
+
+    const dir = planDirOf(root)
+    const name = newestPlan(await $.fs.list(dir).catch(() => []))
+
+    if (name === null) {
+      return `No plan found in ${dir}.`
+    }
+
+    path = `${dir}/${name}`
+  }
+
+  if (!isPlanPath(path)) {
+    return 'A plan is a .md file: /orch plan [path].'
+  }
+
+  const opened = await openPlan($, path.trim())
+
+  if (opened.view.error !== null) {
+    return opened.view.error
+  }
+
+  return opened.isPlaced ? `Plan opened: ${path.trim()}` : `The Plan panel could not be seated now: ${path.trim()}`
+}
+
+/** Agent calls that asked for `isolation: "worktree"`, by tool call id, until their `agent.spawn` is seen. */
+const worktreeCalls = new Set<string>()
+/** How many agents the guard remembers; the oldest go first. */
+const MAX_AGENT_HOMES = 200
+
+/** The filesystem type that holds `path` (or its nearest existing parent), as `stat -f` names it; null where that cannot be read. */
+async function fsTypeOf($: EngineInterface, path: string): Promise<string | null> {
+  const run = await $.process
+    .run(['sh', '-c', 'p="$1"; while [ ! -e "$p" ] && [ "$p" != / ]; do p="$(dirname "$p")"; done; stat -f -c %T "$p"', 'sh', path], { timeoutMs: 5_000 })
+    .catch(() => null)
+  const type = run !== null && run.exitCode === 0 ? run.stdout.trim() : ''
+
+  return type === '' ? null : type
+}
+
+/** The warning for a command or an isolated agent that would put a worktree, target dir or TMPDIR on RAM; null when it would not. */
+async function ramWarningFor($: EngineInterface, placements: ReturnType<typeof placementsOf>): Promise<string | null> {
+  if (placements.length === 0) {
+    return null
+  }
+
+  const types = new Map<string, string | null>()
+
+  for (const { path } of placements) {
+    types.set(path, await fsTypeOf($, path))
+  }
+
+  return ramWarningOf(placements, path => types.get(path) ?? null)
+}
+
+/** A tool result with one more reminder after it for the model; a refusal stays as it is. */
+function withContext<T extends { deny?: unknown; context?: readonly string[] }>(result: T, text: string | null): T {
+  return text === null || result.deny !== undefined ? result : { ...result, context: [...(result.context ?? []), text] }
+}
+
+/**
+ * The directory a loop's Bash commands start in, as far as the hook can tell: the session's for the main loop. A subagent
+ * has no cwd the hook can read, so it is what was learned when the agent started (`agentHomes`): null for one in a
+ * worktree of its own. An agent not seen starting (before a reload) is an orch agent, which runs in a worktree of its own
+ * (null), or something else, which is taken to run where the session does.
+ */
+async function bashStartDir($: EngineInterface, agentId: string | undefined): Promise<string | null> {
+  const cwd = await $.session.cwd()
+
+  if (agentId === undefined) {
+    return cwd
+  }
+
+  const home = (await read($, agentHomes))[agentId]
+
+  if (home !== undefined) {
+    return home.isWorktree ? home.cwd : (home.cwd ?? cwd)
+  }
+
+  const known = (await $.agent.list().catch(() => [])).find(agent => agent.id === agentId)
+
+  return known?.type.startsWith('orch:') ? null : cwd
+}
+
+/** Whether `dir` is in the main checkout of the session's repository (`root`), not in one of its linked worktrees. */
+async function isMainCheckout($: EngineInterface, dir: string, root: string): Promise<boolean> {
+  const run = await $.process
+    .run(['git', '-C', dir, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], { timeoutMs: 5_000 })
+    .catch(() => null)
+
+  if (run === null || run.exitCode !== 0) {
+    return false
+  }
+
+  const [gitDir, commonDir] = run.stdout.trim().split('\n')
+
+  return gitDir !== undefined && gitDir === commonDir && repoRootOf(commonDir) === root
+}
+
+/**
+ * The root-checkout guard: why a subagent's Bash command must not run, or null. The main loop is the orchestrator and
+ * may set up the test checkout; a subagent that would switch, reset, stash, commit or pull in the main checkout may not.
+ * What the hook sees is the loop (`agentId`, absent on the main one), the command and the session's directory, and the
+ * directory the agent started in when it was seen starting; a directory it cannot resolve is never blocked.
+ */
+async function rootBlockFor($: EngineInterface, command: string, agentId: string | undefined): Promise<string | null> {
+  if (agentId === undefined) {
+    return null
+  }
+
+  const home = await $.env.get('HOME').catch(() => undefined)
+  const actions = checkoutActionsOf(command, await bashStartDir($, agentId), home)
+
+  if (actions.length === 0) {
+    return null
+  }
+
+  const root = await repoRoot($)
+
+  if (root === null) {
+    return null
+  }
+
+  for (const { dir } of actions) {
+    if (dir !== null && (await isMainCheckout($, dir, root))) {
+      return rootBlockOf(command, root)
+    }
+  }
+
+  return null
+}
+
+/** Remembers where a loop's agent runs; the oldest entries go past `MAX_AGENT_HOMES`. */
+async function rememberAgentHome($: EngineInterface, agentId: string, home: AgentHome): Promise<void> {
+  await update($, agentHomes, homes => {
+    const kept = Object.entries(homes).filter(([id]) => id !== agentId)
+
+    return Object.fromEntries([...kept.slice(-(MAX_AGENT_HOMES - 1)), [agentId, home]])
+  })
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    // A claim that cannot be written leaves an older load running, as before.
+    await update($, loadId, () => LOAD_ID).catch(() => undefined)
+    await $.command.register({
+      name: 'orch',
+      description: 'Orchestrator mode: /orch turns it on, /orch off, /orch stop, /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh',
+      argumentHint: '[off|stop|continue|agents <N|edge>|panel|plan [path]|refresh]',
+    })
+    await $.tool.register(PLAN_TOOL)
+
+    // A reload drops the timer of a plan pane that stayed open.
+    if ((await $.ui.panes().catch(() => [])).some(pane => pane.id === PLAN_PANE)) {
+      startPlanTimer($)
+    }
+
+    if (await isModeOn($)) {
+      startTimers($)
+      background(refresh($))
+      background(refreshAgents($))
+      void loadUpNextFolded($)
+      void loadAccepts($)
+    }
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'orch' }, async ($, e) => {
+    // `/orch plan [path]` keeps the case of the path, so it is read before the argument is lowercased.
+    const planArg = /^plan(?:\s+(.*))?$/i.exec(e.args.trim())
+
+    if (planArg !== null) {
+      return { text: await openPlanCommand($, planArg[1]?.trim().replace(/^(["'])(.*)\1$/, '$2') ?? '') }
+    }
+
+    const arg = e.args.trim().toLowerCase()
+
+    if (arg === 'off') {
+      if (!(await isModeOn($))) {
+        return { text: 'Orchestrator mode is already off.' }
+      }
+
+      await turnOff($)
+
+      return {
+        text: 'Orchestrator mode off.',
+        context: ['The orch mod turned orchestrator mode off. Work normally again; the orch:* agents are gone.'],
+      }
+    }
+
+    if (arg === 'panel' || arg === 'refresh') {
+      if (!(await isModeOn($))) {
+        return { text: 'Orchestrator mode is off. Run /orch to turn it on.' }
+      }
+
+      await $.ui.open({ id: PANE, title: PANE_TITLE })
+      await Promise.all([refresh($), refreshAgents($)])
+
+      return { text: arg === 'panel' ? 'Panel opened.' : 'Panel refreshed.' }
+    }
+
+    // Stopping leaves the mode on: the model does the work (agents told to push, state.md written) and says when to quit.
+    if (arg === 'stop') {
+      if (!(await isModeOn($))) {
+        return { text: 'Orchestrator mode is off, so there is nothing to stop. /orch continue picks the saved work up.' }
+      }
+
+      startCommandTurn($, '/orch stop', STOP_PROMPT)
+
+      return {
+        text: 'Stopping: the agents push what is green, then state.md becomes a full handover. I say when it is safe to quit.',
+        context: [stopContextOf($.plugin.root)],
+      }
+    }
+
+    // Continuing is `/orch` (the rules ride along only when the mode was off) plus the steps that pick the work up.
+    if (arg === 'continue') {
+      const wasOn = await isModeOn($)
+      await turnOn($)
+      const context = [...(wasOn ? [] : [await rulesContext($)]), continueContextOf($.plugin.root)]
+      startCommandTurn($, '/orch continue', CONTINUE_PROMPT)
+
+      return { text: wasOn ? 'Continuing.' : 'Orchestrator mode on. Continuing.', context }
+    }
+
+    // The setting lives in state.md, where the model records it and the panel reads it; the mod hands over the note.
+    const agentsArg = /^agents(?:\s+(.*))?$/.exec(arg)
+
+    if (agentsArg !== null) {
+      const value = agentsArg[1] ?? ''
+      const limit = value === 'edge' ? 'edge' : /^[1-9]\d*$/.test(value) ? Number(value) : null
+
+      if (limit === null) {
+        const said = value === '' ? 'No agent count given.' : `"${value}" is no agent count.`
+
+        return { text: `${said} Use /orch agents <N> (1 or more) or /orch agents edge.` }
+      }
+
+      if (!(await isModeOn($))) {
+        return { text: `Orchestrator mode is off. Run /orch first, then /orch agents ${limit}.` }
+      }
+
+      startCommandTurn($, `/orch agents ${limit}`, AGENTS_PROMPT)
+
+      return {
+        text: limit === 'edge' ? 'Agents: edge, paced to the usage windows.' : `Agents: at most ${limit} at once.`,
+        context: [agentsContextOf($.plugin.root, limit)],
+      }
+    }
+
+    if (arg !== '' && arg !== 'on') {
+      return {
+        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop, /orch continue, /orch agents <N|edge>, /orch panel, /orch plan or /orch refresh.`,
+      }
+    }
+
+    const wasOn = await isModeOn($)
+    await turnOn($)
+    const context = [await rulesContext($)]
+    startCommandTurn($, `/orch ${arg}`.trim(), ON_PROMPT)
+
+    return { text: wasOn ? 'Orchestrator mode is on; rules reloaded.' : 'Orchestrator mode on.', context }
+  })
+
+  // The orch:* agent types exist only while the mode is on.
+  on('agent.offer', async ($, e, next) => {
+    if (!e.agent.startsWith('orch:') || (await isModeOn($))) {
+      return next(e)
+    }
+
+    return { isOffered: false }
+  }).catch(($, e, next) => (next.called || !e.agent.startsWith('orch:') ? next(e) : { isOffered: false }))
+
+  // The rules forbid commit trailers and PR footers; while the mode is on, nobody is told to add them.
+  on('attribution.text', async ($, e, next) => {
+    if ((e.kind === 'commit' || e.kind === 'pr') && (await isModeOn($))) {
+      return { text: '' }
+    }
+
+    return next(e)
+  })
+
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    // Only the orchestrator's own dispatches count: not a subagent's, and not an Agent call another plugin's hook raised.
+    if (e.tool === 'Agent' && e.agentId === undefined && isOwnDispatch(next.origin) && (await isModeOn($))) {
+      try {
+        await recordDispatch($, e.prompt, e.subagent_type ?? 'general-purpose')
+      } catch {
+        // Counting briefs is a nicety; the dispatch goes on regardless.
+      }
+    }
+
+    // An isolated agent gets a worktree under the repo root: warn the caller when that is RAM, and tell `agent.spawn` below.
+    let warning: string | null = null
+
+    if (e.tool === 'Agent' && e.isolation === 'worktree') {
+      if (worktreeCalls.size >= MAX_AGENT_HOMES) {
+        worktreeCalls.clear()
+      }
+
+      worktreeCalls.add(e.tool_use_id)
+
+      try {
+        const root = (await isModeOn($)) ? await repoRoot($) : null
+
+        warning = root === null ? null : await ramWarningFor($, [{ what: 'worktree', path: `${root}/.claude/worktrees` }])
+      } catch {
+        // A warning is a nicety; the dispatch goes on regardless.
+      }
+    }
+
+    const result = await next(e)
+
+    if (await isModeOn($)) {
+      background(refreshAgents($))
+    }
+
+    return withContext(result, warning)
+  })
+
+  // A message typed into an orch agent's transcript view resumes that agent, not the orchestrator: the first send
+  // is held with a warning, and the same message sent again soon after goes through. A new agent is noted for the
+  // root-checkout guard: the directory it was given, or a worktree of its own.
+  on('agent.spawn', async ($, e, next) => {
+    if (e.resume !== undefined) {
+      if (!isTypedToOrchAgent(e, next.origin)) {
+        return next(e)
+      }
+
+      const sent = sendOrHold(heldMessages, e.resume.agentId, e.prompt, await $.clock.now())
+
+      heldMessages = sent.held
+
+      return sent.isSent ? next(e) : { deny: TYPED_TO_AGENT_WARNING }
+    }
+
+    const isIsolated = worktreeCalls.delete(e.tool_use_id)
+    const started = await next(e)
+
+    if (started.deny === undefined && started.agentId !== undefined) {
+      const parent = e.parentAgentId === undefined ? undefined : (await read($, agentHomes))[e.parentAgentId]
+
+      await rememberAgentHome($, started.agentId, {
+        cwd: e.cwd ?? parent?.cwd ?? null,
+        isWorktree: isIsolated || (parent?.isWorktree ?? false),
+      })
+    }
+
+    return started
+  })
+
+  // An agent that enters a worktree runs there from then on; one that leaves it is back where it started.
+  on('tool.call', { tool: 'EnterWorktree' }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.agentId !== undefined && e.tool === 'EnterWorktree' && result.deny === undefined && result.isError !== true) {
+      await rememberAgentHome($, e.agentId, { cwd: e.path ?? null, isWorktree: true })
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'ExitWorktree' }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.agentId !== undefined && result.deny === undefined && result.isError !== true) {
+      await rememberAgentHome($, e.agentId, { cwd: null, isWorktree: false })
+    }
+
+    return result
+  })
+
+  // Two guards on Bash while the mode is on. A subagent may not change the main checkout, the user's test checkout (the
+  // main loop is the orchestrator, which sets it up). Any loop is warned, not stopped, when its command puts a worktree,
+  // a cargo target dir or TMPDIR on RAM. A guard that fails lets the command through.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    if (e.tool !== 'Bash' || !(await isModeOn($))) {
+      return next(e)
+    }
+
+    let warning: string | null = null
+
+    try {
+      const blocked = await rootBlockFor($, e.command, e.agentId)
+
+      if (blocked !== null) {
+        return { deny: blocked }
+      }
+
+      const home = await $.env.get('HOME').catch(() => undefined)
+
+      warning = await ramWarningFor($, placementsOf(e.command, await bashStartDir($, e.agentId), home))
+    } catch {
+      // A guard is a safety net, not a gate: the command goes on.
+    }
+
+    return withContext(await next(e), warning)
+  })
+
+
+  // The orchestrator opens a feature plan in the Plan pane with this tool.
+  on('tool.call', { tool: 'mcp__orch__open_plan' }, async ($, e) => {
+    const path = (e as unknown as { path?: unknown }).path
+
+    if (!isPlanPath(path)) {
+      return { deny: 'path must be the absolute path of the plan, a .md file.' }
+    }
+
+    const opened = await openPlan($, path.trim())
+
+    return opened.view.error === null ? { result: planOpenedText(path.trim(), opened, opened.view.isAccepted === true) } : { deny: opened.view.error }
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.agentId === undefined && (await isModeOn($)) && (await $.clock.now()) - lastRefreshAt > TURN_REFRESH_GAP_MS) {
+      background(refresh($))
+    }
+
+    return result
+  })
+
+  // Compaction drops the rules the command handed over; remind the model where they are.
+  on('session.append', { door: 'compaction' }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.agentId === undefined && (await isModeOn($))) {
+      const text = compactionReminderOf($.plugin.root, await walkthroughInstalled($))
+
+      $.clock.after(100, () => {
+        void $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
+      })
+    }
+
+    return result
+  })
+
+  // The Plan pane: a plan file read-only, with the Feedback field and the Accept button below it. Their hotkeys work
+  // from wherever the ring rests, so they need no scrolling.
+  on('ui.render', { component: 'Pane', requestId: PLAN_PANE }, async ($, e) => {
+    const elements = $.ui.resolve(e)
+    const { Box, Text, Button, Markdown } = elements
+    // A surface without text input (the phone app) can read and accept but not send feedback.
+    const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
+    const view = await read($, plan)
+
+    if (view === null) {
+      return <Text dimColor>No plan open. /orch plan opens the newest one.</Text>
+    }
+
+    return (
+      <Box flexDirection="column">
+        <Text dimColor wrap="wrap">
+          {view.path}
+        </Text>
+        {view.error !== null ? (
+          <Text color="error" wrap="wrap">
+            {view.error}
+          </Text>
+        ) : (
+          <Box flexDirection="column">
+            <Markdown text={view.text} />
+            <Box flexDirection="column" marginTop={1}>
+              {Input === undefined ? (
+                <Text dimColor>Send feedback from a terminal or the desktop app.</Text>
+              ) : (
+                <Input
+                  key="feedback"
+                  label="Feedback:"
+                  placeholder="What should change? Enter sends it to the orchestrator"
+                  submitLabel="send"
+                  onSubmit={(value: string) => void sendFeedback($, value)}
+                />
+              )}
+              <Box flexDirection="row" columnGap={2}>
+                {Input !== undefined && (
+                  <Button
+                    key="go-feedback"
+                    label="Feedback"
+                    hotkey="f"
+                    plain
+                    autoFocus
+                    onPress={() => void $.ui.focus({ requestId: PLAN_PANE, key: 'feedback' }).catch(() => undefined)}
+                  />
+                )}
+                {view.isAccepted === true ? (
+                  <Text color="success" bold>
+                    Accepted
+                  </Text>
+                ) : (
+                  <Button key="accept" label="Accept" hotkey="a" variant="primary" onPress={() => void acceptPlan($)} />
+                )}
+              </Box>
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
+  })
+
+  // The Questions pane: the open questions one at a time, from the one clicked in the panel. Nothing is picked until the user
+  // picks; Next question (Enter) steps on, and Send sends only the questions that have an answer.
+  on('ui.render', { component: 'Pane', requestId: QUESTIONS_PANE }, async ($, e) => {
+    const elements = $.ui.resolve(e)
+    const { Box, Text, Button } = elements
+    // A surface without text input (the phone app) can pick but not type.
+    const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
+
+    if (!(await read($, isOn))) {
+      return <Text dimColor>Orchestrator mode is off. /orch turns it on.</Text>
+    }
+
+    const { root, open } = await unsentQuestionsOf($)
+    const question = shownQuestion(open, await read($, questionAt))
+
+    if (question === undefined) {
+      return <Text dimColor>No open questions.</Text>
+    }
+
+    const picks = (await read($, questionPicks))[root] ?? {}
+    const picked = picks[question.id]
+    const text = questionTexts[root]?.[question.id] ?? ''
+    const answeredCount = answeredQuestions(open, picks, questionTexts[root] ?? {}).length
+    const references = [question.pr === null ? null : `PR #${question.pr}`, question.issue === null ? null : `issue #${question.issue}`].filter(Boolean)
+
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" columnGap={1}>
+          <Text dimColor>{`Question ${open.indexOf(question) + 1} of ${open.length}`}</Text>
+          {question.isBlocking && <Text color="warning">blocking</Text>}
+          {references.length > 0 && <Text dimColor>{references.join(' · ')}</Text>}
+        </Box>
+        <Text bold wrap="wrap">
+          {question.label}
+        </Text>
+        {question.explanation.split('\n\n').map(paragraph => (
+          <Box marginTop={1}>
+            <Text wrap="wrap">{paragraph}</Text>
+          </Box>
+        ))}
+        {question.options.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            {question.options.map((option, index) => (
+              <Button
+                key={`option-${question.id}-${index}`}
+                plain
+                onPress={() => void pickOption($, question.id, option.letter)}
+              >
+                <Text bold={picked === option.letter} wrap="wrap">
+                  {`${picked === option.letter ? '●' : '○'} ${option.letter}) ${option.text}`}
+                </Text>
+                {option.isRecommended && <Text color="success"> recommended</Text>}
+              </Button>
+            ))}
+          </Box>
+        )}
+        <Box flexDirection="column" marginTop={1}>
+          {Input === undefined ? (
+            <Text dimColor>Type changes from a terminal or the desktop app.</Text>
+          ) : (
+            <Input
+              key={`text-${question.id}`}
+              label="Changes or extra wishes:"
+              placeholder={question.hint ?? 'Anything to change or add (optional)'}
+              value={text}
+              rows={3}
+              submitLabel="next question"
+              onInput={(value: string) => {
+                questionTexts = { ...questionTexts, [root]: { ...questionTexts[root], [question.id]: value } }
+              }}
+              onSubmit={(value: string) => {
+                questionTexts = { ...questionTexts, [root]: { ...questionTexts[root], [question.id]: value } }
+                void stepQuestion($)
+              }}
+            />
+          )}
+          <Box flexDirection="row" columnGap={2}>
+            {open.length > 1 && <Button key="next-question" label="Next question" variant="primary" autoFocus onPress={() => void stepQuestion($)} />}
+            {open.length > 1 ? (
+              <Button key="send-answers" label="Send" onPress={() => void sendAnswers($)} />
+            ) : (
+              <Button key="send-answers" label="Send" variant="primary" autoFocus onPress={() => void sendAnswers($)} />
+            )}
+            <Text dimColor>{answeredCount === 0 ? 'nothing answered yet' : `${answeredCount} answered`}</Text>
+          </Box>
+        </Box>
+      </Box>
+    )
+  })
+
+  // The focus moving to a button other than the answers of the pending one (Tab, the arrows, a click) closes the question.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const waiting = await read($, pending)
+
+    if (waiting !== null && !pendingKeys(waiting).includes(e.element ?? '')) {
+      await setPending($, null)
+    }
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const elements = $.ui.resolve(e)
+    const { Box, Text, Link, Button } = elements
+    // A surface without text input (the phone app) cannot take what was seen, so Problem found is left out there.
+    const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
+    const data = await read($, snapshot)
+    const running = await read($, agents)
+    const repeated = await read($, candidates)
+
+    if (!(await read($, isOn))) {
+      return <Text dimColor>Orchestrator mode is off. /orch turns it on.</Text>
+    }
+
+    if (data === null) {
+      return <Text dimColor>Reading git and GitHub…</Text>
+    }
+
+    const now = await $.clock.now()
+    const lists = await progressLists($)
+    // The walk button and the walked marks need the walkthrough mod; a snapshot from before a reload may lack the flag.
+    const isWalkthrough = data.hasWalkthrough === true
+    const walked = isWalkthrough ? await walkedMarks($) : undefined
+    // The heads found to have the patch an accept or a walk saw, though the PR's head moved since.
+    const foundSame = (await read($, carried))[data.repoRoot] ?? {}
+    // The button waiting on a second answer. A panel that held the keyboard and lost it (Esc, a click elsewhere) stops asking.
+    let waiting = await read($, pending)
+
+    if (waiting !== null && e.props.isFocused) {
+      pendingSawFocus = true
+    } else if (waiting !== null && pendingSawFocus) {
+      const lapsed = waiting
+
+      waiting = null
+      $.clock.after(0, () => {
+        void read($, pending).then(now => (now?.kind === lapsed.kind && now.pr === lapsed.pr ? setPending($, null) : undefined))
+      })
+    }
+
+    const prs = data.pullRequests
+    const checkout = data.testCheckout
+    const testingNumber = checkout?.pullRequest?.number
+    // PRs whose branch is in the worktree of a running agent are not up to the user yet, drafts and ready ones alike.
+    const { inProgress, ready, toTest, waiting: waitingDrafts } = splitPullRequests(prs, data.worktrees, running, data.holds ?? [])
+    const prLink = (pr: { number: number; url: string }, isLong = false) => (
+      <Link href={pr.url} label={`${isLong ? 'PR ' : ''}#${pr.number}`} />
+    )
+    const heading = (label: string, count?: number | string) => (
+      <Text bold color="claude">
+        {label}
+        {count === undefined ? '' : ` (${count})`}
+      </Text>
+    )
+    // The question files, as the panel's collapsed lines: the ones not sent yet, numbered, and the ones sent, which wait for the orchestrator to move them.
+    const sentIds = (await read($, questionsSent))[data.repoRoot] ?? []
+    const questionLines = unsentQuestions(data.questionFiles ?? [], sentIds)
+    const sentQuestions = (data.questionFiles ?? []).filter(question => sentIds.includes(question.id))
+    // The user's to-do list; a snapshot taken before a reload may lack it until the next refresh.
+    const todo = data.todo ?? []
+    // Up next and Only you; a snapshot from before a reload may lack them until the next refresh.
+    const upNext = data.upNext ?? []
+    const onlyYou = data.onlyYou ?? []
+    const isUpNextFolded = (await read($, upNextFolded))[data.repoRoot] === true
+    const checkoutPr = checkout?.pullRequest ?? null
+    const linkable = checkoutPr === null || prs.some(pr => pr.number === checkoutPr.number) ? prs : [...prs, checkoutPr]
+    // An item's text with each `#<n>` of an open PR turned into a link to it.
+    const withPrLinks = (text: string) =>
+      text.split(/(#\d+)/).map(part => {
+        const pr = /^#\d+$/.test(part) ? linkable.find(other => `#${other.number}` === part) : undefined
+
+        return pr === undefined ? part : <Link href={pr.url} label={part} />
+      })
+    const stack = (pr: { baseRefName: string }) => {
+      const below = prs.find(other => other.headRefName === pr.baseRefName)
+
+      return below === undefined ? null : <Text dimColor> on #{below.number}</Text>
+    }
+    // The end of a PR row with the walkthrough mod installed: whether the PR was walked.
+    const walkMark = (pr: PullRequest) => {
+      const label = isWalkthrough ? walkedLabelOf(walked, data.repoRoot, pr.number, pr.headRefOid, foundSame) : null
+
+      return label === null ? null : (
+        <Box flexShrink={0}>
+          <Text color={label === 'walked' ? 'success' : 'warning'}>{` ${label}`}</Text>
+        </Box>
+      )
+    }
+    // A button with chrome (`[ label ]` on the terminal, a native button elsewhere), so it reads as a button in either theme.
+    const action = (key: string, label: string, onPress: () => void, variant: 'primary' | 'secondary' = 'secondary') => (
+      <Button key={key} label={label} variant={variant} onPress={onPress} />
+    )
+    const walkButton = (pr: PullRequest) =>
+      isWalkthrough ? action(`walk-${pr.number}`, 'walk', () => void startWalk($, pr.number)) : null
+    const sendButton = (key: string, label: string, number: number, text: string | null) =>
+      text === null ? null : action(key, label, () => void sendPanelPrompt($, number, text))
+    // The PRs held back (`## Hold` in state.md), by number: what they wait for shows under their row.
+    const holds = new Map((data.holds ?? []).map(hold => [hold.pr, hold.reason === '' ? 'on hold' : hold.reason]))
+    const holdLine = (pr: { number: number }) => {
+      const reason = holds.get(pr.number)
+
+      return reason === undefined ? null : (
+        <Box paddingLeft={4}>
+          <Text color="warning" wrap="wrap">
+            held: {reason}
+          </Text>
+        </Box>
+      )
+    }
+    // Accept on a held PR shows the hold first, with Accept anyway and Cancel in its place. `place` keeps the keys of the
+    // testing line apart from those of the PR's row; `accepted` is what Accept anyway does.
+    const holdQuestion = (pr: { number: number }, place: '' | 'now-', accepted: () => void) => [
+      <Text color="warning">Held: {holds.get(pr.number)}. Accept anyway?</Text>,
+      action(`hold-yes-${place}${pr.number}`, 'Accept anyway', accepted, 'primary'),
+      action(`hold-no-${place}${pr.number}`, 'Cancel', () => void setPending($, null)),
+    ]
+    const isAskingHold = (pr: { number: number }) => waiting?.kind === 'hold' && waiting.pr === pr.number
+    // The Accepts pressed in this repo. Once one is sent its button is hidden, and `accepted at <sha7>` stands in its place, until
+    // the head moves to another patch or the PR is under "Accept again". A moved head with the same patch (`foundSame`) keeps it.
+    const records = (await read($, accepts))[data.repoRoot] ?? []
+    const seenAgain = (await read($, againSeenAt))[data.repoRoot] ?? {}
+    const acceptedNote = (pr: PullRequest, kind: AcceptKind) => {
+      const record = acceptedRecord(records, pr, kind, seenAgain, foundSame)
+
+      return record === undefined ? null : <Text color="success">{acceptedText(record, pr)}</Text>
+    }
+    // The PRs the orchestrator asks to accept again (`## Accept again` in state.md), by number: why shows under the row while
+    // its Accept is there to press.
+    const againReasons = new Map((data.acceptAgain ?? []).map(item => [item.pr, item.reason]))
+    const acceptAgainLine = (pr: PullRequest, kind: AcceptKind) => {
+      const reason = againReasons.get(pr.number)
+
+      return reason === undefined || acceptedRecord(records, pr, kind, seenAgain, foundSame) !== undefined ? null : (
+        <Box paddingLeft={4}>
+          <Text color="warning" wrap="wrap">
+            {reason === '' ? 'accept again' : `accept again: ${reason}`}
+          </Text>
+        </Box>
+      )
+    }
+    // Accept on a To test row and on the testing line: the manual test passed.
+    const testedButton = (key: string, pr: PullRequest, place: '' | 'now-' = '') => {
+      const text = testedPrompt(pr)
+
+      if (text === null) {
+        return null
+      }
+
+      const accepted = acceptedNote(pr, 'tested')
+
+      if (accepted !== null) {
+        return accepted
+      }
+
+      const send = () =>
+        void sendPanelPrompt($, pr.number, text).then(isSent => (isSent ? recordAccept($, data.repoRoot, pr, 'tested') : undefined))
+
+      if (isAskingHold(pr)) {
+        return holdQuestion(pr, place, () => void setPending($, null).then(send))
+      }
+
+      return action(key, 'Accept', holds.has(pr.number) ? () => void setPending($, { kind: 'hold', pr: pr.number }) : send, 'primary')
+    }
+    // The PRs a local merge on the test checkout tests together; none on a single-PR checkout, or in a snapshot taken before a reload.
+    const together = checkout?.testedTogether ?? []
+    // Accept on the testing line of a local merge: the PRs in it passed the test together, so one prompt accepts every one,
+    // and no hold of theirs is asked (the merge being tested is what such a hold waits for). Each gets its accept mark, and the
+    // button stays until all of them have one.
+    const testedTogetherButton = (key: string, line: PullRequest, prs: PullRequest[]) => {
+      const text = testedTogetherPrompt(prs)
+
+      if (text === null) {
+        return null
+      }
+
+      if (prs.every(pr => acceptedRecord(records, pr, 'tested', seenAgain, foundSame) !== undefined)) {
+        return acceptedNote(line, 'tested')
+      }
+
+      const send = () =>
+        void sendPanelPrompt($, line.number, text).then(async isSent => {
+          for (const pr of isSent ? prs : []) {
+            await recordAccept($, data.repoRoot, pr, 'tested')
+          }
+        })
+
+      return action(key, 'Accept', send, 'primary')
+    }
+    // Accept on a Ready for code review row asks "Add mark?" first, with Yes and No in its place; on a held PR it
+    // shows the hold before that.
+    const reviewButtons = (pr: PullRequest) => {
+      if (reviewAcceptedPrompt(pr) === null) {
+        return null
+      }
+
+      const accepted = acceptedNote(pr, 'review')
+
+      if (accepted !== null) {
+        return accepted
+      }
+
+      if (isAskingHold(pr)) {
+        return holdQuestion(pr, '', () => void setPending($, { kind: 'mark', pr: pr.number }))
+      }
+
+      if (waiting?.kind === 'mark' && waiting.pr === pr.number) {
+        return [
+          <Text>Add mark?</Text>,
+          action(`mark-yes-${pr.number}`, 'Yes', () => void answerMark($, data.repoRoot, pr, true), 'primary'),
+          action(`mark-no-${pr.number}`, 'No', () => void answerMark($, data.repoRoot, pr, false)),
+        ]
+      }
+
+      return action(
+        `accept-review-${pr.number}`,
+        'Accept',
+        () => void setPending($, { kind: holds.has(pr.number) ? 'hold' : 'mark', pr: pr.number }),
+        'primary',
+      )
+    }
+    // Problem found on the testing line opens a field for what was seen, with Cancel in its place; the field itself sits under the line.
+    const isAskingProblem = (pr: { number: number }) => waiting?.kind === 'problem' && waiting.pr === pr.number
+    const problemButton = (pr: PullRequest) =>
+      Input === undefined
+        ? null
+        : isAskingProblem(pr)
+          ? action(`problem-cancel-${pr.number}`, 'Cancel', () => void setPending($, null))
+          : action(`problem-${pr.number}`, 'Problem found', () => void setPending($, { kind: 'problem', pr: pr.number }))
+    // Stop is a warning, and the first press only asks: "Confirm stop" for a few seconds.
+    const stopButton = (pr: PullRequest) => {
+      const isArmed = waiting?.kind === 'stop' && waiting.pr === pr.number
+
+      return (
+        <Button key={`stop-${pr.number}`} label={isArmed ? 'Confirm stop' : 'Stop'} variant="secondary" onPress={() => void pressStop($, pr.number)}>
+          <Text color={isArmed ? 'error' : 'warning'} bold={isArmed}>
+            {isArmed ? 'Confirm stop' : 'Stop'}
+          </Text>
+        </Button>
+      )
+    }
+    // The buttons of a row, side by side on an indented line of their own under it; no line when there are none.
+    const buttonLine = (...buttons: unknown[]) => {
+      const shown = buttons.flat().filter(button => button !== null && button !== undefined)
+
+      return shown.length === 0 ? null : (
+        <Box flexDirection="row" flexWrap="wrap" gap={1} paddingLeft={4}>
+          {shown as never}
+        </Box>
+      )
+    }
+
+    // A draft's row: To test rows get Test this; Waiting rows (drafts under Hold) do not, as they cannot be tested yet.
+    const draftRow = (pr: PullRequest, canTest: boolean) => (
+      <Box flexDirection="column">
+        <Box flexDirection="row">
+          <Text>  </Text>
+          {prLink(pr)}
+          <Text wrap="truncate-end" dimColor={testingNumber !== pr.number}>
+            {' '}
+            {pr.title}
+            {testingNumber === pr.number ? ' ◀ testing' : ''}
+          </Text>
+          {stack(pr)}
+          {walkMark(pr)}
+        </Box>
+        {holdLine(pr)}
+        {acceptAgainLine(pr, 'tested')}
+        {buttonLine(
+          walkButton(pr),
+          canTest ? sendButton(`test-${pr.number}`, 'Test this', pr.number, testThisPrompt(pr.number)) : null,
+          testedButton(`accept-test-${pr.number}`, pr),
+        )}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column">
+        <Text dimColor wrap="truncate-end">
+          {data.repoName} · {changedLabel(now - (data.changedAt ?? data.fetchedAt))}
+        </Text>
+        {data.errors.map(error => (
+          <Text color="error" wrap="truncate-end">
+            {error}
+          </Text>
+        ))}
+
+        {checkout?.pullRequest != null ? (
+          <Box flexDirection="column">
+            <Text bold wrap="wrap">
+              You are testing {prLink(checkout.pullRequest, true)} now
+              {data.testingSummary === null ? `: ${checkout.pullRequest.title}` : `, where ${data.testingSummary}`}
+            </Text>
+            {together.length === 0 && holdLine(checkout.pullRequest)}
+            {acceptAgainLine(checkout.pullRequest, 'tested')}
+            {buttonLine(
+              sendButton(`open-${checkout.pullRequest.number}`, 'Open', checkout.pullRequest.number, openPrompt(checkout.pullRequest.number)),
+              together.length === 0
+                ? testedButton(`accept-now-${checkout.pullRequest.number}`, checkout.pullRequest, 'now-')
+                : testedTogetherButton(`accept-now-${checkout.pullRequest.number}`, checkout.pullRequest, together),
+              problemButton(checkout.pullRequest),
+            )}
+            {Input !== undefined && isAskingProblem(checkout.pullRequest) && (
+              <Box paddingLeft={4}>
+                <Input
+                  key={`problem-input-${checkout.pullRequest.number}`}
+                  label="What did you see?"
+                  placeholder="Enter sends it to the orchestrator"
+                  submitLabel="send"
+                  autoFocus
+                  onSubmit={(value: string) => void sendProblem($, checkout.pullRequest.number, value)}
+                />
+              </Box>
+            )}
+          </Box>
+        ) : (
+          <Text dimColor wrap="truncate-end">
+            {checkout === null
+              ? 'Test checkout unknown.'
+              : checkout.isOnMain
+                ? 'Nothing to test now: the test checkout is on main.'
+                : `Nothing to test now: the test checkout is on no open PR (${checkout.branch ?? checkout.head.slice(0, 7)}).`}
+          </Text>
+        )}
+
+        {todo.length > 0 && heading('To do')}
+        {todo.map((item, index) => (
+          <Text wrap="wrap">
+            {'  '}
+            {index + 1}. {withPrLinks(item)}
+          </Text>
+        ))}
+
+        {heading('Running', agentCountOf(running.length, data.agentLimit ?? null))}
+        {running.length === 0 && <Text dimColor>  nothing</Text>}
+        {running.map((agent: RunningAgent) => {
+          const line = (
+            <Text wrap="truncate-end">
+              <Text color={agent.status === 'running' ? 'success' : 'warning'}>  ● </Text>
+              {agent.description} <Text dimColor>{agent.type}</Text>
+            </Text>
+          )
+          // The agent's task list, when the progress mod has one; the counter stays when the task is cut short.
+          const task = taskLineOf(lists, agent.id)
+
+          return task === null ? (
+            line
+          ) : (
+            <Box flexDirection="column">
+              {line}
+              <Box flexDirection="row">
+                <Text dimColor wrap="truncate-end">
+                  {'    '}
+                  {task.current}
+                </Text>
+                <Box flexShrink={0}>
+                  <Text dimColor>
+                    {task.current === '' ? '' : ' '}
+                    {task.counter}
+                  </Text>
+                </Box>
+              </Box>
+            </Box>
+          )
+        })}
+
+        {heading('In progress', inProgress.length)}
+        {inProgress.length === 0 && <Text dimColor>  nothing</Text>}
+        {inProgress.map(pr => (
+          <Box flexDirection="column">
+            <Box flexDirection="row">
+              <Text>  </Text>
+              {prLink(pr)}
+              <Text wrap="truncate-end" dimColor={testingNumber !== pr.number}>
+                {' '}
+                {pr.title}
+                {testingNumber === pr.number ? ' ◀ testing' : ''}
+              </Text>
+              {stack(pr)}
+              {walkMark(pr)}
+            </Box>
+            {holdLine(pr)}
+            {buttonLine(
+              walkButton(pr),
+              sendButton(`status-${pr.number}`, 'Status', pr.number, statusPrompt(pr.number)),
+              stopButton(pr),
+            )}
+          </Box>
+        ))}
+
+        {upNext.length > 0 && (
+          <Box flexDirection="column">
+            <Button key="up-next-toggle" plain onPress={() => void toggleUpNext($, data.repoRoot)}>
+              <Text bold color="claude">
+                {isUpNextFolded ? '▸' : '▾'} Up next ({upNext.length})
+              </Text>
+            </Button>
+            {!isUpNextFolded &&
+              upNext.map((item, index) => (
+                <Text wrap="wrap">
+                  {'  '}
+                  {index + 1}. {withPrLinks(item)}
+                </Text>
+              ))}
+          </Box>
+        )}
+
+        {heading('Ready for code review', ready.length)}
+        {ready.map(pr => (
+          <Box flexDirection="column">
+            <Box flexDirection="row">
+              <Text>  </Text>
+              {prLink(pr)}
+              <Text wrap="truncate-end">
+                {' '}
+                {pr.title}
+                {pr.reviewDecision === 'APPROVED' ? ' ✓' : ''}
+                {testingNumber === pr.number ? ' ◀ testing' : ''}
+              </Text>
+              {stack(pr)}
+              {walkMark(pr)}
+            </Box>
+            {holdLine(pr)}
+            {acceptAgainLine(pr, 'review')}
+            {buttonLine(walkButton(pr), reviewButtons(pr))}
+          </Box>
+        ))}
+
+        {heading('To test', toTest.length)}
+        {toTest.length === 0 && <Text dimColor>  nothing</Text>}
+        {toTest.map(pr => draftRow(pr, true))}
+
+        {waitingDrafts.length > 0 && heading('Waiting', waitingDrafts.length)}
+        {waitingDrafts.map(pr => draftRow(pr, false))}
+
+        {heading('Worktrees', data.worktrees.length)}
+        {data.worktrees.map(tree => {
+          const pr = pullRequestFor(tree, prs)
+
+          return (
+            <Box flexDirection="row">
+              <Text wrap="truncate-end">
+                {'  '}
+                {tree.branch ?? `detached ${tree.head.slice(0, 9)}`}{' '}
+              </Text>
+              {pr !== undefined && prLink(pr, true)}
+            </Box>
+          )
+        })}
+
+        {heading('Open questions', questionLines.length + data.questions.length)}
+        {questionLines.length + sentQuestions.length + data.questions.length === 0 && <Text dimColor>  nothing</Text>}
+        {questionLines.map((question, index) => (
+          <Box flexDirection="row">
+            <Text>  {index + 1}. </Text>
+            <Button key={`question-${question.id}`} plain onPress={() => void openQuestions($, question.id)}>
+              <Text wrap="truncate-end">{question.label}</Text>
+            </Button>
+            {question.isBlocking && <Text color="warning"> blocking</Text>}
+          </Box>
+        ))}
+        {sentQuestions.map(question => (
+          <Text dimColor wrap="truncate-end">
+            {'  '}- {question.label} (sent)
+          </Text>
+        ))}
+        {data.questions.map((question, index) => (
+          <Text wrap="wrap">
+            {'  '}
+            {questionLines.length + index + 1}. {question}
+          </Text>
+        ))}
+
+        {onlyYou.length > 0 && heading('Only you', onlyYou.length)}
+        {onlyYou.map(item => (
+          <Text wrap="wrap">
+            {'  '}- {withPrLinks(item)}
+          </Text>
+        ))}
+
+        {heading('Saved for later', data.savedForLater.length)}
+        {data.savedForLater.length === 0 && <Text dimColor>  nothing</Text>}
+        {data.savedForLater.map(item => (
+          <Text wrap="truncate-end">
+            {'  '}- {item}
+          </Text>
+        ))}
+
+        {repeated.length > 0 && heading('Agent candidates', repeated.length)}
+        {repeated.slice(0, 5).map((candidate: Candidate) => (
+          <Box flexDirection="row">
+            <Text wrap="truncate-end">
+              {'  '}
+              {candidate.count}× {candidate.excerpt}{' '}
+            </Text>
+            <Button key={`dismiss-${candidate.hash}`} plain dimColor onPress={() => void dismissCandidate($, candidate.hash)}>
+              dismiss
+            </Button>
+          </Box>
+        ))}
+      </Box>
+    )
+  })
+}

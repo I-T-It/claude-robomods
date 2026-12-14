@@ -1,0 +1,6 @@
+{
+  "name": "pop-quiz",
+  "version": "0.2.0",
+  "description": "Now and then, after Claude finishes, asks you a question about the codebase and coaches you to the right answer, so you keep knowing how the system fits together",
+  "types": "./types/index.d.ts"
+}

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stand-in for the Gradle wrapper: records where it ran and how it was called, then hands over to the test's fake.
+pwd -P >>"$FAKE_MGR/gradlew.cwd"
+echo "$0" >>"$FAKE_MGR/gradlew.argv0"
+exec fake-gradle "$@"

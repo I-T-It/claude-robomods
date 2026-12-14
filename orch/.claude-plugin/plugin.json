@@ -1,0 +1,6 @@
+{
+  "name": "orch",
+  "version": "0.1.0",
+  "description": "Orchestrator mode, off until /orch: the rules, the orch:* agents, a live panel of agents, PRs and worktrees, and agent-candidate nudges",
+  "types": "./types/index.d.ts"
+}

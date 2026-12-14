@@ -10,34 +10,42 @@ window's last reset, the percent moved against the hours and the agent-hours (ag
 neighbouring samples): a baseline burn in %/h plus a burn per agent in %/h. The baseline is what the other sessions
 burn, so it is re-estimated from the samples of the last 1 h (5-hour) or 3 h (7-day): the percent moved there, less
 the agents' share at the fitted per-agent burn; a busy afternoon throttles orch and an idle night frees it. With too
-little recent data the whole-window baseline stands.
+little recent data the whole-window baseline stands. When the agent count never varied, the baseline cannot be told
+from the per-agent burn and is taken as 0 (the per-agent figure is then high).
 
-A window ends at `percent + (baseline + per agent * N) * hours left`. The agents that fit are the most N for which
-the 7-day window ends at TARGET_7D or under and the 5-hour window at its cap or under. The cap is
-FIVE_HOUR_CAP_ACTIVE while the other sessions' 5-hour baseline is above ACTIVE_BASELINE (the user is working, so the
-5-hour window must not lock them out), FIVE_HOUR_CAP_IDLE when they are idle.
+The 7-day window is spread over the time to its reset, not run dry in a burst: a budget line rises straight from an
+anchor to TARGET_7D at the reset. The anchor is the window's start at 0%, unless the first run with --agents in a
+window finds the usage already above that line (an overspent start): the anchor is then that moment and percent. It is
+kept in pace-anchor.json next to the samples file and replaced when the window resets. With the usage at or under the
+line plus SLACK_POINTS, agents run: up to the most K whose burn (baseline + per agent * K) keeps the percent under the
+line over the next JOB_HOURS hours, and at least 1. When the other sessions are idle the line outruns the usage and K
+grows. Over the line, dispatching pauses until the line has caught up with the usage plus what the other sessions burn
+meanwhile (at most MAX_WAIT_H hours, then the baseline is read again). A 7-day window with no fit yet runs 1 agent
+under the line.
 
-A window with too little data (5-hour: under 1 h or 2% moved; 7-day: under 3 h or 2% moved; or agents that show no
-burn) is not projected: it keeps the old even-rate check, which limits the agents to one while ahead of the even line.
-When the agent count never varied, the baseline cannot be told from the per-agent burn and is taken as 0 (the
-per-agent figure is then high).
+The 5-hour window guards the user's other sessions: it ends at `percent + (baseline + per agent * N) * hours left`,
+and the most N for which it ends at its cap or under fit. The cap is FIVE_HOUR_CAP_ACTIVE while the other sessions'
+5-hour baseline is above ACTIVE_BASELINE (the user is working, so the window must not lock them out),
+FIVE_HOUR_CAP_IDLE when they are idle. A 5-hour window with too little data (under 1 h or 2% moved, or agents that
+show no burn) keeps the even-rate check, which limits the agents to one while ahead of the even line.
 
-Prints each window's percent used and percent gone, a fit line per window, `agents that fit`, the verdict for N, and
-one line to act on:
-  `dispatch: up to K agents`        K is 1 or more: what the targets allow.
-  `dispatch: 1 agent (catching up)` the targets allow none, but even one agent would not run a window out early: keep
-                                    one agent working, no more, until the pace is back (K is 2 or more again).
-  `dispatch: pause (<why>)`         even one agent would reach the window's ceiling (7-day: 100%; 5-hour: its cap) more
-                                    than RUNOUT_MARGIN_H (5-hour: FIVE_HOUR_RUNOUT_MARGIN_H) hours before its reset:
-                                    start nothing new, running agents finish. A `resume at` line follows: the earliest
-                                    time one agent would no longer run it out early, with the other sessions burning
-                                    at their recent baseline meanwhile (UTC, local time and the one-shot cron fields).
+Prints each window's percent used and percent gone, the 7-day line, a fit line per window, `agents that fit`, the
+verdict for N, and one line to act on:
+  `dispatch: up to K agents`        K is 1 or more: the smaller of what the 7-day line and the 5-hour cap allow.
+  `dispatch: 1 agent (catching up)` the 5-hour cap allows none, but even one agent would not reach it more than
+                                    FIVE_HOUR_RUNOUT_MARGIN_H hours before the window's reset: keep one agent working,
+                                    no more, until K is 2 or more again.
+  `dispatch: pause (<why>)`         the 7-day usage is over its line, or even one agent would reach the 5-hour cap more
+                                    than FIVE_HOUR_RUNOUT_MARGIN_H hours before its reset: start nothing new, running
+                                    agents finish. A `resume at` line follows: the earliest time none of its reasons
+                                    holds any more (UTC, local time and the one-shot cron fields).
   `dispatch: unknown ...`           no window has data yet.
-Without --agents there is no count to test and nothing is recorded.
+Without --agents there is no count to test and nothing is recorded, the anchor included.
 
 Exit 0: the --agents count fits what the dispatch line allows (no count: 0 agents). 1: it does not. 2: usage error.
 
-Test hooks: ORCH_PACE_USAGE, ORCH_PACE_SAMPLES (file paths) and ORCH_PACE_NOW (an ISO time) replace the real ones.
+Test hooks: ORCH_PACE_USAGE, ORCH_PACE_SAMPLES (file paths; the anchor file sits next to the samples) and
+ORCH_PACE_NOW (an ISO time) replace the real ones.
 """
 import argparse
 import datetime
@@ -50,18 +58,21 @@ import sys
 DATA_DIR = pathlib.Path.home() / '.claude/plugins/data'
 USAGE_FILE = pathlib.Path(os.environ.get('ORCH_PACE_USAGE', DATA_DIR / 'usage-line/usage.json'))
 SAMPLES_FILE = pathlib.Path(os.environ.get('ORCH_PACE_SAMPLES', DATA_DIR / 'orch/pace-samples.jsonl'))
+ANCHOR_FILE = SAMPLES_FILE.with_name('pace-anchor.json')
 # key in usage.json, name, window length in seconds, hours of data and percent moved needed for a fit, and the hours
 # the other sessions' baseline is taken over (the percent is a whole number: over 1 h the 7-day window cannot tell
 # 0 from 1 %/h, which is more than orch's whole share of it)
 WINDOWS = (('fiveHour', '5-hour', 5 * 3600, 1, 2, 1), ('sevenDay', '7-day', 7 * 86400, 3, 2, 3))
 SAME_WINDOW_SECONDS = 300
 
-TARGET_7D = 98  # the 7-day window should end here at its reset
+TARGET_7D = 98  # the 7-day window should end here at its reset: the end of its budget line
+SLACK_POINTS = 1  # the 7-day percent may be this many points over the budget line before dispatching pauses
+JOB_HOURS = 1  # the agents that fit keep the 7-day percent under its line for this many hours
+MAX_WAIT_H = 6  # a pause waits at most this long before the baseline is read again
 FIVE_HOUR_CAP_ACTIVE = 85  # the 5-hour projection stays at or under this while the other sessions are active
 FIVE_HOUR_CAP_IDLE = 100  # and may go to this when they are idle
 ACTIVE_BASELINE = 2.0  # 5-hour %/h burned by the other sessions above which the user counts as active
-RUNOUT_MARGIN_H = 12  # even one agent reaching 100% of the 7-day window this many hours before its reset pauses dispatching
-FIVE_HOUR_RUNOUT_MARGIN_H = 1  # the same for the 5-hour window, reaching its cap
+FIVE_HOUR_RUNOUT_MARGIN_H = 1  # even one agent reaching the 5-hour cap this many hours before its reset pauses dispatching
 
 
 def parse_time(text):
@@ -145,10 +156,32 @@ def recent_baseline(points, per_agent, updated_at, recent_hours):
     return max(0.0, (moved - per_agent * agent_hours) / hours)
 
 
-def cap_of(key, baseline):
-    """(percent the window may end at, how to say so) for a window and the other sessions' baseline in it."""
-    if key == 'sevenDay':
-        return TARGET_7D, f"{TARGET_7D}% target"
+def read_anchor(resets_at):
+    """(time, percent) of the stored anchor of the 7-day window that resets at resets_at, or None."""
+    try:
+        stored = json.loads(ANCHOR_FILE.read_text())
+        if abs((parse_time(stored['resetsAt']) - resets_at).total_seconds()) < SAME_WINDOW_SECONDS:
+            return parse_time(stored['at']), stored['percent']
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def start_anchor(resets_at, updated_at, used_percent):
+    """The window's start at 0%, or, when the usage is already above the line from there, this moment and percent."""
+    start = resets_at - datetime.timedelta(days=7)
+    even_percent = TARGET_7D * hours_between(start, updated_at) / hours_between(start, resets_at)
+    return (updated_at, used_percent) if used_percent > even_percent else (start, 0)
+
+
+def write_anchor(resets_at_text, anchor):
+    ANCHOR_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ANCHOR_FILE.write_text(json.dumps({'resetsAt': resets_at_text, 'at': anchor[0].strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                       'percent': anchor[1]}) + '\n')
+
+
+def cap_of(baseline):
+    """(percent the 5-hour window may end at, how to say so) for the other sessions' baseline in it."""
     if baseline > ACTIVE_BASELINE:
         return FIVE_HOUR_CAP_ACTIVE, f"{FIVE_HOUR_CAP_ACTIVE}% cap, other sessions active"
     return FIVE_HOUR_CAP_IDLE, f"{FIVE_HOUR_CAP_IDLE}% cap, other sessions idle"
@@ -177,8 +210,7 @@ def main():
 
     limits = []  # the agents that fit, per window that limits
     not_projected = []
-    run_outs = []  # per window where even one agent would run it out early: why
-    resume_waits = []  # and the hours from usage.json's time until one agent no longer would
+    pauses = []  # per window that pauses dispatching: why, and the hours from usage.json's time until it no longer does
     for key, name, span_seconds, min_hours, min_moved, recent_hours in WINDOWS:
         window = usage[key]
         resets_at = parse_time(window['resetsAt'])
@@ -192,30 +224,70 @@ def main():
             print(f"{name}: the reset time has passed and usage.json is not refreshed, not judged")
             continue
         hours_left = hours_between(updated_at, resets_at)
+        if key == 'sevenDay':
+            anchor = read_anchor(resets_at)
+            if anchor is None:
+                anchor = start_anchor(resets_at, updated_at, used_percent)
+                if agents is not None:
+                    write_anchor(window['resetsAt'], anchor)
+            rise = (TARGET_7D - anchor[1]) / hours_between(anchor[0], resets_at)
+            line_now = anchor[1] + rise * hours_between(anchor[0], updated_at)
+            over_points = used_percent - line_now
+            where = f"over the line by {over_points:.1f} points, {SLACK_POINTS} allowed" if over_points > SLACK_POINTS else 'on or under the line'
+            print(f"{name} line: {line_now:.1f}% now, rising {rise:.2f}%/h from {anchor[1]}% at {anchor[0]:%Y-%m-%dT%H:%MZ} "
+                  f"to {TARGET_7D}% at the reset; {used_percent}% used, {where}")
         points = window_points(samples, key, resets_at)
         rows = cumulative(points)
         data_hours, _, moved = rows[-1]
         basis = f"{len(points)} samples, {data_hours:.1f} h, {moved}% moved"
         burn = fit_burn(rows) if data_hours >= min_hours and moved >= min_moved else None
+        baseline = per_agent = None
         if burn is None:
             print(f"{name}: no fit yet ({basis}; needs {min_hours} h, {min_moved}% moved and agents that burn), "
-                  'even-rate check only')
+                  f"{'line' if key == 'sevenDay' else 'even-rate'} check only")
             not_projected.append(name)
+        else:
+            baseline, per_agent = burn
+            recent = recent_baseline(points, per_agent, updated_at, recent_hours)
+            if recent is None:
+                basis += '; baseline of the whole window'
+            else:
+                baseline = recent
+                basis += f"; baseline of the last {recent_hours} h"
+        fit_text = None if burn is None else f"{name}: {baseline:.2f}%/h baseline + {per_agent:.2f}%/h per agent ({basis}); "
+
+        if key == 'sevenDay':
+            job_hours = min(JOB_HOURS, hours_left)
+            line_later = line_now + rise * job_hours
+            if over_points > SLACK_POINTS:
+                limit = 0
+                # the other sessions keep burning while the line rises: it catches up at the rate it gains on them
+                others = baseline or 0.0
+                wait = (over_points - SLACK_POINTS) / (rise - others) if rise > others else MAX_WAIT_H
+                pauses.append((f"{name}: {used_percent}% used, {over_points:.1f} points over the {line_now:.1f}% line",
+                               min(wait, MAX_WAIT_H, hours_left)))
+            elif burn is None:
+                limit = 1
+            else:
+                limit = max(1, math.floor(((line_later - used_percent) / job_hours - baseline) / per_agent + 1e-9))
+            limits.append(limit)
+            if burn is not None:
+                if agents is not None:
+                    end_percent = used_percent + (baseline + per_agent * agents) * job_hours
+                    fit_text += f"{count_text} would be at {end_percent:.0f}% in {job_hours:.1f} h, the line at {line_later:.1f}%, "
+                else:
+                    fit_text += f"the line is at {line_later:.1f}% in {job_hours:.1f} h, "
+                print(fit_text + (f"up to {limit} fit (line)" if limit >= 1 else 'none fit (over the line)'))
+            continue
+
+        if burn is None:
             if ahead:
                 limits.append(1)
             continue
-
-        baseline, per_agent = burn
-        recent = recent_baseline(points, per_agent, updated_at, recent_hours)
-        if recent is None:
-            basis += '; baseline of the whole window'
-        else:
-            baseline = recent
-            basis += f"; baseline of the last {recent_hours} h"
-        cap, cap_text = cap_of(key, baseline)
+        cap, cap_text = cap_of(baseline)
         limit = math.floor((((cap - used_percent) / hours_left) - baseline) / per_agent + 1e-9)
         limits.append(limit)
-        line = f"{name}: {baseline:.2f}%/h baseline + {per_agent:.2f}%/h per agent ({basis}); "
+        line = fit_text
         if agents is not None:
             end_percent = used_percent + (baseline + per_agent * agents) * hours_left
             line += f"{count_text} end at {end_percent:.0f}% with {hours_left:.1f} h left, "
@@ -226,20 +298,18 @@ def main():
         else:
             line += f"none fit ({cap_text}; idle alone ends at {used_percent + baseline * hours_left:.0f}%)"
 
-        ceiling = 100 if key == 'sevenDay' else cap
-        margin = RUNOUT_MARGIN_H if key == 'sevenDay' else FIVE_HOUR_RUNOUT_MARGIN_H
         one_rate = baseline + per_agent
-        early = hours_left - max(0.0, ceiling - used_percent) / one_rate
+        early = hours_left - max(0.0, cap - used_percent) / one_rate
         if limit < 1 and agents != 1:
             line += f"; 1 agent ends at {used_percent + one_rate * hours_left:.0f}%"
         print(line)
-        if early > margin:
-            run_outs.append(f"{name}: 1 agent would reach {ceiling}% {early:.1f} h before the reset, over the {margin} h margin")
-            # After waiting w hours the other sessions have used baseline * w of the room to the ceiling and the hours left
+        if early > FIVE_HOUR_RUNOUT_MARGIN_H:
+            # After waiting w hours the other sessions have used baseline * w of the room to the cap and the hours left
             # are down by w: one agent is no longer early by more than the margin once (hours left - w - margin) * its
             # rate fits in the room that is left. Never later than hours left - margin, when it cannot be early by more.
-            wait = ((hours_left - margin) * one_rate - (ceiling - used_percent)) / per_agent
-            resume_waits.append(max(0.0, min(wait, hours_left - margin)))
+            wait = ((hours_left - FIVE_HOUR_RUNOUT_MARGIN_H) * one_rate - (cap - used_percent)) / per_agent
+            pauses.append((f"{name}: 1 agent would reach {cap}% {early:.1f} h before the reset, over the "
+                           f"{FIVE_HOUR_RUNOUT_MARGIN_H} h margin", max(0.0, min(wait, hours_left - FIVE_HOUR_RUNOUT_MARGIN_H))))
 
     if limits:
         limit = min(limits)
@@ -252,8 +322,8 @@ def main():
         allowed, dispatch = None, 'dispatch: unknown (no window has enough data yet), add one agent at a time'
     elif limit >= 1:
         allowed, dispatch = limit, f"dispatch: up to {agents_text(limit)}"
-    elif run_outs:
-        allowed, dispatch = 0, f"dispatch: pause ({'; '.join(run_outs)})"
+    elif pauses:
+        allowed, dispatch = 0, f"dispatch: pause ({'; '.join(why for why, _ in pauses)})"
     else:
         allowed, dispatch = 1, 'dispatch: 1 agent (catching up)'
     fits = allowed is None or (agents or 0) <= allowed
@@ -261,7 +331,7 @@ def main():
         print(f"{count_text}: {'fit' if fits else 'DO NOT FIT'}")
     print(dispatch)
     if allowed == 0:
-        resume = updated_at + datetime.timedelta(hours=max(resume_waits))
+        resume = updated_at + datetime.timedelta(hours=max(wait for _, wait in pauses))
         resume = max(resume, now).replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
         local = resume.astimezone()
         print(f"resume at {resume:%Y-%m-%dT%H:%MZ} ({local:%Y-%m-%d %H:%M} local, "

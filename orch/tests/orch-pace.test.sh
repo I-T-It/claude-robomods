@@ -64,6 +64,15 @@ usage_file() {
 EOF
 }
 
+# anchor_file <hours before NOW> <percent> [<hours from NOW to the 7-day reset, default 150>]: the anchor of the 7-day
+# window of make_week, as an earlier run left it.
+anchor_file() {
+  local resets_at at
+  resets_at="$(date -u -d "$NOW + ${3:-150} hours" '+%Y-%m-%dT%H:%M:%S.000Z')"
+  at="$(date -u -d "$NOW - $1 hours" '+%Y-%m-%dT%H:%M:%SZ')"
+  printf '{"resetsAt": "%s", "at": "%s", "percent": %s}\n' "$resets_at" "$at" "$2" >"$SANDBOX/pace-anchor.json"
+}
+
 fits_the_agents_the_burn_leaves_room_for() {
   local want
   want="$(make_week)"
@@ -124,21 +133,69 @@ without_agents_nothing_is_recorded() {
   usage_file 2026-12-14T11:55:00.000Z 5 2
   pace
   [[ ! -e "$SANDBOX/samples.jsonl" ]] || fail 'a run without --agents wrote a sample'
-  assert_out 'agents that fit: unknown' 'no data yet'
+  [[ ! -e "$SANDBOX/pace-anchor.json" ]] || fail 'a run without --agents wrote an anchor'
+  assert_out 'agents that fit: up to 1 (5-hour, 7-day not projected yet)' 'no data yet: one agent, under the line'
   assert_no_out 'DO NOT FIT' 'no verdict without a count'
 }
 
-too_little_data_keeps_the_even_rate_check() {
+too_little_data_runs_one_agent_under_the_line() {
   usage_file 2026-12-14T11:55:00.000Z 20 7
   pace --agents 3
-  assert_status 1 'ahead of the even rate with no fit'
+  assert_status 1 'ahead of the even rate, with no fit'
   assert_out '7-day: no fit yet (1 samples' 'the 7-day window has no fit yet'
-  assert_out 'dispatch: up to 1 agent' 'ahead of the even rate with no fit: one agent'
+  assert_out 'dispatch: up to 1 agent' 'under the line with no fit: one agent'
   assert_out '7-day: 20% used, 10.7% of the window gone, AHEAD of pace' 'the even-rate line'
-  usage_file 2026-12-14T11:58:00.000Z 5 2
-  pace --agents 3
-  assert_status 0 'on pace with no fit'
-  assert_out 'dispatch: unknown' 'the dispatch line'
+}
+
+too_little_data_over_the_line_pauses() {
+  usage_file 2026-12-14T11:55:00.000Z 20 7
+  pace --agents 0
+  usage_file 2026-12-14T11:58:00.000Z 24 7
+  pace --agents 0
+  assert_status 0 'no agent running fits a pause'
+  assert_out 'dispatch: pause (7-day: 24% used, 4.0 points over the 20.0% line)' 'over the line with no fit'
+  assert_out 'resume at ' 'when to come back'
+}
+
+a_start_above_the_even_line_anchors_at_this_moment() {
+  make_week >/dev/null
+  pace --agents 1
+  assert_out '7-day: 17% used, 10.7% of the window gone, AHEAD of pace' 'an overspent start'
+  assert_out '7-day line: 17.0% now, rising 0.54%/h from 17% at 2026-12-14T12:00Z to 98% at the reset' 'the line starts at the usage'
+  assert_out '; 17% used, on or under the line' 'at the anchor the usage is on the line'
+  grep -q '"at": "2026-12-14T12:00:00Z", "percent": 17' "$SANDBOX/pace-anchor.json" || fail 'the anchor file lacks the moment and the percent'
+  PACE_NOW=2026-12-14T13:00:00Z pace --agents 1
+  assert_out 'rising 0.54%/h from 17% at 2026-12-14T12:00Z' 'a later run keeps the anchor'
+}
+
+a_start_under_the_even_line_anchors_at_the_window_start() {
+  usage_file 2026-12-14T11:55:00.000Z 5 2
+  pace --agents 1
+  assert_out '7-day line: 10.5% now, rising 0.58%/h from 0% at 2026-12-13T18:00Z to 98% at the reset; 5% used, on or under the line' \
+    'the line runs from the window start'
+  grep -q '"at": "2026-12-13T18:00:00Z", "percent": 0' "$SANDBOX/pace-anchor.json" || fail 'the anchor file lacks the window start'
+}
+
+a_new_window_resets_the_anchor() {
+  make_week >/dev/null
+  anchor_file 30 12 -20
+  pace --agents 1
+  assert_out 'rising 0.54%/h from 17% at 2026-12-14T12:00Z' 'the anchor of the old window is not used'
+  grep -q '"resetsAt": "2026-12-20T18:00:00.000Z"' "$SANDBOX/pace-anchor.json" || fail 'the anchor file still holds the old window'
+  anchor_file 30 12
+  pace --agents 1
+  assert_out 'from 12% at 2026-12-13T06:00Z' 'the anchor of this window stays'
+}
+
+a_run_without_agents_reads_the_anchor_but_writes_none() {
+  make_week >/dev/null
+  anchor_file 6 12
+  pace
+  assert_out 'from 12% at 2026-12-14T06:00Z' 'the stored anchor'
+  usage_file 2026-12-14T11:55:00.000Z 5 2
+  rm "$SANDBOX/pace-anchor.json"
+  pace
+  [[ ! -e "$SANDBOX/pace-anchor.json" ]] || fail 'a run without --agents wrote an anchor'
 }
 
 a_reset_that_has_passed_is_not_judged() {
@@ -157,67 +214,81 @@ fit_limit() { sed -n "s/^$1: .*up to \([0-9]*\) fit.*/\1/p" <<<"$OUT"; }
 # end_percent <window>: the percent a window ends at with the --agents count, from its fit line.
 end_percent() { sed -n "s/^$1: .* end at \([0-9]*\)% with.*/\1/p" <<<"$OUT"; }
 
-busy_baseline_pauses_dispatching() {
-  # the same day as idle_baseline_frees_agents, but the other sessions burn 2 %/h in the last 3 hours: even one agent
-  # would run the week out 17 h before its reset, more than the 12 h margin
-  make_week hours=24 quiet=12 baseline=0.6 per_agent=0.6 reset=40 recent=2 >/dev/null
-  pace --agents 1
-  assert_status 1 'one agent does not fit while the other sessions are busy'
+# line_pause <recent baseline> [agents]: a 7-day window over its line, the other sessions burning <recent baseline> %/h.
+line_pause() {
+  make_week hours=24 quiet=12 baseline=0.6 per_agent=0.6 reset=40 recent="$1" >/dev/null
+  anchor_file 2 28 40
+  TZ=Europe/Amsterdam pace --agents "${2:-1}"
+}
+
+over_the_line_pauses_dispatching() {
+  line_pause 0.5
+  assert_status 1 'one agent does not fit over the line'
   assert_out '1 agent: DO NOT FIT' 'the verdict'
-  assert_out 'dispatch: pause (7-day: 1 agent would reach 100% ' 'the dispatch line names the window and the ceiling'
-  assert_out ' h before the reset, over the 12 h margin)' 'the dispatch line names the margin'
+  assert_out '7-day line: 31.3% now, rising 1.67%/h from 28% at 2026-12-14T10:00Z' 'the line'
+  assert_out '; 34% used, over the line by 2.7 points, 1 allowed' 'the usage is over it'
+  assert_out 'none fit (over the line)' 'the fit line'
+  assert_out 'dispatch: pause (7-day: 34% used, 2.7 points over the 31.3% line)' 'the dispatch line names the window and the line'
   assert_out 'baseline of the last 3 h' 'the baseline is the recent one'
-  pace --agents 0
+  line_pause 0.5 0
   assert_status 0 'no agent running fits a pause'
   assert_out 'dispatch: pause' 'nothing new with no agent running either'
 }
 
-one_agent_that_does_not_run_out_early_goes_on_while_behind() {
-  # the target leaves no room for an agent (it would end at 106%), but it would reach 100% only 3 h before the reset
-  make_week hours=24 quiet=12 baseline=0.6 per_agent=0.6 reset=40 recent=1 >/dev/null
-  pace --agents 1
-  assert_status 0 'one agent fits while catching up'
-  assert_out 'up to 0 fit (98% target)' 'the target leaves none'
-  assert_out 'agents that fit: up to 0' 'the target allows none'
-  assert_out 'dispatch: 1 agent (catching up)' 'one agent goes on'
-  assert_no_out 'pause' 'no pause'
-  assert_no_out 'resume at' 'no resume time without a pause'
-  assert_no_out 'dispatch: up to' 'no scaling up while behind'
-  pace --agents 0
-  assert_status 0 'no agent running fits one more'
-  assert_out 'dispatch: 1 agent (catching up)' 'one agent starts'
-  pace --agents 2
-  assert_status 1 'two agents do not fit while catching up'
-  assert_out '2 agents: DO NOT FIT' 'the verdict'
-}
-
-a_pause_comes_back_when_one_agent_would_no_longer_run_the_week_out() {
-  make_week hours=24 quiet=12 baseline=0.6 per_agent=0.6 reset=40 recent=2 >/dev/null
-  TZ=Europe/Amsterdam pace --agents 0
+a_pause_ends_when_the_line_has_caught_up() {
+  line_pause 0.5
   local resume
   resume="$(sed -n 's/^resume at \([0-9T:Z-]*\) (.*/\1/p' <<<"$OUT")"
-  [[ "$resume" =~ ^2026-12-1[45]T[0-9]{2}:[0-9]{2}Z$ ]] || { fail "no resume time in the output: '$resume'"; return; }
-  # the wait that the fit line's figures give: the week's room less what the margin hours of one agent burn, at the
-  # rate the agent adds to the other sessions'
-  local fit_line used left
-  fit_line="$(grep '^7-day: [0-9.]*%/h baseline' <<<"$OUT")"
-  used="$(sed -n 's/^7-day: \([0-9]*\)% used.*/\1/p' <<<"$OUT")"
-  left="$(sed -n 's/.* \([0-9.]*\) h left.*/\1/p' <<<"$fit_line")"
-  local baseline="${fit_line#7-day: }" per_agent
-  baseline="${baseline%%%/h baseline*}"
-  per_agent="${fit_line#*baseline + }"
-  per_agent="${per_agent%%%*}"
-  local waited
-  waited="$(awk -v used="$used" -v left="$left" -v baseline="$baseline" -v per_agent="$per_agent" \
-    'BEGIN { print ((left - 12) * (baseline + per_agent) - (100 - used)) / per_agent }')"
-  local gone
+  [[ "$resume" =~ ^2026-12-14T[0-9]{2}:[0-9]{2}Z$ ]] || { fail "no resume time in the output: '$resume'"; return; }
+  # the line gains 1.67 - 0.51 %/h on the usage and has 2.7 - 1 points to make up
+  local waited gone
+  waited="$(awk 'BEGIN { print (2.67 - 1) / (1.67 - 0.51) }')"
   gone="$(awk -v then="$(date -u -d "$resume" +%s)" -v now="$(date -u -d "$NOW" +%s)" 'BEGIN { print (then - now) / 3600 }')"
-  awk -v got="$gone" -v want="$waited" 'BEGIN { exit !(got > want - 1 && got < want + 1) }' ||
+  awk -v got="$gone" -v want="$waited" 'BEGIN { exit !(got > want - 0.25 && got < want + 0.25) }' ||
     fail "resume at $resume is $gone h away, the figures give $waited h"
   local local_time cron
   local_time="$(TZ=Europe/Amsterdam date -d "$resume" '+%Y-%m-%d %H:%M')"
   cron="$(TZ=Europe/Amsterdam date -d "$resume" '+%-M %-H %-d %-m')"
   assert_out "resume at $resume ($local_time local, cron $cron *)" 'UTC and local time and the one-shot cron fields'
+}
+
+a_pause_waits_at_most_the_longest_wait() {
+  # the other sessions burn 2 %/h, more than the line rises: it never catches up, so look again after 6 h
+  line_pause 2
+  assert_out 'resume at 2026-12-14T18:01Z' 'the baseline is read again after 6 h'
+}
+
+under_the_line_runs_at_least_one_agent() {
+  make_week recent=0.5 >/dev/null
+  pace --agents 0
+  assert_status 0 'no agent'
+  assert_out 'up to 1 fit (line)' 'the line leaves room for one'
+  assert_out 'dispatch: up to 1 agent' 'one agent, even with the burn of one over the line'
+  assert_no_out 'pause' 'no pause under the line'
+}
+
+idle_others_let_the_line_outrun_the_usage() {
+  make_week recent=0 >/dev/null
+  pace --agents 1
+  local count
+  count="$(dispatch_count)"
+  [[ "$count" =~ ^[0-9]+$ ]] && ((count >= 2)) || fail "the other sessions idle: dispatch line says '$count' agents, wanted 2 or more"
+  assert_out 'baseline of the last 3 h' 'the baseline is the recent one'
+}
+
+one_agent_under_the_line_goes_on_while_the_5_hour_window_is_behind() {
+  # the 5-hour cap leaves no room for an agent (it would end at 87%), but it would reach it only just before the reset
+  make_week recent=1 reset=10 ratio5=18 >/dev/null
+  pace --agents 1
+  assert_status 0 'one agent fits while catching up'
+  assert_out 'up to 0 fit (85% cap, other sessions active)' 'the 5-hour cap leaves none'
+  assert_out 'agents that fit: up to 0' 'the cap allows none'
+  assert_out 'dispatch: 1 agent (catching up)' 'one agent goes on'
+  assert_no_out 'pause' 'no pause'
+  assert_no_out 'resume at' 'no resume time without a pause'
+  pace --agents 2
+  assert_status 1 'two agents do not fit while catching up'
+  assert_out '2 agents: DO NOT FIT' 'the verdict'
 }
 
 a_pause_from_the_5_hour_window_resumes_before_its_reset() {
@@ -227,7 +298,7 @@ a_pause_from_the_5_hour_window_resumes_before_its_reset() {
   pace --agents 1
   assert_status 1 'one agent does not fit'
   assert_out 'dispatch: pause (5-hour: 1 agent would reach 85% ' 'the 5-hour window and its cap'
-  assert_no_out '7-day: 1 agent would reach' 'the week is fine'
+  assert_no_out 'dispatch: pause (7-day' 'the week is fine'
   local resume
   resume="$(sed -n 's/^resume at \([0-9T:Z-]*\) (.*/\1/p' <<<"$OUT")"
   [[ "$resume" > 2026-12-14T12:00Z && "$resume" < 2026-12-14T13:50Z ]] ||
@@ -252,6 +323,7 @@ five_hour_guard_keeps_a_cap_while_the_user_is_active() {
   local limit
   limit="$(fit_limit 5-hour)"
   [[ "$limit" =~ ^[0-9]+$ ]] && ((limit >= 1)) || { fail "5-hour: up to '$limit' fit, wanted at least 1"; return; }
+  (($(fit_limit 7-day) > limit)) || fail "7-day: up to $(fit_limit 7-day) fit, no more than the 5-hour window's $limit"
   pace --agents "$limit"
   assert_status 0 'the most that fit'
   (($(end_percent 5-hour) <= 85)) || fail "5-hour: $limit agents end at $(end_percent 5-hour)%, over the 85% cap"
@@ -304,13 +376,21 @@ test_case 'keeps the even-rate lines' keeps_the_even_rate_lines
 test_case 'drops samples before the last reset' drops_samples_before_the_last_reset
 test_case 'records one sample and skips a repeat of the same usage.json' records_one_sample_and_skips_a_repeat
 test_case 'without --agents nothing is recorded' without_agents_nothing_is_recorded
-test_case 'too little data keeps the even-rate check' too_little_data_keeps_the_even_rate_check
+test_case 'too little data runs one agent under the line' too_little_data_runs_one_agent_under_the_line
+test_case 'too little data over the line pauses' too_little_data_over_the_line_pauses
+test_case 'a start above the even line anchors at this moment' a_start_above_the_even_line_anchors_at_this_moment
+test_case 'a start under the even line anchors at the window start' a_start_under_the_even_line_anchors_at_the_window_start
+test_case 'a new window resets the anchor' a_new_window_resets_the_anchor
+test_case 'a run without --agents reads the anchor but writes none' a_run_without_agents_reads_the_anchor_but_writes_none
 test_case 'a reset that has passed is not judged' a_reset_that_has_passed_is_not_judged
-test_case 'a busy baseline pauses dispatching' busy_baseline_pauses_dispatching
-test_case 'one agent that does not run the week out early goes on while behind' one_agent_that_does_not_run_out_early_goes_on_while_behind
-test_case 'a pause ends when one agent would no longer run the week out' a_pause_comes_back_when_one_agent_would_no_longer_run_the_week_out
-test_case 'a pause from the 5-hour window resumes before its reset' a_pause_from_the_5_hour_window_resumes_before_its_reset
+test_case 'over the line pauses dispatching' over_the_line_pauses_dispatching
+test_case 'a pause ends when the line has caught up' a_pause_ends_when_the_line_has_caught_up
+test_case 'a pause waits at most the longest wait' a_pause_waits_at_most_the_longest_wait
+test_case 'under the line runs at least one agent' under_the_line_runs_at_least_one_agent
+test_case 'idle other sessions let the line outrun the usage' idle_others_let_the_line_outrun_the_usage
 test_case 'an idle baseline frees agents' idle_baseline_frees_agents
+test_case 'one agent goes on while the 5-hour cap leaves no room' one_agent_under_the_line_goes_on_while_the_5_hour_window_is_behind
+test_case 'a pause from the 5-hour window resumes before its reset' a_pause_from_the_5_hour_window_resumes_before_its_reset
 test_case 'the 5-hour window keeps its 85% cap while the user is active' five_hour_guard_keeps_a_cap_while_the_user_is_active
 test_case 'the 5-hour window may reach 100% while the user is idle' five_hour_guard_lets_an_idle_user_reach_100
 test_case 'late in the week allows more agents' late_in_the_week_allows_more

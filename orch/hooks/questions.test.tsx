@@ -588,3 +588,59 @@ test('the Questions pane says so when mode is off or no question is open, and /o
   await $.command.run(orch('off'))
   expect(state.open).not.toContain('orch-questions')
 })
+
+test('a file with sub-questions lists each in the panel, and Send gives each its own answer', async ($, on) => {
+  const state = host(on, {
+    'q79-dev-inspect.md': [
+      '---',
+      'label: dev-inspect limits',
+      '---',
+      'PR #616 caps the dev-inspect server.',
+      '',
+      '## 1. Reply when a cap is hit',
+      '- a) An error reply (recommended)',
+      '- b) Close silently',
+      '',
+      '## 2. Stop stage',
+      '- a) With the engine',
+      '- b) Last (recommended)',
+    ].join('\n'),
+  })
+  await $.command.run(orch(''))
+
+  const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  expect(await questionLines(panel)).toEqual([
+    { key: 'question-q79-dev-inspect#1', text: 'dev-inspect limits: Reply when a cap is hit' },
+    { key: 'question-q79-dev-inspect#2', text: 'dev-inspect limits: Stop stage' },
+  ])
+
+  await panel.press({ key: 'question-q79-dev-inspect#1' })
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  expect(await paneTexts(ui)).toContain('Question 1 of 2')
+  expect(await optionLines(ui)).toEqual(['○ a) An error reply recommended', '○ b) Close silently'])
+
+  await ui.press({ key: 'option-q79-dev-inspect#1-1' })
+  await ui.press({ key: 'next-question' })
+
+  expect(await optionLines(ui)).toEqual(['○ a) With the engine', '○ b) Last recommended'])
+
+  await ui.press({ key: 'option-q79-dev-inspect#2-0' })
+  await ui.press({ key: 'send-answers' })
+
+  expect(state.prompts.at(-1)?.text).toBe(
+    [
+      'Questions: my answers to 2 open questions.',
+      '',
+      'q79-dev-inspect#1 (dev-inspect limits: Reply when a cap is hit)',
+      'Picked: b) Close silently',
+      '',
+      'q79-dev-inspect#2 (dev-inspect limits: Stop stage)',
+      'Picked: a) With the engine',
+    ].join('\n'),
+  )
+  await ui.unmount()
+  await panel.unmount()
+})

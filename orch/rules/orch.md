@@ -337,7 +337,7 @@ When the patch-id differs and the new commits are only a merge of the base, read
 | `put it on the test checkout and give me the test steps.` | Set up the test checkout as in [Test checkout](#test-checkout-the-root-checkout), or build a test package when the user tests on another machine. Then write `## Testing now`, rewrite `## To do`, and reply with the test steps. |
 | `open the app for testing: ...` | Build, start and open the app on the test checkout for the user's manual test: [Opening the app](#opening-the-app-open). |
 | `the test found a problem: <text>` | A finding while testing: send `<text>` to the PR's agent ([PR pipeline](#pr-pipeline)). No question back; the user already said what they saw. |
-| `Questions: my answers to <n> open questions.` and one block per answered question: its file id and label, then `Picked: <letter>) <option text>` and/or `Text: <free text>` | Only the questions named are answered; the others stay open. For each: read its file, write the answer into its issue (or `decisions.md`) and move the file to `questions/answered/`; a question an agent waits on gets the answer by `SendMessage`. The picked option and the text together are the answer: the text changes or adds to the option. A follow-up question is a new file. Rewrite `## To do` in the same turn. |
+| `Questions: my answers to <n> open questions.` and one block per answered question: its file id (`<file id>#<n>` for a part of a file with numbered sections) and label, then `Picked: <letter>) <option text>` and/or `Text: <free text>` | Only the questions named are answered; the others stay open. For each: read its file, write the answer into its issue (or `decisions.md`) and move the file to `questions/answered/`; a question an agent waits on gets the answer by `SendMessage`. The picked option and the text together are the answer: the text changes or adds to the option. A follow-up question is a new file. Rewrite `## To do` in the same turn. |
 | `ask its agent where it stands.` | `SendMessage` the agent that owns #N's branch for a status of at most 3 lines, and relay it. |
 | `stop the agent working on it.` | `TaskStop` the agent that owns #N's branch. Keep its worktree and the PR, and say so in one line. |
 
@@ -464,7 +464,27 @@ A song that is already playing can be replaced by loading a new one. Today the o
 
 `label` is the short text shown collapsed (the file name when missing). `pr`, `issue`, `hint` (what the free-text field says before the user types) and `blocking: true` (it holds up an agent or a wave) are optional. The body is a short explanation in plain words, then one option per line as `- a) ...`. Mark the option you recommend with `(recommended)`; mark more than one when it is a design choice where the difference doesn't matter. No options means a question for the free-text field alone. Write the explanation before the options; a line after an option goes on that option.
 
-Send sends one prompt with only the questions the user answered ([Prompts from the panel](#prompts-from-the-panel)); the rest stay open. Once you have the answer, write it into the issue it belongs to (or `decisions.md` when it has none), move the file to `questions/answered/` in the same turn (the panel shows a sent question as `sent` until then), and rewrite `## To do`.
+A question with parts that each need their own answer stays one file, with one numbered section per part. Each section is a question of its own in the panel and the Questions pane, with its own options and its own answer: id `<file id>#<n>`, label `<label>: <section label>`, the text above the first section as the explanation of every part, then the section's own:
+
+```
+---
+label: dev-inspect limits
+pr: 616
+---
+PR #616 caps the debug-only dev-inspect server.
+
+## 1. Reply when a cap is hit
+- a) An error reply, then the connection closes (recommended)
+- b) Close silently
+
+## 2. Stop stage
+- a) With the engine
+- b) Last (recommended)
+```
+
+The frontmatter (`pr`, `issue`, `hint`, `blocking`) is the file's, for every part. A file without numbered sections is one question, as above.
+
+Send sends one prompt with only the questions the user answered ([Prompts from the panel](#prompts-from-the-panel)); the rest stay open. Once you have the answer, write it into the issue it belongs to (or `decisions.md` when it has none), move the file to `questions/answered/` in the same turn (the panel shows a sent question as `sent` until then), and rewrite `## To do`. A file with numbered sections moves once every part of it is answered; until then the parts already sent show `sent`, and you leave the file as it is.
 
 **Hold.** Whenever you tell the user you will hold a PR (its merge, or its ready mark, waits on another step: a lower PR, a test, a decision), add `#<n>: <reason>` under `## Hold` in the same turn, so the panel doesn't offer a plain Accept with no sign of it. Put a draft that can't be tested yet under Hold as well (it waits on a fix in the PR below it, or on a decision): the panel then moves it from "To test" to "Waiting", so the user is not offered a test that can't run. The reason is what it waits for, in a few words. Remove the line in the turn the wait ends, the PR merges or is abandoned (a draft then goes back to "To test"), and empty the section when nothing is held. A hold only warns the user and asks once more; it stops no button, and `orch-merge` ignores it. If the user accepts anyway, the Accept prompt arrives as usual: act on it, and drop the line. A hold that waits for PRs to be tested together is answered by a local merge of them on the test checkout: its Accept skips the hold.
 

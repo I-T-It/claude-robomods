@@ -104,6 +104,40 @@ export function parseQuestion(id: string, text: string): Question | null {
   }
 }
 
+/** A sub-question's heading in a question file: `## 1. <label>` (any level, `1.` or `1)`). */
+const SECTION = /^#{1,6}\s+(\d+)[.)]\s+(.*\S)\s*$/
+
+/**
+ * The questions of one file. A file whose body has numbered sections (`## 1. <label>`, see `SECTION`) holds one question
+ * per section: id `<file id>#<n>`, label `<file label>: <section label>`, the file's frontmatter fields, the text before
+ * the first section as a shared explanation ahead of the section's own, and the section's own options. Any other file is
+ * the one question `parseQuestion` reads; a blank file is none.
+ */
+export function parseQuestionFile(id: string, text: string): Question[] {
+  const question = parseQuestion(id, text)
+  const lines = splitFrontmatter(text).body.split('\n')
+  const starts = lines.flatMap((line, index) => (SECTION.test(line) ? [index] : []))
+
+  if (question === null || starts.length === 0) {
+    return question === null ? [] : [question]
+  }
+
+  const shared = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
+
+  return starts.map((start, index) => {
+    const [, number, label] = SECTION.exec(lines[start] ?? '') ?? []
+    const part = parseQuestion(id, lines.slice(start + 1, starts[index + 1]).join('\n'))
+
+    return {
+      ...question,
+      id: `${id}#${number}`,
+      label: `${question.label}: ${(label ?? '').replace(/\*\*/g, '')}`,
+      explanation: [shared, part?.explanation ?? ''].filter(paragraph => paragraph !== '').join('\n\n'),
+      options: part?.options ?? [],
+    }
+  })
+}
+
 /** Two ids in natural order: `q9` before `q10`. */
 function compareIds(a: string, b: string): number {
   const left = a.split(/(\d+)/)

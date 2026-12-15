@@ -8,6 +8,7 @@ import {
   nextQuestionId,
   orderQuestions,
   parseQuestion,
+  parseQuestionFile,
   questionFileNames,
   questionsDirOf,
   sentStill,
@@ -284,5 +285,68 @@ describe('the answers prompt', () => {
 
   test('with nothing answered there is no prompt', () => {
     expect(answersPrompt([])).toBeNull()
+  })
+})
+
+/** A file with three sub-questions, each with its own options, under a shared explanation. */
+const SUB_FILE = `---
+label: dev-inspect limits
+pr: 616
+blocking: true
+---
+PR #616 caps the debug-only dev-inspect server.
+
+## 1. Reply when a cap is hit
+What a client sees when it goes over a cap.
+
+- a) An error reply, then the connection closes (recommended)
+- b) Close silently
+
+## 2. **Stop** stage
+- a) With the engine
+- b) Last (recommended)
+
+### 3) Stall cap
+How long a stall may last, in your words.
+`
+
+describe('a question file with sub-questions', () => {
+  test('each numbered section is a question of its own: id and label from the file and the section, the shared explanation first, its own options', () => {
+    const [first, second, third, ...rest] = parseQuestionFile('q79-dev-inspect', SUB_FILE)
+
+    expect(rest).toEqual([])
+    expect(first).toEqual({
+      id: 'q79-dev-inspect#1',
+      label: 'dev-inspect limits: Reply when a cap is hit',
+      pr: 616,
+      issue: null,
+      hint: null,
+      isBlocking: true,
+      explanation: 'PR #616 caps the debug-only dev-inspect server.\n\nWhat a client sees when it goes over a cap.',
+      options: [
+        { letter: 'a', text: 'An error reply, then the connection closes', isRecommended: true },
+        { letter: 'b', text: 'Close silently', isRecommended: false },
+      ],
+    })
+    expect(second?.id).toBe('q79-dev-inspect#2')
+    expect(second?.label).toBe('dev-inspect limits: Stop stage')
+    expect(second?.explanation).toBe('PR #616 caps the debug-only dev-inspect server.')
+    expect(second?.options.map(option => [option.letter, option.text, option.isRecommended])).toEqual([
+      ['a', 'With the engine', false],
+      ['b', 'Last', true],
+    ])
+    expect(third?.id).toBe('q79-dev-inspect#3')
+    expect(third?.options).toEqual([])
+  })
+
+  test('a file without numbered sections is the one question it always was, and a blank file is none', () => {
+    expect(parseQuestionFile('q57-deck-loading', FILE)).toEqual([parseQuestion('q57-deck-loading', FILE)])
+    expect(parseQuestionFile('q1', '  \n')).toEqual([])
+  })
+
+  test('the sub-questions sort by their number after the file name, q79 before q80', () => {
+    const ids = orderQuestions([question('q80-x'), question('q79-x#10'), question('q79-x#2')]).map(item => item.id)
+
+    expect(ids).toEqual(['q79-x#2', 'q79-x#10', 'q80-x'])
   })
 })

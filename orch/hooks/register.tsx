@@ -50,7 +50,7 @@ import {
   answersPrompt,
   nextQuestionId,
   orderQuestions,
-  parseQuestion,
+  parseQuestionFile,
   questionFileNames,
   questionsDirOf,
   sentStill,
@@ -222,14 +222,14 @@ async function readText($: EngineInterface, path: string): Promise<string> {
   }
 }
 
-/** The open questions: each `.md` file in the repo's questions folder, blocking first. No folder, or a file that cannot be read, is no question. */
+/** The open questions: each `.md` file in the repo's questions folder (one per sub-question in a file that has them), blocking first. No folder, or a file that cannot be read, is no question. */
 async function readQuestions($: EngineInterface, root: string): Promise<Question[]> {
   const dir = questionsDirOf(root)
   const entries = await $.fs.list(dir).catch(() => [])
   const names = Array.isArray(entries) ? questionFileNames(entries) : []
-  const questions = await Promise.all(names.map(async name => parseQuestion(name.replace(/\.md$/, ''), await readText($, `${dir}/${name}`))))
+  const questions = await Promise.all(names.map(async name => parseQuestionFile(name.replace(/\.md$/, ''), await readText($, `${dir}/${name}`))))
 
-  return orderQuestions(questions.filter((question): question is Question => question !== null))
+  return orderQuestions(questions.flat())
 }
 
 /**

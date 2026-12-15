@@ -30,3 +30,7 @@ A walk that ends with nothing sent leaves no prompt; `## To do` stays as it was.
 ### After a push
 
 A push to a PR the user has walked or approved makes the old walk stale. The next walk of it covers only the new commits. Put `Walk through the new commits of #N` in `## To do` in the same turn the push arrives, and do not merge on an earlier approval. A push that leaves the PR's own patch against its base unchanged (a clean merge of the base) is no such push: the panel keeps `walked`, `orch-merge` carries on, and nothing goes in `## To do` (see "A moved head" in the orchestrator rules).
+
+### Test groups
+
+After Accept group, the PRs of a test group are walked and merged in the group's order, which is the order of its `PRs:` line: `Walk through #588, then #590`. When an earlier PR of the group merges and an `orch:merger` then resolves a mechanical conflict in the next one, that PR needs no new walk when the diff of diffs only shows the resolution ("A moved head" in the orchestrator rules): the panel may show `walked (stale)`, so say in one line that the walk still holds. Anything else in the new commits is `Walk through the new commits of #N`.

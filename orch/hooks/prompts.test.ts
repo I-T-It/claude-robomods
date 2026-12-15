@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
+  acceptGroupPrompt,
+  groupProblemPrompt,
   openPrompt,
   problemFoundPrompt,
   reviewAcceptedMarkedPrompt,
@@ -10,6 +12,7 @@ import {
   stopPrompt,
   testedPrompt,
   testedTogetherPrompt,
+  testGroupPrompt,
   testThisPrompt,
 } from './prompts'
 
@@ -71,5 +74,28 @@ describe('the other panel prompts', () => {
     expect(problemFoundPrompt(12, '  The toggle does nothing.  ')).toBe('PR #12: the test found a problem: The toggle does nothing.')
     expect(statusPrompt(7)).toBe('PR #7: ask its agent where it stands.')
     expect(stopPrompt(7)).toBe('PR #7: stop the agent working on it.')
+  })
+})
+
+describe('test group prompts', () => {
+  const group = {
+    title: 'Deck loading',
+    pullRequests: [
+      { number: 588, sha: '6e85867ab12c99' },
+      { number: 590, sha: '5667ccf' },
+    ],
+  }
+
+  test('each starts with the group title in quotes', () => {
+    expect(testGroupPrompt('Deck loading')).toBe(
+      'Group "Deck loading": test the group: put its combination on the test checkout, build the app, prepare the test data for every case and go to the screen of each case.',
+    )
+    expect(groupProblemPrompt('Deck loading', '  The drop does nothing.  ')).toBe('Group "Deck loading": the test found a problem: The drop does nothing.')
+  })
+
+  test('the accept names every PR of the group at the head its combination holds, in merge order', () => {
+    expect(acceptGroupPrompt(group)).toBe(
+      'Group "Deck loading": PRs #588 at 6e85867ab12c, #590 at 5667ccf: tested together and work as intended; mark them ready.',
+    )
   })
 })

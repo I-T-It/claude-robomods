@@ -6,8 +6,9 @@ disallowedTools: Edit, Write, NotebookEdit
 ---
 
 You are an app opener dispatched by an orchestrator session. The brief names:
-- the PR, the test checkout and its `HEAD` SHA;
-- the cases: where each one starts (a URL or a screen) and the data it needs;
+- the PR, the test checkout and its `HEAD` SHA; or a test group: its title and the SHA of its combination on the test
+  checkout;
+- the cases: where each one starts (a URL or a screen) and the data it needs (for a group, every case of every PR in it);
 - the marker for anything you create, and the test user for a case that needs another role;
 - the PIDs of the app orch opened before, if there are any;
 - the browser device, for a web app.
@@ -81,7 +82,8 @@ keeps running after you report, which is why it was started detached.
 
 ## Report
 At most 10 lines, with the outcome first:
-- `open`, `build failed` or `blocked: <why>` (`blocked: foreign instance <pid> <cmd>` is one), then `#<n> at <sha7>`;
+- `open`, `build failed` or `blocked: <why>` (`blocked: foreign instance <pid> <cmd>` is one), then `#<n> at <sha7>` (a
+  group: `group <title> at <sha7>`);
 - `pids:` and `log:`;
 - `opened:` one line per case, with the tab URL or the screen (`not reached: <why>`; a role case also names its test user
   and says the tab is at the login page);

@@ -5,6 +5,7 @@ import {
   agentCountOf,
   backgroundOutputsOf,
   changedLabel,
+  groupOnCheckout,
   hasCommandEnded,
   isOnMain,
   isWaitOver,
@@ -16,6 +17,7 @@ import {
   parsePullRequests,
   parseQuestions,
   parseSavedForLater,
+  parseTestGroups,
   parseToDo,
   parseUpNext,
   parseWorktrees,
@@ -778,3 +780,97 @@ describe('agent count', () => {
     expect(agentCountOf(4, 'edge')).toBe('4, edge')
   })
 })
+
+/** Two test groups under Testing now, as the orchestrator writes them; the headings after them are read as before. */
+const GROUPS_MD = [
+  '## Testing now',
+  '### Group: Deck loading',
+  'PRs: #588@6e85867ab12c, #590@5667ccf9d01a',
+  '- #588: a load replaces the song of a playing deck',
+  '  - Case 1, load onto a playing deck: Deck A playing; data: 2 songs "orch-test-588-*"',
+  '- #590: **Shift**-drop replaces the song, and the refusal says so (changed)',
+  '  - Case 2, Shift-drop onto a playing deck: Deck B playing; data: none (changed)',
+  '  - Case 3, plain drop is refused: Deck B playing; data: none',
+  '### Group: Hold the volume',
+  '- PRs: #600@9aadfe5',
+  '- #600: the volume fader has the marks of a mixing desk',
+  '## Hold',
+  '- #9: waiting on #12',
+  '## To do',
+  '1. Test the group Deck loading',
+].join('\n')
+
+describe('test groups', () => {
+  test('each Group heading under Testing now is a group: its title, its PRs with the head the combination holds, its features with their cases', () => {
+    expect(parseTestGroups(GROUPS_MD)).toEqual([
+      {
+        title: 'Deck loading',
+        pullRequests: [
+          { number: 588, sha: '6e85867ab12c' },
+          { number: 590, sha: '5667ccf9d01a' },
+        ],
+        features: [
+          {
+            text: '#588: a load replaces the song of a playing deck',
+            isChanged: false,
+            cases: [{ text: 'Case 1, load onto a playing deck: Deck A playing; data: 2 songs "orch-test-588-*"', isChanged: false }],
+          },
+          {
+            text: '#590: Shift-drop replaces the song, and the refusal says so',
+            isChanged: true,
+            cases: [
+              { text: 'Case 2, Shift-drop onto a playing deck: Deck B playing; data: none', isChanged: true },
+              { text: 'Case 3, plain drop is refused: Deck B playing; data: none', isChanged: false },
+            ],
+          },
+        ],
+      },
+      {
+        title: 'Hold the volume',
+        pullRequests: [{ number: 600, sha: '9aadfe5' }],
+        features: [{ text: '#600: the volume fader has the marks of a mixing desk', isChanged: false, cases: [] }],
+      },
+    ])
+  })
+
+  test('a Group heading is no heading of its own for the other parsers: a title with their words leaves them as they were', () => {
+    expect(parseHolds(GROUPS_MD)).toEqual([{ pr: 9, reason: 'waiting on #12' }])
+    expect(parseToDo(GROUPS_MD)).toEqual(['Test the group Deck loading'])
+    expect(parseQuestions('## Testing now\n### Group: Questions pane\nPRs: #3@abcd\n- #3: x\n## Questions\n- real one')).toEqual(['real one'])
+  })
+
+  test('the single-PR line still works before the groups, and with only groups there is no single-PR line', () => {
+    const both = ['## Testing now', '- #12: a size toggle', '### Group: Deck loading', 'PRs: #588@6e85867', '- #588: a load'].join('\n')
+
+    expect(testingSummary(both, 12)).toBe('a size toggle')
+    expect(parseTestGroups(both).map(group => group.title)).toEqual(['Deck loading'])
+    expect(testingSummary(GROUPS_MD, 588)).toBeNull()
+    expect(testingPullRequest(GROUPS_MD)).toBeNull()
+  })
+
+  test('a group without a PRs line is left out, and a file without groups has none', () => {
+    expect(parseTestGroups('## Testing now\n### Group: Nothing yet\n- a feature\n### Group: One\nPRs: #1@abcd')).toEqual([
+      { title: 'One', pullRequests: [{ number: 1, sha: 'abcd' }], features: [] },
+    ])
+    expect(parseTestGroups(STATE_SINGLE)).toEqual([])
+    expect(parseTestGroups('')).toEqual([])
+  })
+
+  test('a Group heading outside Testing now is no test group', () => {
+    expect(parseTestGroups('## Notes\n### Group: Deck loading\nPRs: #588@6e85867\n## Testing now\n- #12: x')).toEqual([])
+  })
+
+  test('the group on the test checkout is the one with a PR the checkout tests, alone or in a local merge', () => {
+    const groups = parseTestGroups(GROUPS_MD)
+    const pr = (number: number) => ({ number, title: '', url: '', isDraft: true, headRefName: '', baseRefName: 'main', headRefOid: '', reviewDecision: '' })
+    const checkout = { branch: null, head: 'eeee', isOnMain: false }
+
+    expect(groupOnCheckout(groups, { ...checkout, pullRequest: pr(590), testedTogether: [pr(588), pr(590)] })?.title).toBe('Deck loading')
+    expect(groupOnCheckout(groups, { ...checkout, pullRequest: pr(600) })?.title).toBe('Hold the volume')
+    expect(groupOnCheckout(groups, { ...checkout, pullRequest: pr(12) })).toBeUndefined()
+    expect(groupOnCheckout(groups, { ...checkout, isOnMain: true, pullRequest: null })).toBeUndefined()
+    expect(groupOnCheckout(groups, null)).toBeUndefined()
+  })
+})
+
+const STATE_SINGLE = ['## Testing now', '- #483: the app shell shows its text in English or Dutch', '  - Case 1, language switch: Settings > Language; data: none'].join('\n')

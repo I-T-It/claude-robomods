@@ -1,9 +1,9 @@
-import type { PullRequest } from '../types'
+import type { PullRequest, TestGroup } from '../types'
 
 /**
  * The prompts the panel's PR buttons send, as the orchestrator's rules read them: every one starts
- * `PR #<n>:` (the Accept of a local merge `PRs #<n> at <sha>, ...:`), as the plan panel's start `Plan <slug>:` and the
- * walkthrough mod's `Walkthrough #<n>:`.
+ * `PR #<n>:` (the Accept of a local merge `PRs #<n> at <sha>, ...:`, a test group's `Group "<title>":`), as the plan panel's
+ * start `Plan <slug>:` and the walkthrough mod's `Walkthrough #<n>:`.
  */
 
 /** How much of a head commit a prompt names. */
@@ -63,3 +63,17 @@ export const problemFoundPrompt = (number: number, text: string): string => `PR 
 export const statusPrompt = (number: number): string => `PR #${number}: ask its agent where it stands.`
 
 export const stopPrompt = (number: number): string => `PR #${number}: stop the agent working on it.`
+
+/** Test group and Open on a group: the orchestrator puts the group's combination on the test checkout and opens the app at every case. */
+export const testGroupPrompt = (title: string): string =>
+  `Group "${title}": test the group: put its combination on the test checkout, build the app, prepare the test data for every case and go to the screen of each case.`
+
+/** The manual test of a group passed: every PR of it, at the head its combination holds, as the Accept of a local merge names them. */
+export function acceptGroupPrompt(group: Pick<TestGroup, 'title' | 'pullRequests'>): string | null {
+  const together = testedTogetherPrompt(group.pullRequests.map(pr => ({ number: pr.number, headRefOid: pr.sha })))
+
+  return together === null ? null : `Group "${group.title}": ${together}`
+}
+
+/** The test of a group found a problem, in the user's words (trimmed); the orchestrator finds the PR each finding belongs to. */
+export const groupProblemPrompt = (title: string, text: string): string => `Group "${title}": the test found a problem: ${text.trim()}`

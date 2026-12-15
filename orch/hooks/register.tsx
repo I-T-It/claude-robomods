@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, Candidate, PendingButton, PlanView, PullRequest, Question, RunningAgent, SeenBlock, TestCheckout } from '../types'
+import type { Accept, AgentHome, Candidate, PendingButton, PlanView, PullRequest, Question, RunningAgent, SeenBlock, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -60,6 +60,8 @@ import {
   withPick,
 } from './questions'
 import {
+  acceptGroupPrompt,
+  groupProblemPrompt,
   openPrompt,
   problemFoundPrompt,
   reviewAcceptedMarkedPrompt,
@@ -69,12 +71,14 @@ import {
   stopPrompt,
   testedPrompt,
   testedTogetherPrompt,
+  testGroupPrompt,
   testThisPrompt,
 } from './prompts'
 import {
   agentCountOf,
   backgroundOutputsOf,
   changedLabel,
+  groupOnCheckout,
   hasCommandEnded,
   isOnMain,
   isWaitOver,
@@ -88,6 +92,7 @@ import {
   parsePullRequests,
   parseQuestions,
   parseSavedForLater,
+  parseTestGroups,
   parseToDo,
   parseUpNext,
   parseWorktrees,
@@ -382,6 +387,7 @@ async function refresh($: EngineInterface): Promise<void> {
           repoName: '',
           testCheckout: null,
           testingSummary: null,
+          testGroups: [],
           pullRequests: [],
           worktrees: [],
           holds: [],
@@ -460,6 +466,7 @@ async function refresh($: EngineInterface): Promise<void> {
         repoName: root.split('/').pop() ?? root,
         testCheckout,
         testingSummary: testCheckout?.pullRequest == null ? null : testingSummary(stateMd, testCheckout.pullRequest.number),
+        testGroups: parseTestGroups(stateMd),
         pullRequests,
         worktrees: worktrees.slice(1),
         holds: parseHolds(stateMd),
@@ -1074,9 +1081,12 @@ async function pressStop($: EngineInterface, number: number): Promise<void> {
   await setPending($, { kind: 'stop', pr: number })
 }
 
-/** What the user saw while testing, from the field Problem found opens. Empty text sends nothing; the field closes once the prompt is sent. */
-async function sendProblem($: EngineInterface, number: number, text: string): Promise<void> {
-  if (text.trim() !== '' && (await sendPanelPrompt($, number, problemFoundPrompt(number, text)))) {
+/**
+ * What the user saw while testing, from the field Problem found opens, as `prompt` puts it (the PR's, or the group's on the
+ * testing line). Empty text sends nothing; the field closes once the prompt is sent.
+ */
+async function sendProblem($: EngineInterface, number: number, text: string, prompt: string): Promise<void> {
+  if (text.trim() !== '' && (await sendPanelPrompt($, number, prompt))) {
     await setPending($, null)
   }
 }
@@ -2033,6 +2043,53 @@ export const register: Register = on => {
 
       return action(key, 'Accept', send, 'primary')
     }
+    // The test groups under Testing now, and the one the test checkout holds; a snapshot taken before a reload may lack them.
+    const testGroups = data.testGroups ?? []
+    const groupNow = groupOnCheckout(testGroups, checkout)
+    const grouped = new Set(testGroups.flatMap(group => group.pullRequests.map(item => item.number)))
+    // Accept group: one prompt accepts every PR of the group at the head its combination holds, and asks no hold (the group's
+    // test is what such a hold waits for). It reads `group accepted` once every open PR of the group has that accept.
+    const acceptGroupButton = (key: string, group: TestGroup) => {
+      const text = acceptGroupPrompt(group)
+      const members = group.pullRequests.map(item => ({ number: item.number, headRefOid: item.sha }))
+      const open = linkable.filter(pr => members.some(member => member.number === pr.number))
+
+      if (text === null) {
+        return null
+      }
+
+      if (open.length > 0 && open.every(pr => acceptedRecord(records, pr, 'tested', seenAgain, foundSame) !== undefined)) {
+        return <Text color="success">group accepted</Text>
+      }
+
+      const send = () =>
+        void sendPanelPrompt($, members[0]?.number ?? 0, text).then(async isSent => {
+          for (const member of isSent ? members : []) {
+            await recordAccept($, data.repoRoot, member, 'tested')
+          }
+        })
+
+      return action(key, 'Accept group', send, 'primary')
+    }
+    const changedMark = (isChanged: boolean) => (isChanged ? <Text color="warning"> changed</Text> : null)
+    // What there is to test in a group: one line per feature, its cases indented under it, the changed ones marked.
+    const featureList = (group: TestGroup) =>
+      group.features.map(feature => (
+        <Box flexDirection="column" paddingLeft={2}>
+          <Text wrap="wrap">
+            - {withPrLinks(feature.text)}
+            {changedMark(feature.isChanged)}
+          </Text>
+          {feature.cases.map(item => (
+            <Box paddingLeft={4}>
+              <Text dimColor={!item.isChanged} wrap="wrap">
+                {item.text}
+                {changedMark(item.isChanged)}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      ))
     // Accept on a Ready for code review row asks "Add mark?" first, with Yes and No in its place; on a held PR it
     // shows the hold before that.
     const reviewButtons = (pr: PullRequest) => {
@@ -2073,6 +2130,21 @@ export const register: Register = on => {
         : isAskingProblem(pr)
           ? action(`problem-cancel-${pr.number}`, 'Cancel', () => void setPending($, null))
           : action(`problem-${pr.number}`, 'Problem found', () => void setPending($, { kind: 'problem', pr: pr.number }))
+    // The field Problem found opens, under the testing line; `prompt` puts what was seen as the PR's or the group's prompt.
+    const problemField = (pr: PullRequest, prompt: (number: number, text: string) => string) =>
+      Input !== undefined &&
+      isAskingProblem(pr) && (
+        <Box paddingLeft={4}>
+          <Input
+            key={`problem-input-${pr.number}`}
+            label="What did you see?"
+            placeholder="Enter sends it to the orchestrator"
+            submitLabel="send"
+            autoFocus
+            onSubmit={(value: string) => void sendProblem($, pr.number, value, prompt(pr.number, value))}
+          />
+        </Box>
+      )
     // Stop is a warning, and the first press only asks: "Confirm stop" for a few seconds.
     const stopButton = (pr: PullRequest) => {
       const isArmed = waiting?.kind === 'stop' && waiting.pr === pr.number
@@ -2119,6 +2191,55 @@ export const register: Register = on => {
         )}
       </Box>
     )
+    // The groups To test lists, each with its open drafts in the group's order; a PR an agent works on keeps its group waiting.
+    const groupsToTest = testGroups.flatMap(group => {
+      const rows = group.pullRequests.flatMap(item => prs.find(pr => pr.number === item.number && pr.isDraft) ?? [])
+
+      return rows.length === 0 ? [] : [{ group, rows, busy: rows.filter(pr => inProgress.includes(pr)) }]
+    })
+    const toTestAlone = toTest.filter(pr => !grouped.has(pr.number))
+    const waitingAlone = waitingDrafts.filter(pr => !grouped.has(pr.number))
+    // A group under To test: its title, its PRs with no buttons of their own but walk, then Test group and Accept group.
+    const groupBlock = ({ group, rows, busy }: (typeof groupsToTest)[number]) => {
+      const number = group.pullRequests[0]?.number ?? 0
+
+      return (
+        <Box flexDirection="column">
+          <Text bold wrap="wrap">
+            {'  '}Group: {group.title}
+            {group === groupNow ? ' ◀ testing' : ''}
+          </Text>
+          {rows.map(pr => (
+            <Box flexDirection="column">
+              <Box flexDirection="row">
+                <Text>    </Text>
+                {prLink(pr)}
+                <Text wrap="truncate-end" dimColor={group !== groupNow}>
+                  {' '}
+                  {pr.title}
+                </Text>
+                {stack(pr)}
+                {walkMark(pr)}
+              </Box>
+              {holdLine(pr)}
+              {buttonLine(walkButton(pr))}
+            </Box>
+          ))}
+          {busy.length > 0 ? (
+            <Box paddingLeft={4}>
+              <Text color="warning" wrap="wrap">
+                waiting: {withPrLinks(busy.map(pr => `#${pr.number}`).join(', '))} in progress
+              </Text>
+            </Box>
+          ) : (
+            buttonLine(
+              sendButton(`test-group-${number}`, 'Test group', number, testGroupPrompt(group.title)),
+              acceptGroupButton(`accept-group-${number}`, group),
+            )
+          )}
+        </Box>
+      )
+    }
 
     return (
       <Box flexDirection="column">
@@ -2131,7 +2252,20 @@ export const register: Register = on => {
           </Text>
         ))}
 
-        {checkout?.pullRequest != null ? (
+        {checkout?.pullRequest != null && groupNow !== undefined ? (
+          <Box flexDirection="column">
+            <Text bold wrap="wrap">
+              You are testing group {groupNow.title} now
+            </Text>
+            {featureList(groupNow)}
+            {buttonLine(
+              sendButton(`open-${checkout.pullRequest.number}`, 'Open', checkout.pullRequest.number, testGroupPrompt(groupNow.title)),
+              acceptGroupButton(`accept-now-${checkout.pullRequest.number}`, groupNow),
+              problemButton(checkout.pullRequest),
+            )}
+            {problemField(checkout.pullRequest, (_number, text) => groupProblemPrompt(groupNow.title, text))}
+          </Box>
+        ) : checkout?.pullRequest != null ? (
           <Box flexDirection="column">
             <Text bold wrap="wrap">
               You are testing {prLink(checkout.pullRequest, true)} now
@@ -2146,18 +2280,7 @@ export const register: Register = on => {
                 : testedTogetherButton(`accept-now-${checkout.pullRequest.number}`, checkout.pullRequest, together),
               problemButton(checkout.pullRequest),
             )}
-            {Input !== undefined && isAskingProblem(checkout.pullRequest) && (
-              <Box paddingLeft={4}>
-                <Input
-                  key={`problem-input-${checkout.pullRequest.number}`}
-                  label="What did you see?"
-                  placeholder="Enter sends it to the orchestrator"
-                  submitLabel="send"
-                  autoFocus
-                  onSubmit={(value: string) => void sendProblem($, checkout.pullRequest.number, value)}
-                />
-              </Box>
-            )}
+            {problemField(checkout.pullRequest, problemFoundPrompt)}
           </Box>
         ) : (
           <Text dimColor wrap="truncate-end">
@@ -2272,12 +2395,13 @@ export const register: Register = on => {
           </Box>
         ))}
 
-        {heading('To test', toTest.length)}
-        {toTest.length === 0 && <Text dimColor>  nothing</Text>}
-        {toTest.map(pr => draftRow(pr, true))}
+        {heading('To test', toTestAlone.length + groupsToTest.reduce((count, entry) => count + entry.rows.length, 0))}
+        {toTestAlone.length + groupsToTest.length === 0 && <Text dimColor>  nothing</Text>}
+        {groupsToTest.map(groupBlock)}
+        {toTestAlone.map(pr => draftRow(pr, true))}
 
-        {waitingDrafts.length > 0 && heading('Waiting', waitingDrafts.length)}
-        {waitingDrafts.map(pr => draftRow(pr, false))}
+        {waitingAlone.length > 0 && heading('Waiting', waitingAlone.length)}
+        {waitingAlone.map(pr => draftRow(pr, false))}
 
         {heading('Worktrees', data.worktrees.length)}
         {data.worktrees.map(tree => {

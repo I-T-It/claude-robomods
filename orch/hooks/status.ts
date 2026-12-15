@@ -1,4 +1,17 @@
-import type { AcceptAgain, AgentLimit, Hold, PullRequest, RootCheckout, RunningAgent, Snapshot, TaskLine, Worktree } from '../types'
+import type {
+  AcceptAgain,
+  AgentLimit,
+  Hold,
+  PullRequest,
+  RootCheckout,
+  RunningAgent,
+  Snapshot,
+  TaskLine,
+  TestCheckout,
+  TestFeature,
+  TestGroup,
+  Worktree,
+} from '../types'
 
 /** The fields `gh pr list --json` is asked for; `parsePullRequests` reads them. */
 export const PR_FIELDS = 'number,title,url,isDraft,headRefName,baseRefName,headRefOid,reviewDecision'
@@ -79,13 +92,21 @@ export function parsePullRequests(json: string): PullRequest[] {
   }
 }
 
+/** A `Group: <title>` heading: a test group under Testing now, never a section of its own. */
+const GROUP_HEADING = /^#{1,6}\s+group\s*:\s*(.*\S)/i
+
+/** The index of the first heading in `lines` that matches `heading`, test group headings left out; -1 when there is none. */
+function sectionStart(lines: string[], heading: RegExp): number {
+  return lines.findIndex(line => /^#{1,6}\s/.test(line) && !GROUP_HEADING.test(line) && heading.test(line))
+}
+
 /**
  * The list items under the first heading of `state.md` that matches `heading`, up to the next
  * heading. Only the item's own line counts: continuation lines and nested bullets are left out.
  */
 function listUnder(stateMd: string, heading: RegExp): string[] {
   const lines = stateMd.split('\n')
-  const start = lines.findIndex(line => /^#{1,6}\s/.test(line) && heading.test(line))
+  const start = sectionStart(lines, heading)
 
   if (start === -1) {
     return []
@@ -111,10 +132,12 @@ function listUnder(stateMd: string, heading: RegExp): string[] {
   return items
 }
 
+const TESTING_NOW = /testing\s+now/i
+
 /** The first line (a bullet or plain) under the first heading of `state.md` that says "testing now", up to the next heading. */
 function testingLine(stateMd: string): string | null {
   const lines = stateMd.split('\n')
-  const start = lines.findIndex(line => /^#{1,6}\s/.test(line) && /testing\s+now/i.test(line))
+  const start = sectionStart(lines, TESTING_NOW)
 
   if (start === -1) {
     return null
@@ -169,6 +192,73 @@ export function testingPullRequest(stateMd: string): number | null {
   return named?.[1] === undefined ? null : Number(named[1])
 }
 
+/** A line's text without a `(changed)` mark at its end, and whether it had one. */
+function changedOf(text: string): { text: string; isChanged: boolean } {
+  const unmarked = text.replace(/\s*\(changed\)\s*$/i, '')
+
+  return { text: unmarked, isChanged: unmarked !== text }
+}
+
+/**
+ * The test groups under the first heading of `state.md` that says "testing now": each `Group: <title>` heading (any level)
+ * up to the next heading. In a group, the `PRs: #<n>@<sha>, ...` line (plain or a bullet) names its PRs in merge order; every
+ * other top-level item is a feature, and an item indented under it is one of its cases. A line ending in `(changed)` is
+ * marked changed. A group with no PRs is left out.
+ */
+export function parseTestGroups(stateMd: string): TestGroup[] {
+  const lines = stateMd.split('\n')
+  const start = sectionStart(lines, TESTING_NOW)
+  const groups: TestGroup[] = []
+  let features: TestFeature[] = []
+  // The indent of the group's first feature: an item indented further is one of a feature's cases.
+  let indent: number | null = null
+
+  for (const line of start === -1 ? [] : lines.slice(start + 1)) {
+    const title = GROUP_HEADING.exec(line)?.[1]
+
+    if (title !== undefined) {
+      features = []
+      indent = null
+      groups.push({ title: title.replace(/\*\*/g, ''), pullRequests: [], features })
+      continue
+    }
+
+    if (/^#{1,6}\s/.test(line)) {
+      break
+    }
+
+    const group = groups.at(-1)
+    const text = line.replace(/\*\*/g, '')
+    const named = /^\s*(?:[-*+]\s+)?PRs\s*:(.*)$/i.exec(text)?.[1]
+    const item = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*\S)/.exec(text)
+
+    if (group !== undefined && named !== undefined) {
+      group.pullRequests = [...named.matchAll(/#(\d+)\s*@\s*([0-9a-f]{4,40})\b/gi)].map(match => ({ number: Number(match[1]), sha: match[2] ?? '' }))
+    } else if (group !== undefined && item?.[2] !== undefined) {
+      const depth = (item[1] ?? '').length
+
+      if (indent === null || depth <= indent) {
+        indent ??= depth
+        features.push({ ...changedOf(item[2]), cases: [] })
+      } else {
+        features.at(-1)?.cases.push(changedOf(item[2]))
+      }
+    }
+  }
+
+  return groups.filter(group => group.pullRequests.length > 0)
+}
+
+/**
+ * The test group the test checkout holds: the first group with a PR the checkout tests (its PR, or the PRs a local merge
+ * tests together). A PR is in one group at most, so any one of its PRs names the group.
+ */
+export function groupOnCheckout(groups: readonly TestGroup[], checkout: TestCheckout | null): TestGroup | undefined {
+  const tested = new Set([...(checkout?.testedTogether ?? []), ...(checkout?.pullRequest == null ? [] : [checkout.pullRequest])].map(pr => pr.number))
+
+  return groups.find(group => group.pullRequests.some(pr => tested.has(pr.number)))
+}
+
 /** The open questions in `.ai/orchestrator/state.md`: the items under the first heading that mentions questions. */
 export function parseQuestions(stateMd: string): string[] {
   return listUnder(stateMd, /question/i)
@@ -190,7 +280,9 @@ export function parseToDo(stateMd: string): string[] {
 
 /** The first heading line of `state.md` that matches `heading`, or undefined. */
 function headingLine(stateMd: string, heading: RegExp): string | undefined {
-  return stateMd.split('\n').find(line => /^#{1,6}\s/.test(line) && heading.test(line))
+  const lines = stateMd.split('\n')
+
+  return lines[sectionStart(lines, heading)]
 }
 
 const UP_NEXT_HEADING = /^#{1,6}\s+up[\s-]+next\b/i
@@ -242,7 +334,7 @@ export function agentCountOf(running: number, limit: AgentLimit | null): string 
  */
 function prLinesUnder(stateMd: string, heading: RegExp): { pr: number; reason: string }[] {
   const lines = stateMd.split('\n')
-  const start = lines.findIndex(line => /^#{1,6}\s/.test(line) && heading.test(line))
+  const start = sectionStart(lines, heading)
   const found: { pr: number; reason: string }[] = []
 
   if (start === -1) {

@@ -67,6 +67,18 @@ export type TestCheckout = {
   testedTogether?: PullRequest[]
 }
 
+/** One case of a test group's feature, as written (where it starts, the data it needs); `isChanged` when it ends in `(changed)`. */
+export type TestCase = { text: string; isChanged: boolean }
+
+/** A feature of a test group, as written (it may start `#<n>:`), with its cases; `isChanged` when its own line ends in `(changed)`. */
+export type TestFeature = { text: string; isChanged: boolean; cases: TestCase[] }
+
+/**
+ * PRs the user tests together on one local combination, from a `Group: <title>` heading under `state.md`'s Testing now:
+ * `pullRequests` holds each PR with the head the combination holds, in merge order.
+ */
+export type TestGroup = { title: string; pullRequests: { number: number; sha: string }[]; features: TestFeature[] }
+
 /** Everything the panel shows that comes from git, gh and state.md, read in one refresh. */
 export type Snapshot = {
   repoRoot: string
@@ -74,6 +86,8 @@ export type Snapshot = {
   testCheckout: TestCheckout | null
   /** The line under `state.md`'s "Testing now" heading: what the PR on the test checkout changes. */
   testingSummary: string | null
+  /** The test groups under `state.md`'s "Testing now" heading, in the order written; a snapshot taken before a reload may lack it until the next refresh. */
+  testGroups?: TestGroup[]
   pullRequests: PullRequest[]
   worktrees: Worktree[]
   /** The PRs held back, from `state.md`'s "Hold" heading, in the order written; empty when it has none. */

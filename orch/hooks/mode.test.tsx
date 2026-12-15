@@ -3357,3 +3357,162 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 }
+
+// --- Test groups: PRs the user tests together on one local combination, accepted with one press. ---
+
+const HEAD_588 = '5885885885881111111111111111111111111111'
+const HEAD_590 = '5905905905902222222222222222222222222222'
+const HEAD_600 = '6006006006003333333333333333333333333333'
+
+/** #588 and #590 form the group Deck loading; #600 waits alone; #9 is ready for code review. */
+const GROUP_PRS = JSON.stringify([
+  { number: 588, title: 'Replace the playing song', url: 'https://github.com/o/r/pull/588', isDraft: true, headRefName: 'feat/replace', baseRefName: 'main', headRefOid: HEAD_588, reviewDecision: '' },
+  { number: 590, title: 'Shift-drop replaces', url: 'https://github.com/o/r/pull/590', isDraft: true, headRefName: 'feat/shift-drop', baseRefName: 'main', headRefOid: HEAD_590, reviewDecision: '' },
+  { number: 600, title: 'Volume marks', url: 'https://github.com/o/r/pull/600', isDraft: true, headRefName: 'feat/volume', baseRefName: 'main', headRefOid: HEAD_600, reviewDecision: '' },
+  { number: 9, title: 'Fix the login', url: 'https://github.com/o/r/pull/9', isDraft: false, headRefName: 'fix/x', baseRefName: 'main', headRefOid: 'bbbb', reviewDecision: '' },
+])
+
+const GROUP_STATE_MD = [
+  '## Testing now',
+  '### Group: Deck loading',
+  `PRs: #588@${HEAD_588.slice(0, 12)}, #590@${HEAD_590.slice(0, 12)}`,
+  '- #588: a load replaces the song of a playing deck',
+  '  - Case 1, load onto a playing deck: Deck A playing',
+  '- #590: Shift-drop replaces the song',
+  '  - Case 2, Shift-drop onto a playing deck: Deck B playing (changed)',
+  '## To do',
+  '1. Test the group Deck loading',
+].join('\n')
+
+/** The test checkout holds the group's combination: main, #588 merged, then #590 merged on top (eeee, its parents ffff and #590's head). */
+const GROUP_ON_CHECKOUT = {
+  pullRequests: GROUP_PRS,
+  head: 'eeee',
+  mergeParents: ['ffff', HEAD_590],
+  mergeCommits: ['eeee', HEAD_590, 'ffff', HEAD_588],
+  agents: [],
+  stateMd: GROUP_STATE_MD,
+}
+
+const ACCEPT_GROUP = `Group "Deck loading": PRs #588 at ${HEAD_588.slice(0, 12)}, #590 at ${HEAD_590.slice(0, 12)}: tested together and work as intended; mark them ready.`
+const TEST_GROUP = 'Group "Deck loading": test the group: put its combination on the test checkout, build the app, prepare the test data for every case and go to the screen of each case.'
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: a group on the test checkout shows its title and a list of its features with their cases, the changed ones marked`, async ($, on) => {
+    host(on, GROUP_ON_CHECKOUT)
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect((await ui.find({ type: 'Text', text: /a load replaces/ }))?.text).toContain('#588: a load replaces the song of a playing deck')
+    expect((await ui.find({ type: 'Text', text: /Shift-drop replaces the song/ }))?.text).not.toContain('changed')
+    expect((await ui.find({ type: 'Text', text: /^Case 1/ }))?.text).toBe('Case 1, load onto a playing deck: Deck A playing')
+    expect((await ui.find({ type: 'Text', text: /^Case 2/ }))?.text).toContain('Case 2, Shift-drop onto a playing deck: Deck B playing changed')
+    expect(await ui.find({ type: 'Text', text: /\(changed\)/ })).toBeUndefined()
+    expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: To test lists the group with its PRs, Test group and Accept group, and a PR alone keeps Test this and Accept`, async ($, on) => {
+    host(on, GROUP_ON_CHECKOUT)
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).toContain('Group: Deck loading ◀ testing')
+    expect(await ui.find({ type: 'Text', text: /To test \(3\)/ })).toBeDefined()
+    expect(await buttonsOf(ui)).toEqual([
+      'open-590:Open',
+      'accept-now-590:Accept group',
+      'problem-590:Problem found',
+      'accept-review-9:Accept',
+      'test-group-588:Test group',
+      'accept-group-588:Accept group',
+      'test-600:Test this',
+      'accept-test-600:Accept',
+    ])
+    await ui.unmount()
+  })
+
+  test(`${surface}: Accept group accepts every PR of the group at the head its combination holds, with one prompt`, async ($, on) => {
+    const prompts: { text: string; asUser: boolean }[] = []
+    const store: Record<string, unknown> = {}
+    const clock = host(on, { ...GROUP_ON_CHECKOUT, prompts, store })
+    await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    await ui.press({ key: 'accept-group-588' })
+
+    expect(prompts).toEqual([{ text: ACCEPT_GROUP, asUser: true }])
+    expect((store['accepts:/repo'] as { pr: number; kind: string; sha: string }[]).map(record => [record.pr, record.kind, record.sha])).toEqual([
+      [588, 'tested', HEAD_588.slice(0, 12)],
+      [590, 'tested', HEAD_590.slice(0, 12)],
+    ])
+    // Both Accept group buttons are gone: the testing line's and the group's in To test.
+    expect((await buttonsOf(ui)).filter(button => button.includes('Accept group'))).toEqual([])
+    expect((await ui.findAll({ type: 'Text', text: /^group accepted$/ })).length).toBe(2)
+    await ui.unmount()
+  })
+
+  test(`${surface}: Open and Test group send the group's prompt, and Problem found sends what was seen for the group`, async ($, on) => {
+    const prompts: { text: string; asUser: boolean }[] = []
+    const clock = host(on, { ...GROUP_ON_CHECKOUT, prompts })
+    await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    await ui.press({ key: 'open-590' })
+    await ui.press({ key: 'test-group-588' })
+    await ui.press({ key: 'problem-590' })
+    await ui.input({ key: 'problem-input-590', text: ' The drop does nothing. ' })
+
+    expect(prompts).toEqual([
+      { text: TEST_GROUP, asUser: true },
+      { text: TEST_GROUP, asUser: true },
+      { text: 'Group "Deck loading": the test found a problem: The drop does nothing.', asUser: true },
+    ])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a group not on the test checkout is listed under To test with Test group, and the testing line is as before`, async ($, on) => {
+    const prompts: { text: string; asUser: boolean }[] = []
+    const clock = host(on, { ...GROUP_ON_CHECKOUT, head: 'bbbb', prompts })
+    await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on main/ })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).not.toContain('testing')
+    expect(await ui.find({ type: 'Text', text: /a load replaces/ })).toBeUndefined()
+
+    await ui.press({ key: 'test-group-588' })
+
+    expect(prompts).toEqual([{ text: TEST_GROUP, asUser: true }])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a group with a PR an agent works on waits: no Test group or Accept group until it is done`, async ($, on) => {
+    host(on, {
+      ...GROUP_ON_CHECKOUT,
+      head: 'bbbb',
+      worktreeBranch: 'feat/shift-drop',
+      agents: [{ id: 'a1', type: 'orch:worker', description: 'fix the drop', status: 'running' }],
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /waiting: #590 in progress/ })).toBeDefined()
+    expect((await buttonsOf(ui)).filter(button => button.includes('group'))).toEqual([])
+    expect(await buttonsOf(ui)).toContain('stop-590:Stop')
+    await ui.unmount()
+  })
+}

@@ -345,8 +345,11 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
 
-    await ui.press({ key: 'option-q44-audio-host-1' })
     await ui.input({ key: 'text-q44-audio-host', text: 'strings first', kind: 'change' })
+    await ui.press({ key: 'option-q44-audio-host-1' })
+    await ui.press({ key: 'previous-question' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '●'])
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('strings first')
     await ui.press({ key: 'previous-question' })
     // The question before starts empty; its field has no text of the other.
     expect((await optionLines(ui)).every(line => line.startsWith('○'))).toBe(true)
@@ -359,6 +362,65 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await paneTexts(ui)).toContain('2 answered')
     await ui.press({ key: 'previous-question' })
     expect((await ui.find({ type: 'Input' }))?.props.value).toBe('only on Play')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: picking an option goes on to the next question with the pick and the text kept, and Previous question comes back and stays until the next pick`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q58-last-started' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+    const heading = async () => (await paneTexts(ui)).find(text => text.startsWith('Question '))
+
+    await ui.input({ key: 'text-q58-last-started', text: 'also on load', kind: 'change' })
+    await ui.press({ key: 'option-q58-last-started-1' })
+    expect(await heading()).toBe('Question 2 of 3')
+    await ui.press({ key: 'previous-question' })
+    expect(await heading()).toBe('Question 1 of 3')
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '●'])
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('also on load')
+    expect(await heading()).toBe('Question 1 of 3')
+    // Another pick on the question goes on again, and replaces the first.
+    await ui.press({ key: 'option-q58-last-started-0' })
+    expect(await heading()).toBe('Question 2 of 3')
+    await ui.press({ key: 'previous-question' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['●', '○'])
+    expect(await paneTexts(ui)).toContain('1 answered')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: picking on the last question stays on it, and so does taking a pick back`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q57-deck-loading' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+    const heading = async () => (await paneTexts(ui)).find(text => text.startsWith('Question '))
+
+    await ui.press({ key: 'option-q57-deck-loading-1' })
+    expect(await heading()).toBe('Question 3 of 3')
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '●', '○'])
+    expect(await paneTexts(ui)).toContain('1 answered')
+    await ui.press({ key: 'option-q57-deck-loading-1' })
+    expect(await heading()).toBe('Question 3 of 3')
+    expect((await optionLines(ui)).every(line => line.startsWith('○'))).toBe(true)
+    // Not the last: the pick goes on, and taking it back from there stays.
+    await ui.press({ key: 'previous-question' })
+    await ui.press({ key: 'option-q44-audio-host-0' })
+    expect(await heading()).toBe('Question 3 of 3')
+    await ui.press({ key: 'previous-question' })
+    await ui.press({ key: 'option-q44-audio-host-0' })
+    expect(await heading()).toBe('Question 2 of 3')
+    expect(await paneTexts(ui)).toContain('nothing answered yet')
     await ui.unmount()
     await panel.unmount()
   })
@@ -414,9 +476,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
 
-    await ui.press({ key: 'option-q58-last-started-1' })
     await ui.input({ key: 'text-q58-last-started', text: 'also on load', kind: 'change' })
-    await ui.press({ key: 'next-question' })
+    await ui.press({ key: 'option-q58-last-started-1' })
     // Another question starts empty; its field has no text of the first.
     expect((await optionLines(ui)).every(line => line.startsWith('○'))).toBe(true)
     expect((await ui.find({ type: 'Input' }))?.props.value).toBe('')
@@ -443,9 +504,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     // q58: an option picked, q44: only text typed, q57: nothing.
     await ui.press({ key: 'option-q58-last-started-1' })
-    await ui.press({ key: 'next-question' })
     await ui.input({ key: 'text-q44-audio-host', text: 'make it a select in Settings later', kind: 'change' })
-    await ui.press({ key: 'next-question' })
     await ui.press({ key: 'send-answers' })
 
     expect(state.prompts).toEqual([
@@ -551,7 +610,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
 
-    for (const key of ['option-q58-last-started-0', 'next-question', 'option-q44-audio-host-1', 'next-question', 'option-q57-deck-loading-0']) {
+    for (const key of ['option-q58-last-started-0', 'option-q44-audio-host-1', 'option-q57-deck-loading-0']) {
       await ui.press({ key })
     }
 
@@ -608,6 +667,23 @@ test('with one question open, Send is the default button and there is no Previou
   expect(await ui.find({ key: 'next-question' })).toBeUndefined()
   expect((await ui.find({ key: 'send-answers' }))?.props).toMatchObject({ variant: 'primary', autoFocus: true })
   expect(await paneTexts(ui)).toContain('Question 1 of 1')
+  await ui.unmount()
+  await panel.unmount()
+})
+
+test('with one question open, picking an option moves nowhere', async ($, on) => {
+  host(on, { 'q1-only.md': '---\nlabel: Only one\n---\nShall we?\n- a) yes\n- b) no' })
+  await $.command.run(orch(''))
+
+  const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  await panel.press({ key: 'question-q1-only' })
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  await ui.press({ key: 'option-q1-only-0' })
+  expect(await paneTexts(ui)).toContain('Question 1 of 1')
+  expect((await optionLines(ui)).map(line => line[0])).toEqual(['●', '○'])
   await ui.unmount()
   await panel.unmount()
 })
@@ -683,7 +759,6 @@ test('a file with sub-questions lists each in the panel, and Send gives each its
   expect(await optionLines(ui)).toEqual(['○ a) An error reply recommended', '○ b) Close silently'])
 
   await ui.press({ key: 'option-q79-dev-inspect#1-1' })
-  await ui.press({ key: 'next-question' })
 
   expect(await optionLines(ui)).toEqual(['○ a) With the engine', '○ b) Last recommended'])
 

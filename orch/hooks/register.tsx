@@ -1173,11 +1173,20 @@ async function openQuestions($: EngineInterface, id: string): Promise<void> {
   }
 }
 
-/** Clicking an option picks it; clicking the picked one again takes the pick back. */
+/**
+ * Clicking an option picks it and goes on to the next question, not round from the last; clicking the picked one again
+ * takes the pick back and stays.
+ */
 async function pickOption($: EngineInterface, id: string, letter: string): Promise<void> {
-  const { root } = await unsentQuestionsOf($)
+  const { root, open } = await unsentQuestionsOf($)
 
   await update($, questionPicks, current => ({ ...current, [root]: withPick(current[root] ?? {}, id, letter) }))
+
+  const following = open[open.findIndex(question => question.id === id) + 1]
+
+  if (following !== undefined && (await read($, questionPicks))[root]?.[id] === letter) {
+    await update($, questionAt, () => following.id)
+  }
 }
 
 /**
@@ -1761,7 +1770,8 @@ export const register: Register = on => {
   })
 
   // The Questions pane: the open questions one at a time, from the one clicked in the panel. Nothing is picked until the user
-  // picks; Next question (Enter) steps on, Previous question steps back, and Send sends only the questions that have an answer.
+  // picks, and a pick goes on to the next question (the last stays); Next question (Enter) steps on, Previous question steps
+  // back, and Send sends only the questions that have an answer.
   on('ui.render', { component: 'Pane', requestId: QUESTIONS_PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
     const { Box, Text, Button } = elements

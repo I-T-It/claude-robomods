@@ -145,9 +145,37 @@ export type SeenBlock = {
 
 /**
  * The plan the Plan panel shows: the file as last read. `error` is set instead of `text` when the file cannot be read.
- * `isAccepted` is read from the accepted file beside the plan; a view kept from before it existed lacks it.
+ * `isAccepted` is read from the accepted file beside the plan. `seen` is the version the user last answered (feedback, or
+ * accepted), or first saw; Changes compares with it, and it is empty before either. `isWhole` is that the panel shows the
+ * whole plan though it has changes, `isAnswered` that the user answered the version shown. A view kept from before one of
+ * these existed lacks it.
  */
-export type PlanView = { path: string; text: string; mtimeMs: number; size: number; error: string | null; isAccepted?: boolean }
+export type PlanView = {
+  path: string
+  text: string
+  mtimeMs: number
+  size: number
+  error: string | null
+  isAccepted?: boolean
+  seen?: string
+  isWhole?: boolean
+  isAnswered?: boolean
+}
+
+/**
+ * A comment on a part of a plan, not sent yet: `quote` is the text it is on, `section` the heading above that (empty before the
+ * first one) and `line` where it was in the plan (null when it was on removed text). `text` is what the user wrote.
+ */
+export type PlanComment = { id: number; quote: string; section: string; line: number | null; text: string }
+
+/** The text selected in the Plan panel, offered to comment on; `count` is how often it is in what the panel shows. */
+export type PlanOffer = { quote: string; section: string; line: number | null; count: number }
+
+/**
+ * What the user wrote on a plan and did not send: the comments, and the one being written in the field, on the text of an
+ * offer (`id` null) or an earlier one being changed. The text in the fields is kept apart (see register.tsx).
+ */
+export type PlanNotes = { comments: PlanComment[]; writing: { id: number | null; quote: string; section: string; line: number | null } | null }
 
 /**
  * The one PR button the panel waits on a second answer from: Stop asks to be pressed again (`stop`), Accept on a
@@ -172,6 +200,11 @@ declare module 'claude-code' {
       agents: RunningAgent[]
       candidates: Candidate[]
       plan: PlanView | null
+      /** What the user wrote on each plan and did not send, by the plan's path. */
+      planNotes: Record<string, PlanNotes>
+      planOffer: PlanOffer | null
+      /** Whether the Plan panel asks if the plan is to be accepted with comments or feedback not sent. */
+      planAsksAccept: boolean
       pending: PendingButton | null
       agentHomes: Record<string, AgentHome>
       /** Whether the Up next list is folded, by repo root; the store key `upNextFolded:<root>` keeps it across sessions. */

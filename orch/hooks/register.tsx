@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, Candidate, PendingButton, PlanView, PullRequest, Question, RunningAgent, SeenBlock, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, Candidate, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SeenBlock, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -40,11 +40,16 @@ import {
   isPlanPath,
   newestPlan,
   PLAN_POLL_MS,
+  PLAN_SELECTION_MS,
   PLAN_TOOL,
   planDirOf,
   planViewOf,
   reopenedMarker,
+  seenPathOf,
 } from './plan'
+import { changesOf, countOf } from './plan-changes'
+import type { ChangedSection, Part } from './plan-changes'
+import { commentsInChanges, offerOf, piecesOf, shortOf, spotOf } from './plan-comments'
 import {
   answeredQuestions,
   answersPrompt,
@@ -120,6 +125,9 @@ const snapshot = atom({ plugin: 'orch', key: 'snapshot' } as const, null)
 const agents = atom({ plugin: 'orch', key: 'agents' } as const, [])
 const candidates = atom({ plugin: 'orch', key: 'candidates' } as const, [])
 const plan = atom({ plugin: 'orch', key: 'plan' } as const, null)
+const planNotes = atom({ plugin: 'orch', key: 'planNotes' } as const, {})
+const planOffer = atom({ plugin: 'orch', key: 'planOffer' } as const, null)
+const planAsksAccept = atom({ plugin: 'orch', key: 'planAsksAccept' } as const, false)
 const pending = atom({ plugin: 'orch', key: 'pending' } as const, null)
 const agentHomes = atom({ plugin: 'orch', key: 'agentHomes' } as const, {})
 const upNextFolded = atom({ plugin: 'orch', key: 'upNextFolded' } as const, {})
@@ -165,6 +173,18 @@ const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 /** Timers of this load; a reload drops them and `session.start` starts them again. */
 let timers: Timer[] = []
 let planTimer: Timer | null = null
+let planSelectionTimer: Timer | null = null
+/** The selected text the Plan pane last looked at: it is offered to comment on once, until the user selects another. */
+let planSelection = ''
+/** The text typed in the Plan pane's two fields and not sent or saved yet, by the plan's path; kept here as `questionTexts` is. */
+let planTexts: Record<string, { feedback?: string; comment?: string }> = {}
+/** The row of the plan `showPlanFrom` last scrolled the Plan pane to; a reload forgets it and the pane stays where it is. */
+let planPlace = 0
+/** The row at the top of the Plan pane as last drawn, and the rows Changes and the whole plan had when the user left them. */
+let planRow = 0
+let planRows = { changes: 0, whole: 0 }
+/** The changes last worked out, with the two versions they are between: the pane is drawn at every turn of the wheel. */
+let planChanges: { seen: string; text: string; sections: ChangedSection[] } = { seen: '', text: '', sections: [] }
 /** Runs out the button the panel waits on a second answer from (`pending`). */
 let pendingTimer: Timer | null = null
 /** Whether the panel was seen holding the keyboard since `pending` was set: then it losing it (Esc, a click elsewhere) closes the question. */
@@ -908,28 +928,68 @@ async function readPlan($: EngineInterface, path: string): Promise<PlanView> {
     const text = await $.fs.read(path)
 
     const isAccepted = isAcceptedText(await readText($, acceptedPathOf(path)))
+    const seenPath = seenPathOf(path)
+    const seen = seenPath === null ? '' : await readText($, seenPath)
 
-    return planViewOf(path, { text, mtimeMs: stat.mtimeMs, size: stat.size }, undefined, isAccepted)
+    return { ...planViewOf(path, { text, mtimeMs: stat.mtimeMs, size: stat.size }, undefined, isAccepted), seen }
   } catch (error) {
     return planViewOf(path, null, `Cannot read the plan: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/** What changed in the plan since the version the user last answered, or first saw; empty when nothing did. */
+function changesSince(view: PlanView): ChangedSection[] {
+  const seen = view.seen ?? ''
+
+  if (seen === '' || view.error !== null) {
+    return []
+  }
+
+  if (planChanges.seen !== seen || planChanges.text !== view.text) {
+    planChanges = { seen, text: view.text, sections: changesOf(seen, view.text) }
+  }
+
+  return planChanges.sections
+}
+
+/** What the Plan pane shows: the changes when there are any, until the user picks the whole plan. */
+const planShows = (view: PlanView): 'changes' | 'whole' => (view.isWhole !== true && changesSince(view).length > 0 ? 'changes' : 'whole')
+
+/** Changes the plan in the pane. When that turns Changes into the whole plan or back, the pane goes to the place it had there. */
+async function updatePlan($: EngineInterface, change: (view: PlanView) => PlanView): Promise<void> {
+  const before = await read($, plan)
+  const row = planRow
+
+  await update($, plan, current => (current === null ? null : change(current)))
+
+  const after = await read($, plan)
+
+  if (before !== null && after !== null && planShows(before) !== planShows(after)) {
+    planRows = { ...planRows, [planShows(before)]: row }
+    await showPlanFrom($, planRows[planShows(after)])
   }
 }
 
 function stopPlanTimer(): void {
   planTimer?.cancel()
   planTimer = null
+  planSelectionTimer?.cancel()
+  planSelectionTimer = null
 }
 
-/** While the Plan pane is open, a plan changed on disk (by the orchestrator, or by hand) is read again. */
+/**
+ * While the Plan pane is open, a plan changed on disk (by the orchestrator, or by hand) is read again, and the pane goes to
+ * Changes. It stays on the whole plan when the user picked that, or is in the pane reading a version not answered yet.
+ */
 async function checkPlan($: EngineInterface): Promise<void> {
   if (await isReplaced($)) {
     return
   }
 
   const view = await read($, plan)
-  const isOpen = (await $.ui.panes().catch(() => [])).some(pane => pane.id === PLAN_PANE)
+  const pane = (await $.ui.panes().catch(() => [])).find(pane => pane.id === PLAN_PANE)
 
-  if (view === null || !isOpen) {
+  if (view === null || pane === undefined) {
     stopPlanTimer()
 
     return
@@ -940,18 +1000,57 @@ async function checkPlan($: EngineInterface): Promise<void> {
   if (hasPlanChanged(view, stat)) {
     const fresh = await readPlan($, view.path)
 
-    await update($, plan, () => fresh)
+    await updatePlan($, current => {
+      const isReading = pane.isFocused && current.isAnswered !== true
+
+      return { ...fresh, seen: current.seen, isAnswered: current.isAnswered, isWhole: planShows(current) === 'whole' && (current.isWhole === true || isReading) }
+    })
   }
+}
+
+/**
+ * While the Plan pane is open, text the user selects in it is offered to comment on. The engine knows of a selection in the
+ * fullscreen terminal, and where an app answers for its own page; elsewhere there is never one.
+ */
+async function checkPlanSelection($: EngineInterface): Promise<void> {
+  const selected = await $.ui.selection().catch(() => undefined)
+  // One with a row id is from the conversation.
+  const text = selected === undefined || selected.requestId !== undefined ? '' : selected.text
+
+  if (text === planSelection) {
+    return
+  }
+
+  planSelection = text
+
+  const view = await read($, plan)
+  const changes = view !== null && planShows(view) === 'changes' ? changesSince(view) : null
+  const offer = view === null ? null : offerOf({ plan: view.text, changes }, text)
+
+  await update($, planOffer, () => offer)
 }
 
 function startPlanTimer($: EngineInterface): void {
   stopPlanTimer()
   planTimer = $.clock.every(PLAN_POLL_MS, () => background(checkPlan($)))
+  planSelectionTimer = $.clock.every(PLAN_SELECTION_MS, () => background(checkPlanSelection($)))
+}
+
+/**
+ * Scrolls the Plan pane so that `row` is at its top. The engine scrolls to an element, not to a row, so the pane draws an
+ * empty one there to scroll to. Its key has the row in it: the engine waits for an element not drawn yet, and would go to
+ * the old row of one that is. A pane that is not on screen gets there once it is.
+ */
+async function showPlanFrom($: EngineInterface, row: number): Promise<void> {
+  planPlace = row
+  $.ui.invalidate('ui.render')
+  await $.ui.scroll({ in: PLAN_PANE, to: { key: `place-${row}` }, block: 'start' }).catch(() => undefined)
 }
 
 /**
  * Puts the plan in the Plan pane. The pane takes the keyboard when the surface lets it (an empty prompt), so its
- * hotkeys work at once; `isShown` says whether it is on screen, `isPlaced` whether the surface seated it at all.
+ * hotkeys work at once; `isShown` says whether it is on screen, `isPlaced` whether the surface seated it at all. The pane
+ * keeps its scroll position by itself, so another plan than the one it showed is taken to its top.
  */
 async function openPlan(
   $: EngineInterface,
@@ -963,10 +1062,25 @@ async function openPlan(
     return { view, isPlaced: false, isShown: false }
   }
 
+  const before = await read($, plan)
+
   await update($, plan, () => view)
   startPlanTimer($)
 
   const opened = await $.ui.open({ id: PLAN_PANE, title: PLAN_TITLE, focus: true, rows: 30 })
+
+  if (before !== null && before.path !== view.path) {
+    planRows = { changes: 0, whole: 0 }
+    await update($, planOffer, () => null)
+    await update($, planAsksAccept, () => false)
+    await showPlanFrom($, 0)
+  }
+
+  // The first version the user sees is what the first revision is compared with.
+  if (opened.isPlaced && view.seen === '') {
+    await setPlanSeen($, view.path, view.text)
+  }
+
   const isShown = opened.isPlaced && (await $.ui.panes()).some(pane => pane.id === PLAN_PANE && pane.isShown)
 
   return { view, isPlaced: opened.isPlaced, isShown }
@@ -1010,6 +1124,37 @@ async function setPlanAccepted($: EngineInterface, path: string, isAccepted: boo
 
   await $.fs.write(acceptedPathOf(path), isAccepted ? acceptedMarker(at) : reopenedMarker(at)).catch(() => undefined)
   await update($, plan, current => (current !== null && current.path === path ? { ...current, isAccepted } : current))
+}
+
+/**
+ * Keeps `text` as the version of the plan the user saw last, for Changes to compare with: in the file beside the plan and in
+ * the pane's own view. A file that cannot be written leaves the view right for this session.
+ */
+async function setPlanSeen($: EngineInterface, path: string, text: string): Promise<void> {
+  const seenPath = seenPathOf(path)
+
+  if (seenPath !== null) {
+    await $.fs.write(seenPath, text).catch(() => undefined)
+  }
+
+  await updatePlan($, current => (current.path === path ? { ...current, seen: text, isWhole: false } : current))
+}
+
+/**
+ * Sends an answer on the plan: the version it is about becomes the one Changes compares with, at once, since the prompt is
+ * only in when the session is idle. A prompt that cannot be sent takes that back. Whether it was sent.
+ */
+async function answerPlan($: EngineInterface, view: PlanView, text: string): Promise<boolean> {
+  await setPlanSeen($, view.path, view.text)
+  await updatePlan($, current => ({ ...current, isAnswered: true }))
+
+  const isSent = await sendPlanPrompt($, text)
+
+  if (!isSent) {
+    await setPlanSeen($, view.path, view.seen ?? '')
+  }
+
+  return isSent
 }
 
 /**
@@ -1104,43 +1249,114 @@ async function answerMark($: EngineInterface, root: string, pr: PullRequest, isM
 }
 
 /**
- * The text field takes every printable key, so the ring must not be left on it: after a send it goes back to
- * the Feedback button, whose hotkey (f) focuses the field again. A site that does not hold the keyboard refuses.
+ * Moves the focus to an element of the Plan pane. A click on a button leaves the keyboard where it was, so the pane asks for
+ * it first; a surface that does not give it refuses.
  */
-async function focusFeedbackButton($: EngineInterface): Promise<void> {
-  await $.ui.focus({ requestId: PLAN_PANE, key: 'go-feedback' }).catch(() => undefined)
+async function focusInPlan($: EngineInterface, key: string): Promise<void> {
+  await $.ui.open({ id: PLAN_PANE, title: PLAN_TITLE, focus: true, rows: 30 }).catch(() => undefined)
+  await $.ui.focus({ requestId: PLAN_PANE, key }).catch(() => undefined)
 }
 
-async function sendFeedback($: EngineInterface, text: string): Promise<void> {
-  const view = await read($, plan)
+const NO_NOTES: PlanNotes = { comments: [], writing: null }
 
-  if (view !== null && text.trim() !== '') {
-    const isSent = await sendPlanPrompt($, feedbackPrompt(view.path, text))
+async function updateNotes($: EngineInterface, path: string, change: (notes: PlanNotes) => PlanNotes): Promise<void> {
+  await update($, planNotes, all => ({ ...all, [path]: change(all[path] ?? NO_NOTES) }))
+}
 
-    // Feedback sends the plan back for revision: it is no longer accepted.
-    if (isSent && view.isAccepted === true) {
-      await setPlanAccepted($, view.path, false)
+/** What is typed in a field of the Plan pane, kept while the pane draws again. */
+function setPlanText(path: string, field: 'feedback' | 'comment', text: string | undefined): void {
+  planTexts = { ...planTexts, [path]: { ...planTexts[path], [field]: text } }
+}
+
+/** Opens the comment field: on the text of the offer, or to change an earlier comment. */
+async function writeComment($: EngineInterface, path: string, writing: NonNullable<PlanNotes['writing']>, text?: string): Promise<void> {
+  setPlanText(path, 'comment', text)
+  await updateNotes($, path, notes => ({ ...notes, writing }))
+  await update($, planOffer, () => null)
+  await focusInPlan($, 'comment-text')
+}
+
+/** Enter in the comment field keeps the comment, to be sent with the rest. Empty text adds none and leaves an earlier one as it was. */
+async function saveComment($: EngineInterface, path: string, text: string): Promise<void> {
+  setPlanText(path, 'comment', undefined)
+  await updateNotes($, path, ({ comments, writing }) => {
+    if (writing === null || text.trim() === '') {
+      return { comments, writing: null }
     }
-  }
 
-  await focusFeedbackButton($)
+    const { id, quote, section, line } = writing
+    const added: PlanComment = { id: Math.max(0, ...comments.map(comment => comment.id)) + 1, quote, section, line, text: text.trim() }
+
+    return { comments: id === null ? [...comments, added] : comments.map(comment => (comment.id === id ? { ...comment, text: text.trim() } : comment)), writing: null }
+  })
+  await focusInPlan($, 'go-feedback')
 }
 
 /**
- * Accept sends the go and closes the pane: the plan is settled. The pane closes without waiting for the turn the prompt
- * starts. The plan is marked accepted first, so a second press, or the plan opened again, finds it accepted and sends
- * nothing; a go that could not be sent takes the mark back.
+ * The one Send: the general feedback and every comment on the plan, in one prompt. They leave the pane at once, since the
+ * prompt is only in when the session is idle, and come back when it could not be sent. The focus goes back to the Feedback
+ * button: the field takes every printable key, so it must not be left there.
  */
-async function acceptPlan($: EngineInterface): Promise<void> {
+async function sendFeedback($: EngineInterface): Promise<void> {
+  const view = await read($, plan)
+
+  if (view === null) {
+    return
+  }
+
+  const { comments } = (await read($, planNotes))[view.path] ?? NO_NOTES
+  const text = planTexts[view.path]?.feedback ?? ''
+
+  if (text.trim() === '' && comments.length === 0) {
+    $.ui.toast('orch: nothing to send yet: type feedback, or select text in the plan and comment on it')
+    await focusInPlan($, 'go-feedback')
+
+    return
+  }
+
+  setPlanText(view.path, 'feedback', undefined)
+  await updateNotes($, view.path, notes => ({ ...notes, comments: [] }))
+  await focusInPlan($, 'go-feedback')
+
+  if (await answerPlan($, view, feedbackPrompt(view.path, text, comments, view.text))) {
+    // Feedback sends the plan back for revision: it is no longer accepted.
+    if (view.isAccepted === true) {
+      await setPlanAccepted($, view.path, false)
+    }
+
+    return
+  }
+
+  const lastId = Math.max(0, ...comments.map(comment => comment.id))
+
+  setPlanText(view.path, 'feedback', [text, planTexts[view.path]?.feedback].filter(Boolean).join(' '))
+  await updateNotes($, view.path, notes => ({ ...notes, comments: [...comments, ...notes.comments.map(added => ({ ...added, id: added.id + lastId }))] }))
+}
+
+/**
+ * Accept sends the go and closes the pane: the plan is settled. With comments or feedback not sent it asks first, unless
+ * `isSure`; what was not sent stays with the plan. The pane closes without waiting for the turn the prompt starts. The plan
+ * is marked accepted first, so a second press, or the plan opened again, finds it accepted and sends nothing; a go that could
+ * not be sent takes the mark back.
+ */
+async function acceptPlan($: EngineInterface, isSure = false): Promise<void> {
   const view = await read($, plan)
 
   if (view === null || view.error !== null || view.isAccepted === true) {
     return
   }
 
+  const isUnsent = unsentLabel((await read($, planNotes))[view.path]?.comments.length ?? 0, planTexts[view.path]?.feedback) !== null
+
+  await update($, planAsksAccept, () => isUnsent && !isSure)
+
+  if (isUnsent && !isSure) {
+    return
+  }
+
   await setPlanAccepted($, view.path, true)
 
-  const sending = sendPlanPrompt($, acceptPrompt(view.path))
+  const sending = answerPlan($, view, acceptPrompt(view.path))
 
   stopPlanTimer()
   await $.ui.close({ id: PLAN_PANE })
@@ -1148,6 +1364,13 @@ async function acceptPlan($: EngineInterface): Promise<void> {
   if (!(await sending)) {
     await setPlanAccepted($, view.path, false)
   }
+}
+
+/** What of the user's words on a plan was not sent, as the question Accept asks starts; null with nothing. */
+function unsentLabel(count: number, feedback = ''): string | null {
+  const parts = [count === 0 ? null : `${count} comment${count === 1 ? '' : 's'}`, feedback.trim() === '' ? null : 'feedback'].filter(Boolean)
+
+  return parts.length === 0 ? null : `${parts.join(' and ')} not sent.`
 }
 
 /** The repo the panel shows and the questions the user can still answer in it: the question files that were not sent yet. */
@@ -1706,12 +1929,21 @@ export const register: Register = on => {
     return result
   })
 
-  // The Plan pane: a plan file read-only, with the Feedback field and the Accept button below it. Their hotkeys work
-  // from wherever the ring rests, so they need no scrolling.
+  // The Plan pane: a plan file read-only, whole or what changed in it, with the user's comments in between, and the Feedback
+  // field, Send and Accept below it. On the terminal only the plan scrolls, so the field and the buttons stay in view, and the
+  // focus a click gives the Feedback button moves nothing. The other surfaces scroll the whole pane to the element with the
+  // focus, so there the buttons work by hotkey alone.
   on('ui.render', { component: 'Pane', requestId: PLAN_PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
     const { Box, Text, Button, Markdown } = elements
-    // A surface without text input (the phone app) can read and accept but not send feedback.
+
+    const isTerminal = e.surface === 'terminal'
+
+    if (isTerminal) {
+      planRow = e.props.scroll.offset
+    }
+
+    // A surface without text input (the phone app) can read, accept and send the comments made elsewhere, but not write.
     const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
     const view = await read($, plan)
 
@@ -1719,52 +1951,250 @@ export const register: Register = on => {
       return <Text dimColor>No plan open. /orch plan opens the newest one.</Text>
     }
 
-    return (
+    if (view.error !== null) {
+      return (
+        <Box flexDirection="column">
+          <Text dimColor wrap="wrap">
+            {view.path}
+          </Text>
+          <Text color="error" wrap="wrap">
+            {view.error}
+          </Text>
+        </Box>
+      )
+    }
+
+    const sections = changesSince(view)
+    const shows = planShows(view)
+    // The words of a text with the ones taken out and put in marked; a code block's parts are lines.
+    const words = (parts: readonly Part[], separator = ' ') =>
+      parts.map((part, at) => (
+        <Text color={part.kind === 'added' ? 'success' : part.kind === 'removed' ? 'error' : undefined} strikethrough={part.kind === 'removed'}>
+          {`${at === 0 ? '' : separator}${part.text}`}
+        </Text>
+      ))
+    const { comments, writing } = (await read($, planNotes))[view.path] ?? NO_NOTES
+    const offer = await read($, planOffer)
+    const unsent = unsentLabel(comments.length, planTexts[view.path]?.feedback)
+    const isAsking = (await read($, planAsksAccept)) && unsent !== null && view.isAccepted !== true
+    // A comment as the pane shows it, under the text it is on. `isApart` is in the changes, for one on a text they do not show.
+    const commentCard = (comment: PlanComment, isApart = false) => (
+      <Box flexDirection="column" borderStyle="round" borderColor="claude" paddingX={1}>
+        <Text dimColor wrap="truncate-end">
+          {`${isApart && comment.section !== '' ? `${comment.section}: ` : ''}“${shortOf(comment.quote, 200)}”`}
+        </Text>
+        {spotOf(view.text, comment) === null && (
+          <Text color="warning" wrap="wrap">
+            This text changed or is no longer in the plan.
+          </Text>
+        )}
+        <Text wrap="wrap">{comment.text}</Text>
+        {Input !== undefined && (
+          <Box flexDirection="row" columnGap={2}>
+            <Button key={`edit-comment-${comment.id}`} label="Edit" plain dimColor onPress={() => void writeComment($, view.path, comment)} />
+            <Button
+              key={`delete-comment-${comment.id}`}
+              label="Delete"
+              plain
+              dimColor
+              onPress={() => void updateNotes($, view.path, notes => ({ ...notes, comments: notes.comments.filter(({ id }) => id !== comment.id) }))}
+            />
+          </Box>
+        )}
+      </Box>
+    )
+    const inChanges = shows === 'changes' ? commentsInChanges(sections, view.text, comments) : null
+    const viewButton = (key: string, label: string, hotkey: string, isShown: boolean) => (
+      <Button key={key} plain hotkey={hotkey} onPress={() => void updatePlan($, current => ({ ...current, isWhole: key === 'view-whole' }))}>
+        <Text bold={isShown}>{`${isShown ? '●' : '○'} ${label}`}</Text>
+      </Button>
+    )
+
+    const header = (
       <Box flexDirection="column">
         <Text dimColor wrap="wrap">
           {view.path}
         </Text>
-        {view.error !== null ? (
-          <Text color="error" wrap="wrap">
-            {view.error}
-          </Text>
-        ) : (
-          <Box flexDirection="column">
-            <Markdown text={view.text} />
-            <Box flexDirection="column" marginTop={1}>
-              {Input === undefined ? (
-                <Text dimColor>Send feedback from a terminal or the desktop app.</Text>
-              ) : (
-                <Input
-                  key="feedback"
-                  label="Feedback:"
-                  placeholder="What should change? Enter sends it to the orchestrator"
-                  submitLabel="send"
-                  onSubmit={(value: string) => void sendFeedback($, value)}
-                />
-              )}
-              <Box flexDirection="row" columnGap={2}>
-                {Input !== undefined && (
-                  <Button
-                    key="go-feedback"
-                    label="Feedback"
-                    hotkey="f"
-                    plain
-                    autoFocus
-                    onPress={() => void $.ui.focus({ requestId: PLAN_PANE, key: 'feedback' }).catch(() => undefined)}
-                  />
-                )}
-                {view.isAccepted === true ? (
-                  <Text color="success" bold>
-                    Accepted
-                  </Text>
-                ) : (
-                  <Button key="accept" label="Accept" hotkey="a" variant="primary" onPress={() => void acceptPlan($)} />
-                )}
-              </Box>
-            </Box>
+        {sections.length > 0 && (
+          <Box flexDirection="row" columnGap={2}>
+            {viewButton('view-changes', `Changes (${countOf(sections)})`, '1', shows === 'changes')}
+            {viewButton('view-whole', 'Whole plan', '2', shows === 'whole')}
           </Box>
         )}
+      </Box>
+    )
+    const body = (
+      <Box flexDirection="column" overflowY="scroll" paddingRight={1}>
+        <Box key={`place-${planPlace}`} position="absolute" top={planPlace} width={1} height={1} />
+        {inChanges === null &&
+          piecesOf(view.text, comments).map(piece => (
+            <Box flexDirection="column">
+              {piece.text.trim() !== '' && <Markdown text={piece.text} />}
+              {piece.comments.map(comment => commentCard(comment))}
+            </Box>
+          ))}
+        {inChanges !== null &&
+          sections.map(section => (
+            <Box flexDirection="column" marginTop={1}>
+              <Text bold wrap="wrap">
+                {section.marker === '' ? '' : `${section.marker} `}
+                {section.heading.length === 0 ? 'Before the first heading' : words(section.heading)}
+              </Text>
+              {section.changes.map(change => (
+                <Box flexDirection="column" marginTop={change.block === 'text' || change.block === 'code' ? 1 : 0}>
+                  <Box flexDirection="row">
+                    <Box flexShrink={0} width={2}>
+                      <Text color={change.kind === 'added' ? 'success' : change.kind === 'removed' ? 'error' : 'warning'}>
+                        {change.kind === 'added' ? '+' : change.kind === 'removed' ? '-' : '~'}
+                      </Text>
+                    </Box>
+                    <Box flexGrow={1} flexShrink={1}>
+                      <Text wrap="wrap">
+                        {change.marker === '' ? '' : `${change.marker} `}
+                        {words(change.parts, change.block === 'code' ? '\n' : ' ')}
+                      </Text>
+                    </Box>
+                  </Box>
+                  {(inChanges.of.get(change) ?? []).map(comment => commentCard(comment))}
+                </Box>
+              ))}
+            </Box>
+          ))}
+        {inChanges !== null && inChanges.rest.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold>Your comments on the rest of the plan</Text>
+            {inChanges.rest.map(comment => commentCard(comment, true))}
+          </Box>
+        )}
+      </Box>
+    )
+    const field =
+      Input === undefined ? (
+        <Text dimColor>Write feedback from a terminal or the desktop app.</Text>
+      ) : (
+        <Input
+          key="feedback"
+          label="Feedback"
+          placeholder="What should change? Enter sends it to the orchestrator, with your comments"
+          value={planTexts[view.path]?.feedback ?? ''}
+          submitLabel="send"
+          onInput={(value: string) => setPlanText(view.path, 'feedback', value)}
+          onSubmit={(value: string) => {
+            setPlanText(view.path, 'feedback', value)
+            void sendFeedback($)
+          }}
+        />
+      )
+    const buttons = (
+      <Box flexDirection="row" columnGap={2}>
+        {Input !== undefined && (
+          <Button
+            key="go-feedback"
+            label="Feedback"
+            hotkey="f"
+            plain
+            autoFocus={isTerminal ? true : undefined}
+            onPress={() => void focusInPlan($, 'feedback')}
+          />
+        )}
+        {(Input !== undefined || comments.length > 0) && (
+          <Button
+            key="send-feedback"
+            label={comments.length === 0 ? 'Send' : `Send (${comments.length} comment${comments.length === 1 ? '' : 's'})`}
+            hotkey="s"
+            variant={comments.length === 0 ? 'secondary' : 'primary'}
+            onPress={() => void sendFeedback($)}
+          />
+        )}
+        {view.isAccepted === true ? (
+          <Text color="success" bold>
+            Accepted
+          </Text>
+        ) : (
+          <Button key="accept" label="Accept" hotkey="a" variant={comments.length === 0 ? 'primary' : 'secondary'} onPress={() => void acceptPlan($)} />
+        )}
+      </Box>
+    )
+    const question = isAsking && (
+      <Box flexDirection="row" columnGap={2}>
+        <Text color="warning">{`${unsent} Accept anyway?`}</Text>
+        <Button key="accept-no" label="Cancel" onPress={() => void update($, planAsksAccept, () => false)} />
+        <Button key="accept-yes" label="Accept anyway" onPress={() => void acceptPlan($, true)} />
+      </Box>
+    )
+    const selection = (
+      <Box flexDirection="column">
+        {Input !== undefined && offer !== null && offer.count === 1 && (
+          <Box flexDirection="row" columnGap={1}>
+            <Box flexShrink={0}>
+              <Button key="comment" label="Comment" hotkey="c" variant="primary" onPress={() => void writeComment($, view.path, { ...offer, id: null })} />
+            </Box>
+            <Text wrap="truncate-end">{`on “${shortOf(offer.quote, 200)}”`}</Text>
+          </Box>
+        )}
+        {Input !== undefined && offer !== null && offer.count > 1 && (
+          <Text color="warning" wrap="wrap">
+            {`“${shortOf(offer.quote, 40)}” is in the plan ${offer.count} times: select more of the text around it to comment on it.`}
+          </Text>
+        )}
+        {isTerminal && offer === null && (
+          <Text dimColor wrap="wrap">
+            {e.viewport?.isFullscreen === false
+              ? 'Commenting on selected text needs the fullscreen terminal (/tui fullscreen).'
+              : 'Select text in the plan to comment on it.'}
+          </Text>
+        )}
+      </Box>
+    )
+    const writer = Input !== undefined && writing !== null && (
+      <Box flexDirection="column">
+        <Text dimColor wrap="truncate-end">{`On “${shortOf(writing.quote, 200)}”`}</Text>
+        <Input
+          key="comment-text"
+          label="Comment"
+          placeholder="Enter keeps it here until you send"
+          value={planTexts[view.path]?.comment ?? comments.find(({ id }) => id === writing.id)?.text ?? ''}
+          submitLabel="keep"
+          onInput={(value: string) => setPlanText(view.path, 'comment', value)}
+          onSubmit={(value: string) => void saveComment($, view.path, value)}
+        />
+        <Button
+          key="cancel-comment"
+          label="Cancel"
+          onPress={() => {
+            planSelection = ''
+            void saveComment($, view.path, '')
+          }}
+        />
+      </Box>
+    )
+    const answer = writer || (
+      <Box flexDirection="column">
+        {field}
+        {buttons}
+        {question}
+      </Box>
+    )
+
+    // The terminal keeps the focus by position in the tree: a button that appears before the field takes it off the field, and
+    // what the user types next is hotkeys. So there the field comes first, and the pane is drawn from the bottom up.
+    return isTerminal ? (
+      <Box flexDirection="column-reverse">
+        <Box flexDirection="column-reverse" marginTop={1}>
+          {answer}
+          {!writer && selection}
+        </Box>
+        {body}
+        {header}
+      </Box>
+    ) : (
+      <Box flexDirection="column">
+        {header}
+        {body}
+        <Box flexDirection="column" marginTop={1}>
+          {!writer && selection}
+          {answer}
+        </Box>
       </Box>
     )
   })

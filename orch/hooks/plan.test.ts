@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { acceptedMarker, acceptedPathOf, acceptPrompt, feedbackPrompt, hasPlanChanged, isAcceptedText, isPlanPath, newestPlan, planDirOf, planViewOf, reopenedMarker, slugOf } from './plan'
+import { acceptedMarker, acceptedPathOf, acceptPrompt, feedbackPrompt, hasPlanChanged, isAcceptedText, isPlanPath, newestPlan, planDirOf, planViewOf, reopenedMarker, seenPathOf, slugOf } from './plan'
 
 const file = (name: string, mtimeMs: number, kind = 'file') => ({ name, kind, mtimeMs })
 
@@ -73,6 +73,53 @@ describe('prompts from the panel', () => {
   test('start with Plan and the slug, as the rules read them', () => {
     expect(acceptPrompt('/repo/.ai/orchestrator/plans/dark-mode.md')).toBe('Plan dark-mode: accepted. Start execution.')
     expect(feedbackPrompt('/repo/.ai/orchestrator/plans/dark-mode.md', '  drop step 3 \n')).toBe('Plan dark-mode: feedback: drop step 3')
+  })
+})
+
+describe('the prompt of one Send', () => {
+  const plan = '# Dark mode\n\n## 1. Scope\n\n- one\n- two\n'
+  const path = '/repo/.ai/orchestrator/plans/dark-mode.md'
+
+  test('holds the general feedback, then each comment with its section, line and quoted text', () => {
+    const comments = [
+      { id: 1, quote: 'one', section: 'Scope', line: 5, text: 'Why one?' },
+      { id: 2, quote: 'one\ntwo', section: 'Scope', line: 5, text: 'Swap these.\nTwo first.' },
+    ]
+
+    expect(feedbackPrompt(path, ' Nearly there. ', comments, plan)).toBe(
+      [
+        'Plan dark-mode: feedback: Nearly there.',
+        'Comment 1 of 2, in section "Scope", line 5:\n> one\n\nWhy one?',
+        'Comment 2 of 2, in section "Scope", line 5:\n> one\n> two\n\nSwap these.\nTwo first.',
+      ].join('\n\n'),
+    )
+  })
+
+  test('without general feedback says how many comments there are; a comment before any heading names none', () => {
+    const top = { id: 1, quote: 'Slug: a', section: '', line: 1, text: 'Other name.' }
+
+    expect(feedbackPrompt(path, '', [top], 'Slug: a\n')).toBe('Plan dark-mode: feedback: 1 comment on the plan.\n\nComment 1 of 1, line 1:\n> Slug: a\n\nOther name.')
+  })
+
+  test('says so when the commented text changed or is gone, and cuts a very long quote', () => {
+    const gone = { id: 1, quote: 'three', section: 'Scope', line: 7, text: 'Keep it.' }
+    const long = { id: 2, quote: `one ${'x'.repeat(2_000)}`, section: 'Scope', line: null, text: 'Too long.' }
+    const prompt = feedbackPrompt(path, '', [gone, long], plan)
+
+    expect(prompt).toContain('Comment 1 of 2, in section "Scope", on text that changed or is no longer in the plan:\n> three')
+    expect(prompt.length).toBeLessThan(1_200)
+  })
+})
+
+describe('the version the user last answered', () => {
+  test('is kept beside the plan as .seen, which is no plan itself', () => {
+    expect(seenPathOf('/repo/.ai/orchestrator/plans/dark-mode.md')).toBe('/repo/.ai/orchestrator/plans/dark-mode.seen')
+    expect(newestPlan([file('dark-mode.seen', 90), file('dark-mode.accepted', 80), file('dark-mode.md', 5)])).toBe('dark-mode.md')
+  })
+
+  test('is not written beside a file that is in no plans folder', () => {
+    expect(seenPathOf('/repo/docs/README.md')).toBeNull()
+    expect(seenPathOf('/repo/.ai/orchestrator/plans/old/x.md')).toBeNull()
   })
 })
 

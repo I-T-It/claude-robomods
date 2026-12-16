@@ -94,16 +94,15 @@ const MAX_QUOTE = 500
 /**
  * The prompts the panel sends, as the orchestrator's rules read them: every one starts `Plan <slug>:`,
  * as the walkthrough mod's start `Walkthrough #<n>:`. Feedback is the general feedback, then each comment with the text it is on
- * as a quote and where that is: in the newest version, or in the one it was made on when the newest has the text no more.
+ * as a quote and where that is in the version it is from; it says so when the newest version has the text no more.
  */
 export function feedbackPrompt(path: string, text: string, comments: readonly PlanComment[] = [], newest = { version: 1, text: '' }): string {
   const general = text.trim() !== '' ? text.trim() : `${comments.length} comment${comments.length === 1 ? '' : 's'} on the plan.`
   const rows = rowsOf(newest.text, newest.text)
   const parts = comments.map((comment, at) => {
-    const spot = spotOf(rows, comment)
-    const { section, line } = spot ?? comment
-    const version = spot === null ? `v${comment.version} (v${newest.version} no longer has this text)` : `v${newest.version}`
-    const place = [`Comment ${at + 1} of ${comments.length}`, `on ${version}`, section === '' ? null : `in section "${section}"`, `line ${line}`].filter(Boolean)
+    const { version, section, line } = comment
+    const gone = spotOf(rows, comment) === null ? ` (v${newest.version} no longer has this text)` : ''
+    const place = [`Comment ${at + 1} of ${comments.length}`, `on v${version}${gone}`, section === '' ? null : `in section "${section}"`, `line ${line}`].filter(Boolean)
     const quote = comment.quote.length > MAX_QUOTE ? `${comment.quote.slice(0, MAX_QUOTE)}…` : comment.quote
 
     return `${place.join(', ')}:\n${quote.replace(/^/gm, '> ')}\n\n${comment.text.trim()}`

@@ -525,7 +525,7 @@ async function drawn(ui: any): Promise<string[]> {
 }
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-  test(`${surface}: the newest version is the plan alone; an older one shows the whole plan with the old and the new lines in it`, async ($, on) => {
+  test(`${surface}: the newest version is the plan alone; an older one shows the whole plan with what the next one changed, old and new lines`, async ($, on) => {
     host(on, withVersions(V1, V2, V3))
     await openPlan($, PLAN_PATH)
 
@@ -535,16 +535,17 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     expect((await ui.find({ key: 'version-3' }))?.props.label).toBe('● v3')
     expect((await ui.find({ key: 'version-1' }))?.props).toMatchObject({ label: 'v1', hotkey: '1' })
     expect(await ui.find({ key: 'next-change' })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /An older version shows the plan with what changed since/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /An older version shows what the next one changed/ })).toBeDefined()
 
     await ui.press({ key: 'version-1' })
-    expect(await drawn(ui)).toEqual(['# Dark mode\n\n## Scope\n\n- one\n- two', '+ • three', '## Tests', '- Run all of them.', '+ Run all of them twice.'])
-    expect(await ui.find({ type: 'Text', text: /v1 → v3: 2 changes/ })).toBeDefined()
+    expect(await drawn(ui)).toEqual(['# Dark mode\n\n## Scope\n\n- one\n- two', '+ • three', '## Tests\n\nRun all of them.'])
+    expect(await ui.find({ type: 'Text', text: /v1 → v2: 1 change$/ })).toBeDefined()
     expect((await ui.find({ key: 'version-1' }))?.props.label).toBe('● v1')
 
     await ui.press({ key: 'version-2' })
-    expect((await drawn(ui)).filter(line => /^[+-] /.test(line) && !line.includes('\n'))).toEqual(['- Run all of them.', '+ Run all of them twice.'])
-    expect(await ui.find({ type: 'Text', text: /v2 → v3: 1 change/ })).toBeDefined()
+    expect(await drawn(ui)).toEqual(['# Dark mode\n\n## Scope\n\n- one\n- two\n- three\n\n## Tests', '- Run all of them.', '+ Run all of them twice.'])
+    expect(await ui.find({ type: 'Text', text: /v2 → v3: 1 change$/ })).toBeDefined()
+    expect((await ui.find({ key: 'version-2' }))?.props.label).toBe('● v2')
 
     await ui.press({ key: 'version-3' })
     expect(await drawn(ui)).toEqual([V3])
@@ -620,6 +621,7 @@ test('a version that comes while the user reads moves nothing: the pane says it 
   expect(await drawn(ui)).toEqual([V1])
   expect((await ui.find({ key: 'place-0' }))?.props.top).toBe(0)
   expect((await ui.find({ key: 'version-2' }))?.props).toMatchObject({ label: 'v2 is new', variant: 'primary' })
+  expect(await ui.find({ type: 'Text', text: /^v1 shows what v2 changed, v2 the plan alone\.$/ })).toBeDefined()
 
   // Opened again by the orchestrator while it is open: still where the user is.
   await openPlan($, PLAN_PATH)
@@ -631,17 +633,24 @@ test('a version that comes while the user reads moves nothing: the pane says it 
   await ui.unmount()
 })
 
-test('a diff stays between the versions it was opened on when a newer one comes; its version pressed again goes up to that one', async ($, on) => {
+test('a diff stays on its two versions when a newer one comes, also when its version is pressed again; the newer one is new until it is on screen', async ($, on) => {
   const state = host(on, withVersions(V1, V2))
   await openPlan($, PLAN_PATH)
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANE })
+  const labels = async () => Promise.all([1, 2, 3].map(async version => (await ui.find({ key: `version-${version}` }))?.props.label))
 
   await ui.press({ key: 'version-1' })
   await revise($, state, V3)
-  expect(await ui.find({ type: 'Text', text: /v1 → v2: 1 change/ })).toBeDefined()
   await ui.press({ key: 'version-1' })
-  expect(await ui.find({ type: 'Text', text: /v1 → v3: 2 changes/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /v1 → v2: 1 change$/ })).toBeDefined()
+  expect(await labels()).toEqual(['● v1', 'v2', 'v3 is new'])
+
+  // v2 with what v3 changed puts the text of v3 on screen: back on v1 it is not new any more.
+  await ui.press({ key: 'version-2' })
+  expect(await labels()).toEqual(['v1', '● v2', 'v3'])
+  await ui.press({ key: 'version-1' })
+  expect(await labels()).toEqual(['● v1', 'v2', 'v3'])
   await ui.unmount()
 })
 
@@ -661,6 +670,12 @@ test('a plan opened after the pane was closed starts at the top of its newest ve
   await openPlan($, PLAN_PATH)
   expect(await drawn(ui)).toEqual([V3])
   expect((await ui.find({ key: 'place-0' }))?.props.top).toBe(0)
+
+  // v3 was on screen, so an older diff opens again as it was left.
+  await ui.press({ key: 'version-1' })
+  state.open = []
+  await openPlan($, PLAN_PATH)
+  expect(await ui.find({ type: 'Text', text: /v1 → v2/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -684,25 +699,25 @@ test('each version keeps its own place, and starts at its top', async ($, on) =>
 })
 
 test('Next and Previous go from change to change and say which one; they stop at the last and the first', async ($, on) => {
-  host(on, withVersions(V1, V2, V3))
+  host(on, withVersions(V1, V3))
   await openPlan($, PLAN_PATH)
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANE })
-  const at = async () => (await ui.find({ type: 'Text', text: /v1 → v3/ }))?.text
+  const at = async () => (await ui.find({ type: 'Text', text: /v1 → v2/ }))?.text
 
   await ui.press({ key: 'version-1' })
   expect((await ui.find({ key: 'next-change' }))?.props.hotkey).toBe('n')
   expect((await ui.find({ key: 'previous-change' }))?.props.hotkey).toBe('p')
   expect(await ui.find({ key: 'change-0' })).toBeDefined()
-  expect(await at()).toBe('v1 → v3: 2 changes')
+  expect(await at()).toBe('v1 → v2: 2 changes')
   await ui.press({ key: 'next-change' })
-  expect(await at()).toBe('v1 → v3: change 1 of 2')
+  expect(await at()).toBe('v1 → v2: change 1 of 2')
   await ui.press({ key: 'next-change' })
   await ui.press({ key: 'next-change' })
-  expect(await at()).toBe('v1 → v3: change 2 of 2')
+  expect(await at()).toBe('v1 → v2: change 2 of 2')
   await ui.press({ key: 'previous-change' })
   await ui.press({ key: 'previous-change' })
-  expect(await at()).toBe('v1 → v3: change 1 of 2')
+  expect(await at()).toBe('v1 → v2: change 1 of 2')
   await ui.unmount()
 })
 
@@ -717,7 +732,11 @@ test('Accept asks first when a newer version came that the user did not open', a
   expect(await ui.find({ type: 'Text', text: /v2 not opened yet\. Accept anyway\?/ })).toBeDefined()
   expect(state.prompts).toEqual([])
 
+  // With every version opened, Accept asks nothing, from an older diff either.
   await ui.press({ key: 'version-2' })
+  await revise($, state, V3)
+  await ui.press({ key: 'version-3' })
+  await ui.press({ key: 'version-1' })
   await ui.press({ key: 'accept' })
   expect(state.prompts).toHaveLength(1)
   await ui.unmount()
@@ -951,15 +970,15 @@ test('comments and typed text stay when the pane closes, the plan changes or ano
   await openPlan($, PLAN_PATH)
   expect(await ui.find({ key: 'edit-comment-1' })).toBeDefined()
   expect((await ui.find({ key: 'feedback' }))?.props.value).toBe('Half a sent')
-  expect(await ui.find({ type: 'Text', text: /no longer has/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /not have this text/ })).toBeUndefined()
 
   await revise($, state, V1.replace('- two', '- 2'))
   await ui.press({ key: 'version-2' })
   expect(await ui.find({ type: 'Text', text: /Why two\?/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /v2 no longer has this text/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /v2 does not have this text/ })).toBeDefined()
   // The diff has the text, on a removed line: the comment is there.
   await ui.press({ key: 'version-1' })
-  expect(await ui.find({ type: 'Text', text: /no longer has/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /not have this text/ })).toBeUndefined()
   expect(await ui.find({ key: 'edit-comment-1' })).toBeDefined()
   expect((await ui.find({ key: 'feedback' }))?.props.value).toBe('Half a sent')
   await ui.unmount()
@@ -987,6 +1006,33 @@ test('in a diff new and removed text can be commented on; the prompt says which 
       'Plan dark-mode: feedback: 2 comments on the plan.',
       'Comment 1 of 2, on v1 (v2 no longer has this text), in section "Scope", line 4:\n> drop this\n\nWhy gone?',
       'Comment 2 of 2, on v2, in section "Scope", line 5:\n> it later\n\nWhen?',
+    ].join('\n\n'),
+  )
+  await ui.unmount()
+})
+
+test('a comment in the diff of two older versions is on the version its text is from; the prompt says when the newest has it no more', async ($, on) => {
+  const state = host(on, withVersions('## Scope\n\n- one\n- drop this', '## Scope\n\n- one\n- add that\n- and more', '## Scope\n\n- zero\n- one\n- and more'))
+  await openPlan($, PLAN_PATH)
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANE })
+  const cards = async () => (await ui.findAll({ type: 'Text' })).map(found => found.text).filter(text => /“|not have this text/.test(text))
+
+  await comment(state, ui, 'zero', 'Zero?')
+  await ui.press({ key: 'version-1' })
+  await comment(state, ui, 'drop this', 'Why gone?')
+  await comment(state, ui, 'add that', 'Keep it.')
+  await comment(state, ui, 'and more', 'More?')
+  expect(await cards()).toEqual(['v3: “zero”', 'v2 does not have this text.', 'v1: “drop this”', '“add that”', '“and more”'])
+
+  await ui.press({ key: 'send-feedback' })
+  expect(state.prompts[0]?.text).toBe(
+    [
+      'Plan dark-mode: feedback: 4 comments on the plan.',
+      'Comment 1 of 4, on v3, in section "Scope", line 3:\n> zero\n\nZero?',
+      'Comment 2 of 4, on v1 (v3 no longer has this text), in section "Scope", line 4:\n> drop this\n\nWhy gone?',
+      'Comment 3 of 4, on v2 (v3 no longer has this text), in section "Scope", line 4:\n> add that\n\nKeep it.',
+      'Comment 4 of 4, on v2, in section "Scope", line 5:\n> and more\n\nMore?',
     ].join('\n\n'),
   )
   await ui.unmount()

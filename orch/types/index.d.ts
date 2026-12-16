@@ -145,9 +145,9 @@ export type SeenBlock = {
 
 /**
  * The plan the Plan panel shows. `versions` are the numbers of the versions kept of it, going up. The panel shows version `to`,
- * which is `text`, with what differs from version `from`, which is `before`; the two are the same for the plan alone. `to` is
- * the newest one until a newer one comes while the user reads. `error` is set when the file cannot be read. `isAccepted` is
- * read from the accepted file beside the plan.
+ * which is `text`, with what differs from version `from`, the one before it, which is `before`; the two are the same for the
+ * newest one, the plan alone. `opened` is the newest version that was on screen: a newer one is new to the user. `error` is set
+ * when the file cannot be read. `isAccepted` is read from the accepted file beside the plan.
  */
 export type PlanView = {
   path: string
@@ -156,6 +156,7 @@ export type PlanView = {
   versions: number[]
   from: number
   to: number
+  opened: number
   before: string
   text: string
 }

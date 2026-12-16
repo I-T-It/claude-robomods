@@ -967,22 +967,22 @@ async function readPlan($: EngineInterface, path: string, shown: PlanView | null
     const text = await $.fs.read(path)
     const versions = await keepVersion($, path, text)
     const newest = versions.at(-1) ?? 1
-    const { from, to } = shown ?? { from: newest, to: newest }
+    const { from, to, opened } = shown ?? { from: newest, to: newest, opened: newest }
     const textOf = async (version: number) => (version === newest ? text : readVersion($, path, version))
 
-    return { path, error: null, isAccepted: isAcceptedText(await readText($, acceptedPathOf(path))), versions, from, to, before: await textOf(from), text: await textOf(to) }
+    return { path, error: null, isAccepted: isAcceptedText(await readText($, acceptedPathOf(path))), versions, from, to, opened, before: await textOf(from), text: await textOf(to) }
   } catch (error) {
     const reason = `Cannot read the plan: ${error instanceof Error ? error.message : String(error)}`
 
-    return { path, error: reason, isAccepted: false, versions: [], from: 0, to: 0, before: '', text: '' }
+    return { path, error: reason, isAccepted: false, versions: [], from: 0, to: 0, opened: 0, before: '', text: '' }
   }
 }
 
-/** The plan in the pane. One kept from before plans had versions counts as none. */
+/** The plan in the pane. One kept from before plans had versions counts as none; one from before `opened` was kept showed its newest version. */
 async function planInPane($: EngineInterface): Promise<PlanView | null> {
   const view = await read($, plan)
 
-  return Array.isArray(view?.versions) ? view : null
+  return Array.isArray(view?.versions) ? { ...view, opened: view.opened ?? view.to } : null
 }
 
 const newestOf = (view: PlanView): number => view.versions.at(-1) ?? view.to
@@ -1014,7 +1014,7 @@ async function followPlan($: EngineInterface): Promise<void> {
   }
 }
 
-/** Puts the pane on a version: on the newest one alone, or on an older one with what changed up to the newest. Each keeps its place. */
+/** Puts the pane on a version: on the newest one alone, or on an older one with what the next one changed. Each keeps its place. */
 async function showVersion($: EngineInterface, from: number): Promise<void> {
   const view = await planInPane($)
 
@@ -1022,12 +1022,12 @@ async function showVersion($: EngineInterface, from: number): Promise<void> {
     return
   }
 
-  const to = newestOf(view)
+  const to = view.versions.find(version => version > from) ?? from
   const [before, text] = [await readVersion($, view.path, from), await readVersion($, view.path, to)]
 
   planRows = { ...planRows, [`${view.from}-${view.to}`]: planRow }
   planChange = null
-  await update($, plan, current => (current === null ? null : { ...current, from, to, before, text }))
+  await update($, plan, current => (current === null ? null : { ...current, from, to, opened: Math.max(view.opened, to), before, text }))
   await update($, planOffer, () => null)
   await showPlanFrom($, planRows[`${from}-${to}`] ?? 0)
 }
@@ -1113,7 +1113,7 @@ async function openPlan(
     return { view, isPlaced: false, isShown: false }
   }
 
-  const isMoved = shown === null || (!isOpen && newestOf(view) !== view.to)
+  const isMoved = shown === null || (!isOpen && newestOf(view) > view.opened)
 
   if (isMoved && shown !== null) {
     view = await readPlan($, path, null)
@@ -1422,7 +1422,7 @@ async function acceptPlan($: EngineInterface, isSure = false): Promise<void> {
 /** Why Accept asks first, as its question starts: a newer version not opened, or comments and feedback not sent. Null without either. */
 function acceptDoubt(view: PlanView, count: number): string | null {
   const unsent = [count === 0 ? null : `${count} comment${count === 1 ? '' : 's'}`, (planTexts[view.path]?.feedback ?? '').trim() === '' ? null : 'feedback'].filter(Boolean)
-  const doubts = [newestOf(view) === view.to ? null : `v${newestOf(view)} not opened yet.`, unsent.length === 0 ? null : `${unsent.join(' and ')} not sent.`].filter(Boolean)
+  const doubts = [newestOf(view) > view.opened ? `v${newestOf(view)} not opened yet.` : null, unsent.length === 0 ? null : `${unsent.join(' and ')} not sent.`].filter(Boolean)
 
   return doubts.length === 0 ? null : doubts.join(' ')
 }
@@ -2002,7 +2002,7 @@ export const register: Register = on => {
     return result
   })
 
-  // The Plan pane: the newest version of a plan, read-only, or an older one with what changed since in it, with the user's
+  // The Plan pane: the newest version of a plan, read-only, or an older one with what the next one changed in it, with the user's
   // comments in between, and the Feedback field, Send and Accept below it. On the terminal only the plan scrolls, so the field and the buttons stay in view, and the
   // focus a click gives the Feedback button moves nothing. The other surfaces scroll the whole pane to the element with the
   // focus, so there the buttons work by hotkey alone.
@@ -2040,7 +2040,7 @@ export const register: Register = on => {
     const rows = planRowsOf(view)
     const changeCount = changeCountOf(rows)
     const isDiff = view.from !== view.to
-    const newest = newestOf(view)
+    const next = view.versions.find(version => version > view.to)
     const { comments, writing } = (await read($, planNotes))[view.path] ?? NO_NOTES
     const offer = await read($, planOffer)
     const doubt = acceptDoubt(view, comments.length)
@@ -2048,11 +2048,11 @@ export const register: Register = on => {
     const commentCard = (comment: PlanComment) => (
       <Box flexDirection="column" borderStyle="round" borderColor="claude" paddingX={1}>
         <Text dimColor wrap="truncate-end">
-          {`${comment.version < view.to ? `v${comment.version}: ` : ''}“${shortOf(comment.quote, 200)}”`}
+          {`${comment.version === view.to ? '' : `v${comment.version}: `}“${shortOf(comment.quote, 200)}”`}
         </Text>
         {spotOf(rows, comment) === null && (
           <Text color="warning" wrap="wrap">
-            {`v${view.to} no longer has this text.`}
+            {`v${view.to} does not have this text.`}
           </Text>
         )}
         <Text wrap="wrap">{comment.text}</Text>
@@ -2073,7 +2073,7 @@ export const register: Register = on => {
     const versionButton = (version: number) => {
       const button = { key: `version-${version}`, hotkey: version < 10 ? String(version) : undefined, onPress: () => void showVersion($, version) }
 
-      return version > view.to ? (
+      return version > view.opened ? (
         <Button {...button} label={`v${version} is new`} variant="primary" />
       ) : (
         <Button {...button} label={`${version === view.from ? '● ' : ''}v${version}`} plain />
@@ -2096,10 +2096,10 @@ export const register: Register = on => {
           </Box>
         ) : (
           <Text wrap="truncate-end">
-            {newest > view.to
-              ? `v${view.to} shows what changed since, v${newest} the new plan alone.`
+            {next !== undefined
+              ? `v${view.to} shows what v${next} changed, v${newestOf(view)} the plan alone.`
               : view.versions.length > 1
-                ? 'An older version shows the plan with what changed since.'
+                ? 'An older version shows what the next one changed.'
                 : ' '}
           </Text>
         )}

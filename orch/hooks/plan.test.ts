@@ -80,7 +80,7 @@ describe('the prompt of one Send', () => {
       [
         'Plan dark-mode: feedback: Nearly there.',
         'Comment 1 of 2, on v3, in section "Scope", line 5:\n> one\n\nWhy one?',
-        'Comment 2 of 2, on v3, in section "Scope", line 5:\n> one\n> two\n\nSwap these.\nTwo first.',
+        'Comment 2 of 2, on v2, in section "Scope", line 7:\n> one\n> two\n\nSwap these.\nTwo first.',
       ].join('\n\n'),
     )
   })

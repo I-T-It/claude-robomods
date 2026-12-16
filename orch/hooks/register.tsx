@@ -89,6 +89,7 @@ import {
   isWaitOver,
   MAIN_REFS,
   MAIN_REFS_FORMAT,
+  mergeUnderTip,
   parseAcceptAgain,
   parseAgentLimit,
   parseHolds,
@@ -306,8 +307,10 @@ async function startWalk($: EngineInterface, number: number): Promise<void> {
  * What the root checkout is testing: `main`, or the open PR whose head commit is the checkout's head.
  * A detached head that is no PR's head may be a local merge of several: the PRs of its parents are tested, and the
  * one `testingNumber` (the PR the Testing now line names) names wins. A merge that tests two or more PRs also lists
- * every one (`testedTogether`), read from its own commits off the base. The user's own PRs are matched first; one gh
- * call over every open PR covers a PR of someone else.
+ * every one (`testedTogether`), read from its own commits off the base. A head that is an ordinary commit counts as
+ * the first local merge under it, when that is among the commits off the base (`mergeUnderTip`): a combination ends
+ * in ordinary commits when its merger wrote join code. The user's own PRs are matched first; one gh call over every
+ * open PR covers a PR of someone else.
  */
 async function testCheckoutOf(
   $: EngineInterface,
@@ -332,6 +335,8 @@ async function testCheckoutOf(
 
   let parents: string[] | null = null
   let testedTogether: PullRequest[] = []
+  // The commits off the base, read once for the bases they were read against: the second search finds the same ones.
+  let offBase: { key: string; revList: string } | null = null
   const find = async (pullRequests: ReturnType<typeof parsePullRequests>) => {
     const own = pullRequestOfCheckout(checkout, pullRequests)
 
@@ -351,7 +356,29 @@ async function testCheckoutOf(
       testedTogether = await testedTogetherOf($, root, checkout.head, parents, pullRequests)
     }
 
-    return merged
+    if (merged !== undefined || parents.length !== 1) {
+      return merged
+    }
+
+    // An ordinary commit: the merge under it, among the commits off the base of every open PR, in one more local git call.
+    const bases = stackBasesOf(pullRequests, pullRequests)
+
+    if (bases.length === 0) {
+      return undefined
+    }
+
+    if (offBase?.key !== bases.join('\n')) {
+      offBase = { key: bases.join('\n'), revList: await revListOffBase($, root, checkout.head, bases) }
+    }
+
+    const under = mergeUnderTip(offBase.revList, checkout.head, pullRequests)
+    const tipMerged = under === undefined ? undefined : pullRequestOfMergeCheckout(under.parents, pullRequests, testingNumber)
+
+    if (under !== undefined && tipMerged !== undefined) {
+      testedTogether = pullRequestsTestedTogether(under.parents, under.commits, pullRequests)
+    }
+
+    return tipMerged
   }
   let pullRequest = await find(ownPullRequests)
 
@@ -364,6 +391,14 @@ async function testCheckoutOf(
   }
 
   return { ...checkout, isOnMain: false, pullRequest: pullRequest ?? null, ...(testedTogether.length === 0 ? {} : { testedTogether }) }
+}
+
+/** The commits at `head` that are not on the `bases`, each with its parents (`mergeUnderTip` reads them); empty when git fails. */
+async function revListOffBase($: EngineInterface, root: string, head: string, bases: string[]): Promise<string> {
+  return $.process
+    .run(['git', 'rev-list', '--parents', head, '--not', ...bases.map(base => `origin/${base}`)], { cwd: root })
+    .then(run => (run.exitCode === 0 ? run.stdout : ''))
+    .catch(() => '')
 }
 
 /**

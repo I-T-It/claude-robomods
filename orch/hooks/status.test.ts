@@ -9,6 +9,7 @@ import {
   hasCommandEnded,
   isOnMain,
   isWaitOver,
+  mergeUnderTip,
   parseAcceptAgain,
   parseAgentLimit,
   parseHolds,
@@ -183,6 +184,70 @@ describe('status', () => {
       const headless = [...prs, ...parsePullRequests(JSON.stringify([{ number: 171, headRefName: 'feat/new', baseRefName: 'main', headRefOid: '' }]))]
 
       expect(pullRequestsTestedTogether(['1550000', '1560000'], ['eeee', ''], headless).map(pr => pr.number)).toEqual([155, 156])
+    })
+  })
+
+  describe('a local merge under ordinary commits at the tip', () => {
+    // #159 and #160 are on main (mmmm). The combination is m1m1 (main + #159) and m2m2 (m1m1 + #160); j1j1 and j2j2 are join code on top of it.
+    const prs = parsePullRequests(
+      JSON.stringify([
+        { number: 159, title: 'Shop page', url: 'u159', headRefName: 'feat/shop', baseRefName: 'main', headRefOid: 'a159' },
+        { number: 160, title: 'Status links', url: 'u160', headRefName: 'feat/links', baseRefName: 'main', headRefOid: 'a160' },
+        { number: 170, title: 'Other', url: 'u170', headRefName: 'feat/other', baseRefName: 'main', headRefOid: 'a170' },
+      ]),
+    )
+    const offBase = (tip: string[]) => [...tip, 'm2m2 m1m1 a160', 'm1m1 mmmm a159', 'a160 mmmm', 'a159 mmmm'].join('\n')
+
+    test("the first merge under one or several ordinary commits gives its parents and every commit off the base", async () => {
+      for (const [head, tip] of [
+        ['m2m2', []],
+        ['j1j1', ['j1j1 m2m2']],
+        ['j2j2', ['j2j2 j1j1', 'j1j1 m2m2']],
+      ] as const) {
+        const found = mergeUnderTip(offBase([...tip]), head, prs)
+
+        expect(found?.parents).toEqual(['m1m1', 'a160'])
+        expect(found?.commits).toEqual(expect.arrayContaining(['m2m2', 'm1m1', 'a160', 'a159']))
+      }
+    })
+
+    test('the PRs it finds are those a plain merge at that commit finds', async () => {
+      const found = mergeUnderTip(offBase(['j1j1 m2m2']), 'j1j1', prs)
+
+      expect(pullRequestOfMergeCheckout(found?.parents ?? [], prs, null)?.number).toBe(160)
+      expect(pullRequestsTestedTogether(found?.parents ?? [], found?.commits ?? [], prs).map(pr => pr.number)).toEqual([159, 160])
+    })
+
+    test('a PR whose head moved since is not found, as for a plain merge', async () => {
+      const moved = prs.map(pr => (pr.number === 160 ? { ...pr, headRefOid: 'b160' } : pr))
+      const found = mergeUnderTip(offBase(['j1j1 m2m2']), 'j1j1', prs)
+      const plain = mergeUnderTip(offBase([]), 'm2m2', moved)
+
+      expect(pullRequestOfMergeCheckout(found?.parents ?? [], moved, null)).toBeUndefined()
+      expect(pullRequestsTestedTogether(found?.parents ?? [], found?.commits ?? [], moved)).toEqual([])
+      expect(pullRequestOfMergeCheckout(plain?.parents ?? [], moved, null)).toBeUndefined()
+    })
+
+    test('ordinary commits with no merge under them, down to the base, are no merge', async () => {
+      expect(mergeUnderTip('j2j2 j1j1\nj1j1 mmmm', 'j2j2', prs)).toBeUndefined()
+      expect(mergeUnderTip('j1j1 mmmm', 'j1j1', prs)).toBeUndefined()
+      expect(mergeUnderTip('j1j1', 'j1j1', prs)).toBeUndefined()
+    })
+
+    test('a merge that is not among the commits off the base (an old one in the base) is never reached', async () => {
+      expect(mergeUnderTip('j2j2 j1j1\nj1j1 oldmerge', 'j2j2', prs)).toBeUndefined()
+      expect(mergeUnderTip('', 'j1j1', prs)).toBeUndefined()
+    })
+
+    test("the walk stops at a PR's head: ordinary commits on a PR's own commits are no merge of PRs", async () => {
+      // a159 holds a merge of main into the PR, below its own commit.
+      expect(mergeUnderTip('j1j1 a159\na159 side1 mmmm\nside1 mmmm a000', 'j1j1', prs)).toBeUndefined()
+    })
+
+    test('an empty head in the PR list stops nothing', async () => {
+      const headless = [...prs, ...parsePullRequests(JSON.stringify([{ number: 171, headRefName: 'feat/new', baseRefName: 'main', headRefOid: '' }]))]
+
+      expect(mergeUnderTip(offBase(['j1j1 m2m2']), 'j1j1', headless)?.parents).toEqual(['m1m1', 'a160'])
     })
   })
 

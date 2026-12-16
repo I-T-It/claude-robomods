@@ -443,6 +443,42 @@ export function pullRequestsTestedTogether(parents: string[], commits: string[],
   return tested.length < 2 ? [] : tested.sort((a, b) => a.number - b.number)
 }
 
+/**
+ * The local merge under the ordinary commits at the tip of a detached checkout (join code a merger wrote on top of a
+ * combination): its parents, for `pullRequestOfMergeCheckout`, and every commit off the base, for
+ * `pullRequestsTestedTogether`. `revList` is `git rev-list --parents <head> --not origin/<base>...`, one `<sha> <parents>`
+ * line per commit off the base of the open PRs (`stackBasesOf`), so a merge in the base itself is never reached. The walk
+ * follows first parents through commits with one parent; it stops at an open PR's head (ordinary commits on a PR belong
+ * to no merge of PRs, whatever that PR holds below its head) and at a commit that is not listed (the base).
+ */
+export function mergeUnderTip(revList: string, head: string, pullRequests: PullRequest[]): { parents: string[]; commits: string[] } | undefined {
+  const parentsOf = new Map(
+    revList
+      .split('\n')
+      .map(line => line.trim().split(/\s+/))
+      .flatMap(([sha, ...parents]) => (sha === undefined || sha === '' ? [] : [[sha, parents] as const])),
+  )
+  const prHeads = new Set(pullRequests.map(pr => pr.headRefOid))
+  let sha = head
+
+  for (let step = 0; step < parentsOf.size; step++) {
+    const parents = parentsOf.get(sha)
+    const [first] = parents ?? []
+
+    if (parents === undefined || first === undefined || prHeads.has(sha)) {
+      return undefined
+    }
+
+    if (parents.length > 1) {
+      return { parents, commits: [...parentsOf.keys()] }
+    }
+
+    sha = first
+  }
+
+  return undefined
+}
+
 /** The open PR a worktree belongs to: by its branch, or by its head commit when detached. */
 export function pullRequestFor(worktree: { branch: string | null; head: string }, pullRequests: PullRequest[]): PullRequest | undefined {
   return worktree.branch === null

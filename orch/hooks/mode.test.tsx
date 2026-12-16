@@ -58,6 +58,8 @@ function host(
     mergeParents?: string[]
     /** The commits `git rev-list <head> --not origin/<base>` answers for a local merge, its own commits off the base; default the head and its parents. */
     mergeCommits?: string[]
+    /** The lines `git rev-list --parents <head> --not origin/<base>` answers, `<sha> <parents>` each: the commits off the base of an ordinary commit at the tip; default the head's own line. */
+    offBase?: string[]
     /** The branch checked out in the one worktree, `agent-a1`'s; default `feat/panel`. */
     worktreeBranch?: string
     /** Files the plugin can read besides the rules and state.md, by absolute path (CLAUDE.md and the like). */
@@ -219,17 +221,19 @@ function host(
 
     const stdout = command.includes('rev-parse')
       ? `${options.root ?? '/repo'}/.git\n`
-      : command.includes('rev-list --parents')
-        ? `${[options.head ?? 'aaaa', ...(options.mergeParents ?? [])].join(' ')}\n`
-        : command.includes('rev-list')
-          ? `${(options.mergeCommits ?? [options.head ?? 'aaaa', ...(options.mergeParents ?? [])]).join('\n')}\n`
-          : command.includes('worktree')
-            ? `worktree /repo\nHEAD ${options.head ?? 'aaaa'}\ndetached\n\nworktree /repo/.claude/worktrees/agent-a1\nHEAD cccc\nbranch refs/heads/${options.worktreeBranch ?? 'feat/panel'}\n`
-            : command.includes('for-each-ref')
-              ? 'main bbbb\norigin/main bbbb\n'
-              : command.includes('--author')
-                ? (options.pullRequests ?? PRS)
-                : THEIR_PR
+      : command.includes('rev-list --parents') && command.includes('--not')
+        ? `${(options.offBase ?? [[options.head ?? 'aaaa', ...(options.mergeParents ?? [])].join(' ')]).join('\n')}\n`
+        : command.includes('rev-list --parents')
+          ? `${[options.head ?? 'aaaa', ...(options.mergeParents ?? [])].join(' ')}\n`
+          : command.includes('rev-list')
+            ? `${(options.mergeCommits ?? [options.head ?? 'aaaa', ...(options.mergeParents ?? [])]).join('\n')}\n`
+            : command.includes('worktree')
+              ? `worktree /repo\nHEAD ${options.head ?? 'aaaa'}\ndetached\n\nworktree /repo/.claude/worktrees/agent-a1\nHEAD cccc\nbranch refs/heads/${options.worktreeBranch ?? 'feat/panel'}\n`
+              : command.includes('for-each-ref')
+                ? 'main bbbb\norigin/main bbbb\n'
+                : command.includes('--author')
+                  ? (options.pullRequests ?? PRS)
+                  : THEIR_PR
     const exitCode = options.isGhFailing && command.startsWith('gh ') ? 1 : 0
 
     return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -3514,5 +3518,177 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect((await buttonsOf(ui)).filter(button => button.includes('group'))).toEqual([])
     expect(await buttonsOf(ui)).toContain('stop-590:Stop')
     await ui.unmount()
+  })
+}
+
+// --- A combination that ends in ordinary commits (join code the merger had to write) is still the local merge under them. ---
+
+/** The group's combination with two ordinary commits of join code on top: jjj2 over jjj1 over the merge eeee (mmmm is main). */
+const GROUP_WITH_JOIN_CODE = {
+  ...GROUP_ON_CHECKOUT,
+  head: 'jjj2',
+  mergeParents: ['jjj1'],
+  offBase: ['jjj2 jjj1', 'jjj1 eeee', `eeee ffff ${HEAD_590}`, `ffff mmmm ${HEAD_588}`, `${HEAD_590} mmmm`, `${HEAD_588} mmmm`],
+}
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: a group whose combination ends in ordinary commits is the group on the test checkout, with its buttons`, async ($, on) => {
+    host(on, GROUP_WITH_JOIN_CODE)
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect((await ui.find({ type: 'Text', text: /a load replaces/ }))?.text).toContain('#588: a load replaces the song of a playing deck')
+    expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
+    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).toContain('Group: Deck loading ◀ testing')
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test(`${surface}: Accept group on such a combination accepts every PR at the head it holds`, async ($, on) => {
+    const prompts: { text: string; asUser: boolean }[] = []
+    const clock = host(on, { ...GROUP_WITH_JOIN_CODE, prompts })
+    await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    await ui.press({ key: 'accept-now-590' })
+
+    expect(prompts).toEqual([{ text: ACCEPT_GROUP, asUser: true }])
+    await ui.unmount()
+  })
+
+  test(`${surface}: one ordinary commit on the merge counts too, and its PRs are listed together when no group names them`, async ($, on) => {
+    const prompts: { text: string; asUser: boolean }[] = []
+    const clock = host(on, {
+      ...GROUP_WITH_JOIN_CODE,
+      head: 'jjj1',
+      mergeParents: ['eeee'],
+      offBase: GROUP_WITH_JOIN_CODE.offBase.slice(1),
+      stateMd: '## Testing now\n- #590: Shift-drop replaces the song of a playing deck',
+      prompts,
+    })
+    await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now, where Shift-drop replaces the song of a playing deck')
+
+    await ui.press({ key: 'accept-now-590' })
+
+    expect(prompts).toEqual([
+      { text: `PRs #588 at ${HEAD_588.slice(0, 12)}, #590 at ${HEAD_590.slice(0, 12)}: tested together and work as intended; mark them ready.`, asUser: true },
+    ])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a PR merged with main and join code on top is a single-PR test`, async ($, on) => {
+    host(on, {
+      pullRequests: GROUP_PRS,
+      head: 'jjj1',
+      mergeParents: ['eeee'],
+      offBase: ['jjj1 eeee', `eeee ${HEAD_600} mmmm`, `${HEAD_600} mmmm`],
+      agents: [],
+      stateMd: '## Testing now\n- #600: the volume marks are drawn',
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now, where the volume marks are drawn')
+    expect(await testingButtons(ui)).toEqual(['open-600:Open', 'accept-now-600:Accept', 'problem-600:Problem found'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: ordinary commits that have no merge of PRs under them still say nothing is being tested`, async ($, on) => {
+    host(on, { ...GROUP_WITH_JOIN_CODE, offBase: ['jjj2 jjj1', 'jjj1 mmmm'] })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(jjj2\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeUndefined()
+    expect(await testingButtons(ui)).toEqual([])
+    await ui.unmount()
+  })
+
+  test(`${surface}: ordinary commits on a PR's own commits say nothing is being tested, though the PR holds a merge`, async ($, on) => {
+    host(on, { ...GROUP_WITH_JOIN_CODE, offBase: ['jjj2 jjj1', `jjj1 ${HEAD_588}`, `${HEAD_588} side mmmm`, 'side mmmm other'] })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test(`${surface}: a merge only in the base, below ordinary commits, is never read: the commits are listed off the base`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, { ...GROUP_WITH_JOIN_CODE, offBase: ['jjj2 mmmm'], onRun: command => commands.push(command) })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(jjj2\)/ })).toBeDefined()
+    await ui.unmount()
+
+    expect(commands.filter(command => command.includes('rev-list'))).toEqual(['git rev-list --parents -n1 jjj2', 'git rev-list --parents jjj2 --not origin/main'])
+  })
+
+  for (const [why, options] of [
+    ['a plain merge', GROUP_ON_CHECKOUT],
+    ['ordinary commits on the merge', GROUP_WITH_JOIN_CODE],
+  ] as const) {
+    test(`${surface}: ${why} of a combination whose PR head moved since is on no open PR`, async ($, on) => {
+      const moved = JSON.stringify(
+        (JSON.parse(GROUP_PRS) as { number: number; headRefOid: string }[]).map(pr => (pr.number === 590 ? { ...pr, headRefOid: '9999999999999999999999999999999999999999' } : pr)),
+      )
+
+      host(on, { ...options, pullRequests: moved })
+      await $.command.run(orch(''))
+
+      const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+      expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR/ })).toBeDefined()
+      await ui.unmount()
+    })
+  }
+
+  test(`${surface}: a combination of someone else's PRs under ordinary commits is found through the all-authors list, with one read of the commits`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, {
+      head: 'jjj1',
+      mergeParents: ['eeee'],
+      offBase: ['jjj1 eeee', 'eeee cccc dddd', 'cccc mmmm', 'dddd mmmm'],
+      onRun: command => commands.push(command),
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now: Their change')
+    await ui.unmount()
+
+    expect(commands.filter(command => command.includes('rev-list'))).toEqual(['git rev-list --parents -n1 jjj1', 'git rev-list --parents jjj1 --not origin/main'])
+  })
+
+  test(`${surface}: a checkout whose commit has no parent reads no commits off the base`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, { head: 'eeee', mergeParents: [], onRun: command => commands.push(command) })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    await ui.unmount()
+
+    expect(commands.filter(command => command.includes('rev-list'))).toEqual(['git rev-list --parents -n1 eeee'])
   })
 }

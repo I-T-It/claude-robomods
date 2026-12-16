@@ -178,6 +178,13 @@ export function nextQuestionId(questions: readonly Pick<Question, 'id'>[], curre
   return questions[(at + 1) % questions.length]?.id ?? null
 }
 
+/** The id of the question before `currentId` in `questions`, the last one before the first; the last when `currentId` is not among them. */
+export function previousQuestionId(questions: readonly Pick<Question, 'id'>[], currentId: string | null): string | null {
+  const at = questions.findIndex(question => question.id === currentId)
+
+  return questions[(at < 1 ? questions.length : at) - 1]?.id ?? null
+}
+
 /** What was answered to a question: the option picked (null: none) and the text typed. With neither there is no answer. */
 export const isAnswered = (answer: QuestionAnswer): boolean => answer.option !== null || answer.text.trim() !== ''
 

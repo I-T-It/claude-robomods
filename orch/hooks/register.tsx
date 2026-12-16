@@ -51,6 +51,7 @@ import {
   nextQuestionId,
   orderQuestions,
   parseQuestionFile,
+  previousQuestionId,
   questionFileNames,
   questionsDirOf,
   sentStill,
@@ -1179,13 +1180,16 @@ async function pickOption($: EngineInterface, id: string, letter: string): Promi
   await update($, questionPicks, current => ({ ...current, [root]: withPick(current[root] ?? {}, id, letter) }))
 }
 
-/** Next question: the pane goes on to the question after the one it shows, the first after the last. */
-async function stepQuestion($: EngineInterface): Promise<void> {
+/**
+ * Next question: the pane goes on to the question after the one it shows, the first after the last. Previous question
+ * (`previousQuestionId`) goes back to the one before it, the last before the first.
+ */
+async function stepQuestion($: EngineInterface, stepId = nextQuestionId): Promise<void> {
   const { open } = await unsentQuestionsOf($)
-  const next = nextQuestionId(open, shownQuestion(open, await read($, questionAt))?.id ?? null)
+  const stepped = stepId(open, shownQuestion(open, await read($, questionAt))?.id ?? null)
 
-  if (next !== null) {
-    await update($, questionAt, () => next)
+  if (stepped !== null) {
+    await update($, questionAt, () => stepped)
   }
 }
 
@@ -1757,7 +1761,7 @@ export const register: Register = on => {
   })
 
   // The Questions pane: the open questions one at a time, from the one clicked in the panel. Nothing is picked until the user
-  // picks; Next question (Enter) steps on, and Send sends only the questions that have an answer.
+  // picks; Next question (Enter) steps on, Previous question steps back, and Send sends only the questions that have an answer.
   on('ui.render', { component: 'Pane', requestId: QUESTIONS_PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
     const { Box, Text, Button } = elements
@@ -1833,6 +1837,7 @@ export const register: Register = on => {
             />
           )}
           <Box flexDirection="row" columnGap={2}>
+            {open.length > 1 && <Button key="previous-question" label="Previous question" onPress={() => void stepQuestion($, previousQuestionId)} />}
             {open.length > 1 && <Button key="next-question" label="Next question" variant="primary" autoFocus onPress={() => void stepQuestion($)} />}
             {open.length > 1 ? (
               <Button key="send-answers" label="Send" onPress={() => void sendAnswers($)} />

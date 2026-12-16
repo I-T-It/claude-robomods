@@ -9,6 +9,7 @@ import {
   orderQuestions,
   parseQuestion,
   parseQuestionFile,
+  previousQuestionId,
   questionFileNames,
   questionsDirOf,
   sentStill,
@@ -192,6 +193,17 @@ describe('stepping through the questions', () => {
     expect(nextQuestionId(list, 'gone')).toBe('q1')
     expect(nextQuestionId(list, null)).toBe('q1')
     expect(nextQuestionId([], 'q1')).toBeNull()
+  })
+
+  test('goes back to the previous, and before the first to the last', () => {
+    expect(previousQuestionId(list, 'q3')).toBe('q2')
+    expect(previousQuestionId(list, 'q1')).toBe('q3')
+  })
+
+  test('a question that is not in the list steps back to the last; no questions step nowhere', () => {
+    expect(previousQuestionId(list, 'gone')).toBe('q3')
+    expect(previousQuestionId(list, null)).toBe('q3')
+    expect(previousQuestionId([], 'q1')).toBeNull()
   })
 
   test('the shown question is the one named, else the first', () => {

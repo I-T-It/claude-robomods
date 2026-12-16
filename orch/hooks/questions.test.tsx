@@ -304,6 +304,65 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await panel.unmount()
   })
 
+  test(`${surface}: Previous question sits before Next question and steps back through every question from the one clicked, round to the last`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q44-audio-host' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+    const previous = await ui.find({ key: 'previous-question' })
+    const heading = async () => (await paneTexts(ui)).find(text => text.startsWith('Question '))
+    const buttonKeys = async () => (await ui.findAll({ type: 'Button' })).map(button => button.key).filter(key => !key?.startsWith('option-'))
+
+    expect(await buttonKeys()).toEqual(['previous-question', 'next-question', 'send-answers'])
+    expect(previous?.props.label).toBe('Previous question')
+    expect(previous?.props.variant).toBeUndefined()
+    expect(previous?.props.autoFocus).toBeUndefined()
+    expect((await ui.find({ key: 'next-question' }))?.props).toMatchObject({ variant: 'primary', autoFocus: true })
+    expect(await heading()).toBe('Question 2 of 3')
+    await ui.press({ key: 'previous-question' })
+    expect(await heading()).toBe('Question 1 of 3')
+    await ui.press({ key: 'previous-question' })
+    expect(await heading()).toBe('Question 3 of 3')
+    await ui.press({ key: 'previous-question' })
+    expect(await heading()).toBe('Question 2 of 3')
+    await ui.press({ key: 'next-question' })
+    expect(await heading()).toBe('Question 3 of 3')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
+  test(`${surface}: the pane keeps what was picked and typed while stepping back, until it is sent`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+
+    await panel.press({ key: 'question-q44-audio-host' })
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    await ui.press({ key: 'option-q44-audio-host-1' })
+    await ui.input({ key: 'text-q44-audio-host', text: 'strings first', kind: 'change' })
+    await ui.press({ key: 'previous-question' })
+    // The question before starts empty; its field has no text of the other.
+    expect((await optionLines(ui)).every(line => line.startsWith('○'))).toBe(true)
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('')
+    await ui.input({ key: 'text-q58-last-started', text: 'only on Play', kind: 'change' })
+    await ui.press({ key: 'previous-question' })
+    await ui.press({ key: 'previous-question' })
+    expect((await optionLines(ui)).map(line => line[0])).toEqual(['○', '●'])
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('strings first')
+    expect(await paneTexts(ui)).toContain('2 answered')
+    await ui.press({ key: 'previous-question' })
+    expect((await ui.find({ type: 'Input' }))?.props.value).toBe('only on Play')
+    await ui.unmount()
+    await panel.unmount()
+  })
+
   test(`${surface}: Enter in the text field steps on too, and the blocking question says so`, async ($, on) => {
     host(on)
     await $.command.run(orch(''))
@@ -535,7 +594,7 @@ test('on the phone app, which has no text field, the options still pick and Send
   await panel.unmount()
 })
 
-test('with one question open, Send is the default button and there is no Next question', async ($, on) => {
+test('with one question open, Send is the default button and there is no Previous question or Next question', async ($, on) => {
   host(on, { 'q1-only.md': '---\nlabel: Only one\n---\nShall we?\n- a) yes\n- b) no' })
   await $.command.run(orch(''))
 
@@ -545,6 +604,7 @@ test('with one question open, Send is the default button and there is no Next qu
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
 
+  expect(await ui.find({ key: 'previous-question' })).toBeUndefined()
   expect(await ui.find({ key: 'next-question' })).toBeUndefined()
   expect((await ui.find({ key: 'send-answers' }))?.props).toMatchObject({ variant: 'primary', autoFocus: true })
   expect(await paneTexts(ui)).toContain('Question 1 of 1')

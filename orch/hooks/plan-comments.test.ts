@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { changesOf } from './plan-changes'
-import { commentsInChanges, offerOf, piecesOf, shortOf, spotOf } from './plan-comments'
+import { rowsOf } from './plan-changes'
+import { offerOf, piecesOf, shortOf, spotOf } from './plan-comments'
 
 const lines = (...text: string[]) => text.join('\n')
 const PLAN = lines(
@@ -27,14 +27,16 @@ const PLAN = lines(
   '',
   'Change the colours last.', // 21
 )
-const comment = (quote: string, line: number | null, section: string, text = 'Why?', id = 1) => ({ id, quote, line, section, text })
+const NOW = PLAN.replace('2. Change the colours.', '2. Change the colours and the borders.').replace('| Printing | Always light |\n', '')
+const comment = (quote: string, line: number, section: string, text = 'Why?', id = 1, version = 2) => ({ id, quote, line, section, version, text })
+const plain = (plan: string) => rowsOf(plan, plan)
 
 describe('a selection in the whole plan', () => {
-  const offer = (selected: string) => offerOf({ plan: PLAN, changes: null }, selected)
+  const offer = (selected: string) => offerOf(plain(PLAN), selected)
 
   test('is found without the marks the panel draws otherwise: bold, links, rewrapped rows', () => {
-    expect(offer('You get a dark theme. It follows the system.')).toEqual({ quote: 'You get a dark theme. It follows the system.', line: 5, section: 'Dark mode', count: 1 })
-    expect(offer(' the switch, and remember it.\n')).toEqual({ quote: 'the switch, and remember it.', line: 9, section: 'Scope', count: 1 })
+    expect(offer('You get a dark theme. It follows the system.')).toEqual({ quote: 'You get a dark theme. It follows the system.', line: 5, section: 'Dark mode', count: 1, isOld: false })
+    expect(offer(' the switch, and remember it.\n')).toEqual({ quote: 'the switch, and remember it.', line: 9, section: 'Scope', count: 1, isOld: false })
   })
 
   test('may run over list items with their numbers, and over the drawn rows and rules of a table', () => {
@@ -44,6 +46,7 @@ describe('a selection in the whole plan', () => {
       line: 18,
       section: 'Edge cases',
       count: 1,
+      isOld: false,
     })
   })
 
@@ -59,85 +62,110 @@ describe('a selection in the whole plan', () => {
   })
 })
 
-describe('a selection in the changes', () => {
-  const now = PLAN.replace('2. Change the colours.', '2. Change the colours and the borders.').replace('| Printing | Always light |\n', '')
-  const changes = changesOf(PLAN, now)
-  const offer = (selected: string) => offerOf({ plan: now, changes }, selected)
+describe('a selection in the diff', () => {
+  const offer = (selected: string) => offerOf(rowsOf(PLAN, NOW), selected)
 
-  test('in a reworded block quotes the text as it is now, also when taken-out words were selected', () => {
-    expect(offer('~ 2. Change the colours. colours and the borders.')).toEqual({ quote: 'Change the colours and the borders.', line: 11, section: 'Scope', count: 1 })
+  test('of an unchanged or a new text is on the new version', () => {
+    expect(offer('Add the switch')).toEqual({ quote: 'Add the switch', line: 9, section: 'Scope', count: 1, isOld: false })
+    expect(offer('+ 2. Change the colours and the borders.')).toEqual({ quote: '2. Change the colours and the borders.', line: 11, section: 'Scope', count: 1, isOld: false })
   })
 
-  test('only looks at what the changes show: a text that is once among them is found, though the plan has it twice', () => {
-    expect(offer('Change the')).toMatchObject({ line: 11, section: 'Scope', count: 1 })
+  test('of a removed text is on the old version, with the line it had there', () => {
+    expect(offer('- Printing │ Always light')).toEqual({ quote: 'Printing │ Always light', line: 19, section: 'Edge cases', count: 1, isOld: true })
   })
 
-  test('of removed text has no line', () => {
-    expect(offer('- Printing │ Always light')).toEqual({ quote: 'Printing │ Always light', line: null, section: 'Edge cases', count: 1 })
+  test('of words a reworded text kept, which are in both its lines, is on the new one', () => {
+    expect(offerOf(rowsOf('Start the app with a key.', 'Start the app with a click.'), 'the app')).toMatchObject({ line: 1, count: 1, isOld: false })
+    expect(offerOf(rowsOf('Start the app with a key.', 'Start the app with a click.'), 'with a key')).toMatchObject({ line: 1, count: 1, isOld: true })
   })
 
-  test('of text the changes do not show is none', () => {
-    expect(offer('Add the switch')).toBeNull()
+  test('that runs over old and new lines quotes the text as it is now', () => {
+    expect(offer('the colours.\n+ 2. Change the colours and the')).toEqual({ quote: 'Change the colours and the borders.', line: 11, section: 'Scope', count: 1, isOld: false })
   })
 })
 
 describe('where a comment is after the plan changed', () => {
   test('it moves along with its text', () => {
-    expect(spotOf(`One more line.\n\n${PLAN}`, comment('the icons', 12, 'Scope'))).toEqual({ line: 14, endLine: 14, section: 'Scope' })
+    expect(spotOf(plain(`One more line.\n\n${PLAN}`), comment('the icons', 12, 'Scope'))).toMatchObject({ line: 14, section: 'Scope' })
   })
 
   test('a text that is now there twice is the one in its own section, else the nearest', () => {
-    expect(spotOf(PLAN, comment('Change the colours', 21, 'Edge cases'))?.line).toBe(21)
-    expect(spotOf(PLAN, comment('Change the colours', 12, 'Gone'))?.line).toBe(11)
+    expect(spotOf(plain(PLAN), comment('Change the colours', 21, 'Edge cases'))?.line).toBe(21)
+    expect(spotOf(plain(PLAN), comment('Change the colours', 12, 'Gone'))?.line).toBe(11)
   })
 
-  test('a text that changed or is gone has no place, nor has a comment on removed text', () => {
-    expect(spotOf(PLAN, comment('Change the sounds', 11, 'Scope'))).toBeNull()
-    expect(spotOf(PLAN, comment('the icons', null, 'Scope'))).toBeNull()
+  test('a text that changed or is gone has no place; in the diff with a version that has it, it does', () => {
+    expect(spotOf(plain(NOW), comment('Always light', 19, 'Edge cases'))).toBeNull()
+    expect(spotOf(rowsOf(PLAN, NOW), comment('Always light', 19, 'Edge cases'))).toMatchObject({ line: 19, section: 'Edge cases' })
   })
 })
 
-describe('the plan cut where its comments show', () => {
-  const cut = (...comments: ReturnType<typeof comment>[]) => piecesOf(PLAN, comments).map(piece => [piece.text.trim().split('\n').at(-1), ...piece.comments.map(({ id }) => id)])
+describe('the plan cut where its changes and comments show', () => {
+  /** Each piece short: the last line of markdown, or the row as the diff shows it; then the ids of the comments after it. */
+  const cut = (before: string, after: string, ...comments: ReturnType<typeof comment>[]) =>
+    piecesOf(rowsOf(before, after), after, comments).map(piece => [
+      piece.row === null ? piece.text.split('\n').at(-1) : `${{ both: ' ', old: '-', new: '+' }[piece.row.side]} ${plain2(piece.row)}`,
+      ...piece.comments.map(({ id }) => id),
+    ])
+  const plain2 = (row: { parts: { text: string }[] }) => row.parts.map(part => part.text).join(' ')
 
-  test('without comments it is one piece', () => {
-    expect(piecesOf(PLAN, [])).toEqual([{ text: PLAN, comments: [] }])
+  test('a plan without changes or comments is one piece of markdown', () => {
+    expect(piecesOf(plain(PLAN), PLAN, [])).toEqual([{ text: PLAN, row: null, indent: 0, isApart: false, comments: [] }])
+  })
+
+  test('the unchanged text around a change stays markdown; the changed lines are rows of their own', () => {
+    expect(cut('one\n\ntwo of it\n\nthree', 'one\n\ntwo of them\n\nthree')).toEqual([['one'], ['- two of it'], ['+ two of them'], ['three']])
+  })
+
+  test('a table with a change is drawn by row, all of it, since half a table is no markdown; one without stays whole', () => {
+    expect(cut(PLAN, NOW).slice(-5)).toEqual([['## 2. Edge cases'], ['  Case │ What happens'], ['  No system theme │ Light'], ['- Printing │ Always light'], ['Change the colours last.']])
+    expect(cut(`${PLAN} Then stop.`, PLAN).slice(0, 1)).toEqual([['| Printing | Always light |']])
+  })
+
+  test('what comes after a changed item keeps its indent, and a paragraph the blank line above it', () => {
+    expect(piecesOf(rowsOf('- a', '- b\n  - c\n  - d\n- e\n\nf'), '- b\n  - c\n  - d\n- e\n\nf', []).map(({ text, row, indent, isApart }) => [row?.side ?? text, indent, isApart])).toEqual([
+      ['old', 0, false],
+      ['new', 0, false],
+      ['new', 2, false],
+      ['new', 2, false],
+      ['new', 0, false],
+      ['new', 0, true],
+    ])
+    expect(piecesOf(rowsOf('- a\n  - c\n- e\n\nf', '- b\n  - c\n- e\n\nf'), '- b\n  - c\n- e\n\nf', []).slice(2).map(({ text, indent }) => [text, indent])).toEqual([
+      ['- c', 2],
+      ['- e\n\nf', 0],
+    ])
+  })
+
+  test('a new line right after an old one has no blank line in between, also when it is not a rewording of it', () => {
+    expect(piecesOf(rowsOf('a\n\nUse one file.', 'a\n\nAsk the user.\n\nThen stop.'), 'a\n\nAsk the user.\n\nThen stop.', []).map(({ row, isApart }) => [row?.side ?? 'both', isApart])).toEqual([
+      ['both', false],
+      ['old', true],
+      ['new', false],
+      ['new', true],
+    ])
   })
 
   test('a comment comes after the paragraph or the list item it is on, two on one block together', () => {
-    expect(cut(comment('dark theme', 5, 'Dark mode', 'a', 1), comment('remember it', 10, 'Scope', 'b', 2), comment('Add the switch', 9, 'Scope', 'c', 3))).toEqual([
+    expect(cut(PLAN, PLAN, comment('dark theme', 5, 'Dark mode', 'a', 1), comment('remember it', 10, 'Scope', 'b', 2), comment('Add the switch', 9, 'Scope', 'c', 3))).toEqual([
       ['You get a **dark theme**. It follows the [system](https://x.test/a).', 1],
       ['   remember it.', 2, 3],
       ['Change the colours last.'],
     ])
   })
 
-  test('a comment on a table row comes after the table, which stays whole', () => {
-    expect(cut(comment('No system theme', 18, 'Edge cases'))).toEqual([['| Printing | Always light |', 1], ['Change the colours last.']])
+  test('a comment on a row of an unchanged table comes after the table, which stays whole', () => {
+    expect(cut(PLAN, PLAN, comment('No system theme', 18, 'Edge cases'))).toEqual([['| Printing | Always light |', 1], ['Change the colours last.']])
   })
 
-  test('a nested item stays with the item it is under', () => {
-    expect(piecesOf(lines('- a', '  - b', '  - c', '- d'), [comment('b', 2, '')]).map(piece => piece.text)).toEqual(['- a\n  - b\n  - c', '- d'])
+  test('in the diff a comment comes after the row it is on, and one on the old text of a reworded line after both its lines', () => {
+    expect(cut(PLAN, NOW, comment('Printing', 19, 'Edge cases', 'a', 1, 1)).at(-2)).toEqual(['- Printing │ Always light', 1])
+    expect(cut('Start it with a key.\n\nlast', 'Start it with a click.\n\nlast', comment('a key', 1, '', 'a', 1, 1))).toEqual([['- Start it with a key.'], ['+ Start it with a click.', 1], ['last']])
   })
 
   test('a comment whose text is gone comes under its heading, or on top when that is gone too', () => {
-    expect(cut(comment('sounds', 11, 'Scope'))).toEqual([['## 1. Scope', 1], ['Change the colours last.']])
-    expect(cut(comment('sounds', 11, 'Sounds'))).toEqual([['', 1], ['Change the colours last.']])
-  })
-})
-
-describe('comments in the changes', () => {
-  test('each shows with the change it is on; the others are the rest', () => {
-    const now = PLAN.replace('2. Change the colours.', '2. Change the colours and the borders.').replace('| Printing | Always light |\n', '')
-    const changes = changesOf(PLAN, now)
-    const onChanged = comment('the borders', 11, 'Scope', 'a', 1)
-    const onRemoved = comment('Printing', null, 'Edge cases', 'b', 2)
-    const elsewhere = comment('the icons', 12, 'Scope', 'c', 3)
-    const placed = commentsInChanges(changes, now, [onChanged, onRemoved, elsewhere])
-
-    expect(placed.of.get(changes[0]!.changes[0]!)).toEqual([onChanged])
-    expect(placed.of.get(changes[1]!.changes[0]!)).toEqual([onRemoved])
-    expect(placed.rest).toEqual([elsewhere])
+    expect(cut(PLAN, PLAN, comment('sounds', 11, 'Scope'))).toEqual([['## 1. Scope', 1], ['Change the colours last.']])
+    expect(cut(PLAN, PLAN, comment('sounds', 11, 'Sounds'))).toEqual([['', 1], ['Change the colours last.']])
   })
 })
 

@@ -1,18 +1,24 @@
 import type { PlanComment, PlanOffer } from '../types'
-import { blocksOf, plainOf } from './plan-changes'
-import type { Change, ChangedSection, Part } from './plan-changes'
+import { plainOf } from './plan-changes'
+import type { DiffRow } from './plan-changes'
 
 /**
- * Comments on parts of a plan, for the Plan panel. The engine gives the text the user selected and not where it is, so it is
- * looked up in the plan: by its letters and digits alone, since the panel draws no markdown marks, wraps lines and puts
- * rules around a table.
+ * Comments on parts of a plan, for the Plan panel, and the pieces it draws the plan in. The engine gives the text the user
+ * selected and not where it is, so it is looked up in the rows shown: by its letters and digits alone, since the panel draws no
+ * markdown marks, wraps lines and puts rules around a table.
  */
 
-/** A stretch of the plan, or of the changes as shown: its letters, the lines it is on (null for removed text) and its heading. */
-type Stretch = { letters: string; line: number | null; endLine: number | null; section: string; parts?: readonly Part[] }
+/** A line of the rows: its letters, the row and the line it is in, and the heading above it in that row's version. */
+type Stretch = { letters: string; at: number; row: DiffRow; line: number; section: string }
 
-/** Where a commented text is in the plan as it is now. */
-export type Spot = { line: number; endLine: number; section: string }
+/** Where a commented text is in the rows shown: in row `at`, on `line` of that row's version. */
+export type Spot = { at: number; line: number; section: string }
+
+/**
+ * What the panel draws one after the other: markdown, or a row of its own (`text` is empty then). `indent` is the columns it is
+ * moved in by, as a list item under another one is; `isApart` that a blank line is above it.
+ */
+export type Piece = { text: string; row: DiffRow | null; indent: number; isApart: boolean; comments: PlanComment[] }
 
 /** The letters and digits of a text. The number of a list item is left out, as markdown may count on from another, and so is the address of a link. */
 function lettersOf(text: string): string {
@@ -28,51 +34,40 @@ function lettersOf(text: string): string {
     .join('')
 }
 
-/** The plan looked in last: one drawing of the panel looks up every comment in the same one. */
-let lastPlan: { plan: string; stretches: Stretch[] } = { plan: '', stretches: [] }
+/** The stretches of the rows looked in, kept: one drawing of the panel looks up every comment in the same ones. */
+const stretchesKept = new WeakMap<readonly DiffRow[], Stretch[]>()
 
-function stretchesOfPlan(plan: string): Stretch[] {
-  if (lastPlan.plan === plan) {
-    return lastPlan.stretches
+function stretchesOf(rows: readonly DiffRow[]): Stretch[] {
+  const kept = stretchesKept.get(rows)
+
+  if (kept !== undefined) {
+    return kept
   }
 
-  let section = ''
-  const stretches = blocksOf(plan).flatMap(block => {
-    section = block.kind === 'heading' ? plainOf(block) : section
+  const section = { old: '', new: '' }
+  const stretches = rows.flatMap((row, at) => {
+    const { side, block } = row
 
-    return block.text.split('\n').flatMap((text, at) => {
+    if (block.kind === 'heading') {
+      section.old = side === 'new' ? section.old : plainOf(block)
+      section.new = side === 'old' ? section.new : plainOf(block)
+    }
+
+    return block.text.split('\n').flatMap((text, index) => {
       const isFence = block.kind === 'code' && /^\s*(```|~~~)/.test(text)
 
-      return isFence ? [] : [{ letters: lettersOf(text), line: block.line + at, endLine: block.line + at, section }]
+      return isFence ? [] : [{ letters: lettersOf(text), at, row, line: block.line + index, section: side === 'old' ? section.old : section.new }]
     })
   })
 
-  lastPlan = { plan, stretches }
+  stretchesKept.set(rows, stretches)
 
   return stretches
 }
 
-const textOf = (parts: readonly Part[]): string => parts.map(part => part.text).join('\n')
-/** The words of a reworded text that are in the plan now. */
-const nowOf = (parts: readonly Part[]): string => parts.filter(part => part.kind !== 'removed').map(part => part.text).join(' ')
-
-function stretchesOfChanges(sections: readonly ChangedSection[]): Stretch[] {
-  return sections.flatMap(({ heading, marker, line, changes }) => {
-    const section = nowOf(heading) || textOf(heading)
-    const stretch = (parts: readonly Part[], number: string, from: number | null, to: number | null) => ({
-      letters: lettersOf(`${number} ${textOf(parts)}`),
-      line: from,
-      endLine: to,
-      section,
-      parts,
-    })
-
-    return [stretch(heading, marker, line, line), ...changes.map(change => stretch(change.parts, change.marker, change.line, change.endLine))]
-  })
-}
-
-/** Every place `text` is in the stretches: the one it starts in and the one it ends in. */
-function find(stretches: readonly Stretch[], text: string): { first: Stretch; last: Stretch }[] {
+/** Every place `text` is in the rows: the stretch it starts in and the one it ends in. */
+function find(rows: readonly DiffRow[], text: string): { first: Stretch; last: Stretch }[] {
+  const stretches = stretchesOf(rows)
   const letters = lettersOf(text)
   const all = stretches.map(stretch => stretch.letters).join('')
   const found: { first: Stretch; last: Stretch }[] = []
@@ -93,116 +88,122 @@ function find(stretches: readonly Stretch[], text: string): { first: Stretch; la
   return found
 }
 
-/** The selected text as a quote: without the rules of a table, the marks of the changes view and the padding. */
-function quoteOf(selected: string, isInChanges: boolean): string {
+/** The selected text as a quote: without the rules of a table, the marks at the start of a line and the padding. */
+function quoteOf(selected: string): string {
   return selected
     .split('\n')
     .filter(line => /[\p{L}\p{N}]/u.test(line))
-    .map(line => line.replace(/^[\s│]+|[\s│]+$/g, '').replace(isInChanges ? /^[+~-]\s+/ : '', '').replace(/\s+/g, ' '))
+    .map(line => line.replace(/^[\s│]+|[\s│]+$/g, '').replace(/^([+•-]\s+)+/, '').replace(/\s+/g, ' '))
     .join('\n')
 }
 
 /**
- * What the panel offers to comment on for the text the user selected, or null when that is not from what it shows: the whole
- * plan, or `changes`. `count` is how often the text is in there; from two it is not clear which one was meant. Where the
- * selection held words that were taken out, the quote is the reworded text as it is now.
+ * What the panel offers to comment on for the text the user selected, or null when that is not from the rows it shows. `isOld`
+ * says the text is only in the old version. `count` is how often the text is there; from two it is not clear which one was
+ * meant. A selection over old and new lines is on the new ones.
  */
-export function offerOf(shown: { plan: string; changes: readonly ChangedSection[] | null }, selected: string): PlanOffer | null {
-  const found = find(shown.changes === null ? stretchesOfPlan(shown.plan) : stretchesOfChanges(shown.changes), selected)
-  const { first, last } = found[0] ?? {}
+export function offerOf(rows: readonly DiffRow[], selected: string): PlanOffer | null {
+  const found = find(rows, selected)
+  // The words a reworded text kept are in its old and in its new row: the new one is meant.
+  const meant = found.filter(({ first, last }) => {
+    const isInOld = first.row.side === 'old' && first.row.isReworded && last.at === first.at
 
-  if (first === undefined) {
+    return !(isInOld && found.some(other => other.first.at === first.at + 1 && other.last.at === first.at + 1))
+  })
+  const { first, last } = meant[0] ?? {}
+
+  if (first === undefined || last === undefined) {
     return null
   }
 
-  const quote = quoteOf(selected, shown.changes !== null)
-  const isNow = find(stretchesOfPlan(shown.plan), quote).some(
-    ({ first: { line } }) => line !== null && first.line !== null && first.endLine !== null && line >= first.line && line <= first.endLine,
-  )
-  const isMixed = !isNow && first === last && first.line !== null && first.parts !== undefined
+  const over = rows.slice(first.at, last.at + 1)
+  const now = over.filter(row => row.side !== 'old')
 
-  return { quote: isMixed ? nowOf(first.parts ?? []) : quote, line: first.line, section: first.section, count: found.length }
-}
+  if (now.length > 0 && now.length < over.length) {
+    const start = stretchesOf(rows).find(stretch => stretch.row === now[0]) ?? first
 
-/**
- * Where a comment's text is in the plan now: in the section it was made in when the text is there, else the nearest to its
- * line. Null when the text changed or is gone, or was removed text when the comment was made.
- */
-export function spotOf(plan: string, comment: PlanComment): Spot | null {
-  const { line, section } = comment
-
-  if (line === null) {
-    return null
+    return { quote: now.map(row => plainOf(row.block)).join('\n'), line: start.line, section: start.section, count: meant.length, isOld: false }
   }
 
-  const found = find(stretchesOfPlan(plan), comment.quote).map(({ first, last }) => ({ line: first.line ?? 0, endLine: last.line ?? 0, section: first.section }))
-  const own = found.filter(spot => spot.section === section)
-  const [nearest] = (own.length > 0 ? own : found).sort((a, b) => Math.abs(a.line - line) - Math.abs(b.line - line))
-
-  return nearest ?? null
+  return { quote: quoteOf(selected), line: first.line, section: first.section, count: meant.length, isOld: now.length === 0 }
 }
 
 /**
- * The plan cut after each paragraph, list item or table that has comments, with those comments: markdown is drawn a piece at a
- * time, so they can show in between. A comment whose text is gone comes under its heading, or on top when that is gone too.
+ * Where a comment's text is in the rows shown: in the new version when it is there, else in the old one; in the section it was
+ * made in when the text is there, else the nearest to its line. Null when neither version has the text.
  */
-export function piecesOf(plan: string, comments: readonly PlanComment[]): { text: string; comments: PlanComment[] }[] {
+export function spotOf(rows: readonly DiffRow[], comment: PlanComment): Spot | null {
+  const found = find(rows, comment.quote).map(({ first, last }) => ({ at: last.at, line: first.line, section: first.section, isOld: last.row.side === 'old' }))
+  const now = found.filter(spot => !spot.isOld)
+  const own = (now.length > 0 ? now : found).filter(spot => spot.section === comment.section)
+  const [nearest] = (own.length > 0 ? own : now.length > 0 ? now : found).sort((a, b) => Math.abs(a.line - comment.line) - Math.abs(b.line - comment.line))
+
+  return nearest === undefined ? null : { at: nearest.at, line: nearest.line, section: nearest.section }
+}
+
+/** The rows to draw as a row of their own: the changed ones, the lines of a changed code block, and every row of a changed table, as half a table is no markdown. */
+function ownRowsOf(rows: readonly DiffRow[]): Set<DiffRow> {
+  const own = new Set<DiffRow>()
+
+  for (let at = 0; at < rows.length; at += 1) {
+    const next = rows.findIndex((row, index) => index > at && row.block.kind !== 'row')
+    const run = rows[at]?.block.kind === 'row' ? rows.slice(at, next === -1 ? rows.length : next) : rows.slice(at, at + 1)
+
+    if (run.some(row => row.side !== 'both' || row.block.kind === 'line')) {
+      run.forEach(row => own.add(row))
+    }
+
+    at += run.length - 1
+  }
+
+  return own
+}
+
+/**
+ * The plan as the panel draws it, `plan` being the new version of the rows: what did not change as markdown, cut where a change
+ * or a comment comes in between, and what did as rows. A comment comes after the block it is on (after the table, when that
+ * did not change). One whose text is gone comes under its heading, or on top when that is gone too.
+ */
+export function piecesOf(rows: readonly DiffRow[], plan: string, comments: readonly PlanComment[]): Piece[] {
   const lines = plan.split('\n')
-  const blocks = blocksOf(plan)
-  const cuts = new Map<number, PlanComment[]>()
-  // An item under another one, and a row of the same table, can't be cut off from what is above it.
-  const isCutOff = (at: number) => !/^\s/.test(blocks[at]?.text ?? '') && !(blocks[at]?.kind === 'row' && blocks[at - 1]?.kind === 'row')
+  const own = ownRowsOf(rows)
+  const after = new Map<number, PlanComment[]>()
+  const indentOf = (block: DiffRow['block']) => /^ */.exec(block.text)?.[0].length ?? 0
 
   for (const comment of comments) {
-    const spot = spotOf(plan, comment)
-    const at =
-      spot === null
-        ? blocks.findIndex(block => block.kind === 'heading' && plainOf(block) === comment.section)
-        : blocks.findLastIndex(block => block.line <= spot.endLine)
-    let next = at + 1
+    let at = spotOf(rows, comment)?.at ?? rows.findLastIndex(({ block }) => block.kind === 'heading' && plainOf(block) === comment.section)
+    const row = rows[at]
 
-    while (at !== -1 && next < blocks.length && !isCutOff(next)) {
-      next += 1
+    if (row?.side === 'old' && row.isReworded) {
+      at += 1
     }
 
-    const cut = at === -1 ? 0 : (blocks[next]?.line ?? lines.length + 1) - 1
-
-    cuts.set(cut, [...(cuts.get(cut) ?? []), comment])
-  }
-
-  const ends = [...cuts.keys()].sort((a, b) => a - b)
-  const pieces = ends.map((end, at) => ({ text: lines.slice(ends[at - 1] ?? 0, end).join('\n'), comments: cuts.get(end) ?? [] }))
-  const rest = lines.slice(ends.at(-1) ?? 0).join('\n')
-
-  return rest.trim() === '' && pieces.length > 0 ? pieces : [...pieces, { text: rest, comments: [] }]
-}
-
-/** The comments on each change of the changes view, and the ones on a part of the plan it does not show. */
-export function commentsInChanges(
-  sections: readonly ChangedSection[],
-  plan: string,
-  comments: readonly PlanComment[],
-): { of: Map<Change, PlanComment[]>; rest: PlanComment[] } {
-  const changes = sections.flatMap(section => section.changes)
-  const placed = new Map<Change, PlanComment[]>()
-  const rest: PlanComment[] = []
-
-  for (const comment of comments) {
-    const spot = spotOf(plan, comment)
-    const change = changes.find(({ line, endLine, parts }) =>
-      line === null || endLine === null
-        ? spot === null && lettersOf(textOf(parts)).includes(lettersOf(comment.quote))
-        : spot !== null && line <= spot.endLine && spot.endLine <= endLine,
-    )
-
-    if (change === undefined) {
-      rest.push(comment)
-    } else {
-      placed.set(change, [...(placed.get(change) ?? []), comment])
+    while (row?.block.kind === 'row' && !own.has(row) && rows[at + 1]?.block.kind === 'row') {
+      at += 1
     }
+
+    after.set(at, [...(after.get(at) ?? []), comment])
   }
 
-  return { of: placed, rest }
+  const pieces: Piece[] = after.has(-1) ? [{ text: '', row: null, indent: 0, isApart: false, comments: after.get(-1) ?? [] }] : []
+
+  for (let at = 0; at < rows.length; at += 1) {
+    const row = rows[at] as DiffRow
+    const indent = indentOf(row.block)
+    let end = at
+
+    while (!own.has(row) && !after.has(end) && end + 1 < rows.length && !own.has(rows[end + 1] as DiffRow) && indentOf((rows[end + 1] as DiffRow).block) >= indent) {
+      end += 1
+    }
+
+    const text = lines.slice(row.block.line - 1, rows[end]?.block.endLine).map(line => line.replace(new RegExp(`^ {0,${indent}}`), '')).join('\n')
+    const isApart = pieces.length > 0 && row.block.isApart && !(row.side === 'new' && rows[at - 1]?.side === 'old')
+
+    pieces.push({ text: own.has(row) ? '' : text, row: own.has(row) ? row : null, indent: row.block.kind === 'line' ? 0 : indent, isApart, comments: after.get(end) ?? [] })
+    at = end
+  }
+
+  return pieces
 }
 
 /** A text on one line of the panel, cut to `length`. */

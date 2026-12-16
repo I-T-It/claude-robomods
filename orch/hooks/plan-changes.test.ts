@@ -1,15 +1,11 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { blocksOf, changesOf, countOf, plainOf } from './plan-changes'
+import { blocksOf, changeCountOf, plainOf, rowsOf } from './plan-changes'
 
 const lines = (...text: string[]) => text.join('\n')
-/** What the view shows, short: the heading, then each change as `+`, `-` or `~` with the words taken out in [-…-] and put in as {+…+}. */
+/** The rows as the diff shows them: `-` for an old one, `+` for a new one, with the words that differ in a reworded one between stars. */
 const shown = (before: string, after: string) =>
-  changesOf(before, after).map(section => [
-    section.heading.map(markOf).join(' ') || '(top)',
-    ...section.changes.map(change => `${{ added: '+', removed: '-', changed: '~' }[change.kind]} ${change.parts.map(markOf).join(' ')}`),
-  ])
-const markOf = (part: { text: string; kind: string }) => (part.kind === 'added' ? `{+${part.text}+}` : part.kind === 'removed' ? `[-${part.text}-]` : part.text)
+  rowsOf(before, after).map(({ side, parts }) => `${{ both: ' ', old: '-', new: '+' }[side]} ${parts.map(part => (part.isChanged ? `*${part.text}*` : part.text)).join(' ')}`)
 
 describe('blocks of a plan', () => {
   test('a heading, a paragraph, each list item, each table row and a code block are blocks, with their lines', () => {
@@ -45,90 +41,70 @@ describe('blocks of a plan', () => {
   })
 })
 
-describe('changes since the last response', () => {
-  test('a plan that did not change has none', () => {
+describe('the rows of two versions', () => {
+  test('a version next to itself is every block once, with nothing changed', () => {
     const plan = lines('# A', '', 'text', '', '- item')
 
-    expect(changesOf(plan, plan)).toEqual([])
-    expect(countOf(changesOf(plan, plan))).toBe(0)
+    expect(shown(plan, plan)).toEqual(['  A', '  text', '  item'])
+    expect(changeCountOf(rowsOf(plan, plan))).toBe(0)
   })
 
-  test('each change is under the heading it is in, and sections without one are left out', () => {
-    const before = lines('# Plan', '', 'Intro.', '', '## Scope', '', '- one', '- two', '', '## Tests', '', 'Same here.')
-    const after = lines('# Plan', '', 'Intro.', '', '## Scope', '', '- one', '- two', '- three', '', '## Tests', '', 'Same here.')
-
-    expect(shown(before, after)).toEqual([['Scope', '+ {+three+}']])
-    expect(countOf(changesOf(before, after))).toBe(1)
-  })
-
-  test('a reworded block shows once, with the words taken out and put in', () => {
-    expect(shown(lines('## Scope', '', 'The pane opens on the left side.'), lines('## Scope', '', 'The pane opens on the right side.'))).toEqual([
-      ['Scope', '~ The pane opens on the [-left-] {+right+} side.'],
+  test('the whole plan is there, unchanged blocks once, and each removed and added one where it was', () => {
+    expect(shown(lines('# A', '', '- one', '- two', '', '# B', '', 'Last.'), lines('# A', '', '- one', '- three and more', '', '# B', '', 'Last.', '', 'Really.'))).toEqual([
+      '  A',
+      '  one',
+      '- two',
+      '+ three and more',
+      '  B',
+      '  Last.',
+      '+ Really.',
     ])
   })
 
-  test('a full stop that moved does not make a reworded block two', () => {
-    expect(shown(lines('## Tests', '', 'Run them.'), lines('## Tests', '', 'Run them twice.'))).toEqual([['Tests', '~ Run [-them.-] {+them twice.+}']])
+  test('a reworded block shows its old text and then its new one, with the words that differ marked', () => {
+    expect(shown('Open it at the top now.', 'Open it at the bottom now, please.')).toEqual(['- Open it at the *top now.*', '+ Open it at the *bottom now, please.*'])
+    expect(shown('# Old name of it', '# New name of it')).toEqual(['- *Old* name of it', '+ *New* name of it'])
   })
 
-  test('a block replaced by one that has little in common shows as removed and added', () => {
-    expect(shown(lines('## Scope', '', 'Use a watcher on the folder.'), lines('## Scope', '', 'Nothing runs by itself.'))).toEqual([
-      ['Scope', '- [-Use a watcher on the folder.-]', '+ {+Nothing runs by itself.+}'],
+  test('blocks with little in common are not marked by word: the old one is gone, the new one is new', () => {
+    expect(shown('Use a file for each version.', 'The panel asks first.')).toEqual(['- Use a file for each version.', '+ The panel asks first.'])
+  })
+
+  test('a line that went into a longer one is reworded too, and the block it has most in common with is the one', () => {
+    expect(shown('Steps 2 to 5 each get a test by you.', 'Every window gets a gear in its title bar, with the same pane everywhere. Steps 2 to 5 each get a test by you, together with step 4, or all at once.')).toEqual([
+      '- Steps 2 to 5 each get a test by *you.*',
+      '+ *Every window gets a gear in its title bar, with the same pane everywhere.* Steps 2 to 5 each get a test by *you, together with step 4, or all at once.*',
+    ])
+    expect(shown('Files: the app, the store and the tests.', lines('Files: the app, the docs and the rest.', '', 'Files: the app, the store and the specs.'))).toEqual([
+      '+ Files: the app, the docs and the rest.',
+      '- Files: the app, the store and the *tests.*',
+      '+ Files: the app, the store and the *specs.*',
     ])
   })
 
-  test('new numbers alone are no change: an item put in front, or a section, renumbers the rest', () => {
-    const before = lines('## 1. Scope', '', '1. one', '2. two', '', '## 2. Tests', '', 'Run them.')
-    const after = lines('## 1. Goal', '', 'Why we do it.', '', '## 2. Scope', '', '1. zero', '2. one', '3. two', '', '## 3. Tests', '', 'Run them.')
-
-    expect(shown(before, after)).toEqual([
-      ['{+Goal+}', '+ {+Why we do it.+}'],
-      ['Scope', '+ {+zero+}'],
-    ])
-  })
-
-  test('other line breaks and marks alone are no change', () => {
-    expect(changesOf(lines('One long', 'sentence here.'), lines('One **long** sentence', 'here.'))).toEqual([])
-  })
-
-  test('a removed section keeps its own heading, and what follows it is not under that heading', () => {
-    const before = lines('## Scope', '', 'Kept.', '', '## Risks', '', 'None we know.', '', '## Tests', '', 'Run them.')
-    const after = lines('## Scope', '', 'Kept.', '', '## Tests', '', 'Run them.', '', 'Twice.')
-
-    expect(shown(before, after)).toEqual([
-      ['[-Risks-]', '- [-None we know.-]'],
-      ['Tests', '+ {+Twice.+}'],
-    ])
-  })
-
-  test('a renamed heading shows both names; its blocks stay out when they did not change', () => {
-    expect(shown(lines('## What happens on errors', '', 'Text.'), lines('## What happens on failures', '', 'Text.'))).toEqual([['What happens on [-errors-] {+failures+}']])
-  })
-
-  test('text before the first heading has no heading', () => {
-    expect(shown('Slug: a', 'Slug: a\n\nMore.')).toEqual([['(top)', '+ {+More.+}']])
+  test('new numbers, other line breaks and marks alone are no change: an item put in front renumbers the rest', () => {
+    expect(shown(lines('1. one', '2. two'), lines('1. zero', '2. one', '3. two'))).toEqual(['+ zero', '  one', '  two'])
+    expect(shown('a **bold** word\non two lines', 'a bold word on\ntwo lines')).toEqual(['  a bold word on two lines'])
   })
 
   test('a code block changes by line', () => {
-    const before = lines('```', 'const a = 1', 'const b = 2', 'const c = 3', '```')
-    const after = lines('```', 'const a = 1', 'const b = 20', 'const c = 3', '```')
+    const code = (...text: string[]) => lines('```ts', ...text, '```')
 
-    expect(changesOf(before, after)[0]?.changes[0]?.parts).toEqual([
-      { text: 'const a = 1', kind: 'same' },
-      { text: 'const b = 2', kind: 'removed' },
-      { text: 'const b = 20', kind: 'added' },
-      { text: 'const c = 3', kind: 'same' },
-    ])
+    expect(shown(code('const a = 1', '', 'const b = 2'), code('const a = 1', '', 'const b = 3'))).toEqual(['  const a = 1', '  ', '- const b = *2*', '+ const b = *3*'])
+    expect(shown('text', lines('text', '', code('new()')))).toEqual(['  text', '+ new()'])
   })
 
-  test('a change says where it is now: the lines of the plan as it is, none for what was removed', () => {
-    const before = lines('## Scope', '', '- one', '- two goes away', '- three stays as it was')
-    const after = lines('## Scope', '', '- one', '- three stays as it is', '- four')
+  test('changes next to each other are one change to go to; each row says where it is in its own version', () => {
+    const rows = rowsOf(lines('# A', '', 'old one', '', 'same', '', 'gone'), lines('# A', '', 'brand new', '', 'added', '', 'same'))
 
-    expect(changesOf(before, after)[0]?.changes.map(change => [change.kind, change.line, change.endLine])).toEqual([
-      ['removed', null, null],
-      ['changed', 4, 4],
-      ['added', 5, 5],
+    expect(rows.map(row => [row.side, row.change, row.block.line])).toEqual([
+      ['both', null, 1],
+      ['old', 0, 3],
+      ['new', 0, 3],
+      ['new', 0, 5],
+      ['both', null, 7],
+      ['old', 1, 7],
     ])
+    expect(changeCountOf(rows)).toBe(2)
   })
 })

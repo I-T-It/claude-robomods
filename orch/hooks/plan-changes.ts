@@ -1,39 +1,43 @@
 /**
- * What changed in a plan between two versions, for the Plan panel's Changes view: the plan cut into blocks (a heading, a
- * paragraph, a list item, a table row, a code block), compared block by block, then word by word in a reworded block.
+ * The difference between two versions of a plan, for the Plan panel: both cut into blocks (a heading, a paragraph, a list item,
+ * a table row, a code block), put next to each other block by block, then word by word in a reworded block.
  */
 
-/** A block of a plan with the lines it takes (from 1, the last one included). `marker` is its list or heading number, `•` for a bullet, or empty. */
-export type PlanBlock = { kind: 'heading' | 'text' | 'item' | 'row' | 'code'; text: string; line: number; endLine: number; marker: string }
-
-/** A run of words (of lines in a code block), and whether the new version kept it, took it out or put it in. */
-export type Part = { text: string; kind: 'same' | 'added' | 'removed' }
-
-/** A block that differs, `block` being its kind. `line` and `endLine` are where it is in the new version; null for a removed one. */
-export type Change = {
-  kind: 'added' | 'removed' | 'changed'
-  block: PlanBlock['kind']
+/**
+ * A block of a plan with the lines it takes (from 1, the last one included). `marker` is its list or heading number, `•` for a
+ * bullet, or empty; `isApart` is that a blank line is above it. A `line` is one line of a code block that changed.
+ */
+export type PlanBlock = {
+  kind: 'heading' | 'text' | 'item' | 'row' | 'code' | 'line'
+  text: string
+  line: number
+  endLine: number
   marker: string
-  parts: Part[]
-  line: number | null
-  endLine: number | null
+  isApart: boolean
 }
 
-/** The changes under one heading; `heading` is empty for the text before the first one. */
-export type ChangedSection = { heading: Part[]; marker: string; line: number | null; changes: Change[] }
+/** A run of words, and whether the other version has others there. */
+export type Part = { text: string; isChanged: boolean }
+
+/**
+ * A block as the diff shows it: in both versions, only in the old one, or only in the new one. `block` is from the new version,
+ * for an `old` row from the old one. A reworded block is an old row with a new one right after it, both `isReworded`. Rows
+ * that changed with none in between that did not are one change, counted from 0.
+ */
+export type DiffRow = { side: 'both' | 'old' | 'new'; block: PlanBlock; parts: Part[]; isReworded: boolean; change: number | null }
 
 const FENCE = /^\s*(```+|~~~+)/
 const HEADING = /^#{1,6}\s+/
 const ITEM = /^\s*([-*+]|\d+[.)])\s+/
 const HEADING_NUMBER = /^(\d+(?:\.\d+)*[.)]|\d+(?:\.\d+)+)\s+/
-/** How much two blocks must have in common (0 to 1) to show as one reworded block, not as one removed and one added. */
+/** How much two blocks must have in common (0 to 1) to count as one reworded block, not as one removed and one added. */
 const ALIKE = 0.5
 
 export function blocksOf(text: string): PlanBlock[] {
   const lines = text.split('\n')
   const blocks: PlanBlock[] = []
   const add = (kind: PlanBlock['kind'], from: number, to: number, marker = '') =>
-    blocks.push({ kind, text: lines.slice(from, to + 1).join('\n'), line: from + 1, endLine: to + 1, marker })
+    blocks.push({ kind, text: lines.slice(from, to + 1).join('\n'), line: from + 1, endLine: to + 1, marker, isApart: lines[from - 1]?.trim() === '' })
   const isRow = (line: string) => /^\s*\|/.test(line)
   const startsBlock = (line: string) => line.trim() === '' || FENCE.test(line) || HEADING.test(line) || ITEM.test(line) || isRow(line)
 
@@ -76,6 +80,10 @@ export function blocksOf(text: string): PlanBlock[] {
 
 /** A block's words without the markdown marks and without its number: what is compared, so a renumbered or rewrapped block is the same. */
 export function plainOf(block: PlanBlock): string {
+  if (block.kind === 'line') {
+    return block.text
+  }
+
   if (block.kind === 'code') {
     return block.text.split('\n').filter(line => !FENCE.test(line)).join('\n')
   }
@@ -125,25 +133,26 @@ function commonPairs(before: readonly string[], after: readonly string[]): [numb
   return pairs
 }
 
-/** The parts a reworded text is made of; `separator` is what its words (or lines) are split on. */
-function partsOf(before: string, after: string, separator: ' ' | '\n'): Part[] {
-  const [old, now] = [before.split(separator), after.split(separator)]
-  const parts: Part[] = []
-  const add = (kind: Part['kind'], words: string[]) => {
-    const last = parts.at(-1)
+/** A reworded text as its old and its new version show it: the words, the ones that differ apart. */
+function partsOf(before: string, after: string): { old: Part[]; now: Part[] } {
+  const [old, now] = [before.split(' '), after.split(' ')]
+  const parts: { old: Part[]; now: Part[] } = { old: [], now: [] }
+  const add = (to: Part[], words: string[], isChanged: boolean) => {
+    const last = to.at(-1)
 
-    if (words.length > 0 && last?.kind === kind) {
-      last.text += separator + words.join(separator)
+    if (words.length > 0 && last?.isChanged === isChanged) {
+      last.text += ` ${words.join(' ')}`
     } else if (words.length > 0) {
-      parts.push({ text: words.join(separator), kind })
+      to.push({ text: words.join(' '), isChanged })
     }
   }
   let [i, j] = [0, 0]
 
   for (const [oldAt, nowAt] of [...commonPairs(old, now), [old.length, now.length] as const]) {
-    add('removed', old.slice(i, oldAt))
-    add('added', now.slice(j, nowAt))
-    add('same', now.slice(nowAt, nowAt + 1))
+    add(parts.old, old.slice(i, oldAt), true)
+    add(parts.old, old.slice(oldAt, oldAt + 1), false)
+    add(parts.now, now.slice(j, nowAt), true)
+    add(parts.now, now.slice(nowAt, nowAt + 1), false)
     i = oldAt + 1
     j = nowAt + 1
   }
@@ -151,7 +160,10 @@ function partsOf(before: string, after: string, separator: ' ' | '\n'): Part[] {
   return parts
 }
 
-/** The share of words two texts have in common, 0 to 1; what stands between the words does not count. */
+/**
+ * How alike two texts are, 0 to 1: the share of their words they have in common; what stands between the words does not count. A
+ * text that for the most part went into a longer one is alike too, at the least `ALIKE`.
+ */
 function likeness(before: string, after: string): number {
   const wordsOf = (text: string) => text.match(/[\p{L}\p{N}]+/gu) ?? []
   const [old, now] = [wordsOf(before), wordsOf(after)]
@@ -165,89 +177,102 @@ function likeness(before: string, after: string): number {
     }
   }
 
-  return (2 * (now.length - left.length)) / Math.max(1, old.length + now.length)
+  const common = now.length - left.length
+  const share = (2 * common) / Math.max(1, old.length + now.length)
+
+  return common >= 5 && common / Math.min(old.length, now.length) >= 0.6 ? Math.max(ALIKE, share) : share
 }
 
-/** The sections of a plan that changed from `before` to `after`, in the order of the plan, with what changed in each. */
-export function changesOf(before: string, after: string): ChangedSection[] {
-  const [old, now] = [blocksOf(before), blocksOf(after)]
+/** The lines of a code block, without its fences. */
+function linesOf(block: PlanBlock): PlanBlock[] {
+  return block.text.split('\n').flatMap((text, at) => {
+    const line = block.line + at
+
+    return FENCE.test(text) ? [] : [{ kind: 'line' as const, text, line, endLine: line, marker: '', isApart: at === 0 && block.isApart }]
+  })
+}
+
+type Row = Omit<DiffRow, 'change'>
+
+const rowOf = (side: Row['side'], block: PlanBlock): Row => ({ side, block, parts: [{ text: plainOf(block), isChanged: false }], isReworded: false })
+const onlyIn = (side: 'old' | 'new', block: PlanBlock | undefined): Row[] =>
+  block === undefined ? [] : (block.kind === 'code' ? linesOf(block) : [block]).map(one => rowOf(side, one))
+
+/** Puts the blocks of two versions next to each other, in the order of the new one, each removed block where it was. */
+function aligned(old: readonly PlanBlock[], now: readonly PlanBlock[]): Row[] {
   const [oldTexts, nowTexts] = [old.map(plainOf), now.map(plainOf)]
-  const keyed = (blocks: PlanBlock[], texts: string[]) => blocks.map((block, at) => `${block.kind === 'heading' ? '#' : ''}${texts[at]}`)
-  const sections: ChangedSection[] = [{ heading: [], marker: '', line: null, changes: [] }]
-  // Where a block of the new version goes, and where a removed one does: under a removed heading until the new version goes on.
-  let current = sections[0] as ChangedSection
-  let removedFrom = current
+  const keyed = (blocks: readonly PlanBlock[], texts: string[]) => blocks.map((block, at) => `${block.kind === 'heading' ? '#' : ''}${texts[at]}`)
+  const rows: Row[] = []
+  const reworded = (oldAt: number, nowAt: number): Row[] => {
+    const [before, after] = [old[oldAt], now[nowAt]]
 
-  const put = (oldAt: number | null, nowAt: number | null) => {
-    const block = nowAt === null ? old[oldAt ?? 0] : now[nowAt]
-
-    if (block === undefined) {
-      return
+    if (before === undefined || after === undefined) {
+      return []
     }
 
-    const isSame = oldAt !== null && nowAt !== null && oldTexts[oldAt] === nowTexts[nowAt]
-    const kind = oldAt === null ? 'added' : nowAt === null ? 'removed' : 'changed'
-    const parts: Part[] =
-      oldAt !== null && nowAt !== null
-        ? partsOf(oldTexts[oldAt] ?? '', nowTexts[nowAt] ?? '', block.kind === 'code' ? '\n' : ' ')
-        : [{ text: (nowAt === null ? oldTexts[oldAt ?? 0] : nowTexts[nowAt]) ?? '', kind: nowAt === null ? 'removed' : 'added' }]
-    const line = nowAt === null ? null : block.line
-
-    if (block.kind === 'heading') {
-      const section = { heading: parts, marker: block.marker, line, changes: [] }
-
-      sections.push(section)
-      removedFrom = section
-      current = nowAt === null ? current : section
-    } else if (nowAt === null) {
-      removedFrom.changes.push({ kind, block: block.kind, marker: block.marker, parts, line, endLine: null })
-    } else {
-      removedFrom = current
-
-      if (!isSame) {
-        current.changes.push({ kind, block: block.kind, marker: block.marker, parts, line, endLine: block.endLine })
-      }
+    if (before.kind === 'code') {
+      return aligned(linesOf(before), linesOf(after))
     }
+
+    const parts = partsOf(oldTexts[oldAt] ?? '', nowTexts[nowAt] ?? '')
+
+    return [
+      { side: 'old', block: before, parts: parts.old, isReworded: true },
+      { side: 'new', block: after, parts: parts.now, isReworded: true },
+    ]
   }
-
   let [i, j] = [0, 0]
 
   for (const [oldAt, nowAt] of [...commonPairs(keyed(old, oldTexts), keyed(now, nowTexts)), [old.length, now.length] as const]) {
-    // Between two blocks that are the same: what went and what came, a reworded block (the same kind, much in common) as one change.
+    // Between two blocks that are the same: what went and what came, and the block of the same kind most like an old one as its rewording.
     for (; i < oldAt; i += 1) {
-      const isAlike = (at: number) => now[at]?.kind === old[i]?.kind && likeness(oldTexts[i] ?? '', nowTexts[at] ?? '') >= ALIKE
-      let like = j
+      const alike = now.slice(j, nowAt).map((block, at) => (block.kind === old[i]?.kind ? likeness(oldTexts[i] ?? '', nowTexts[j + at] ?? '') : 0))
+      const most = Math.max(0, ...alike)
 
-      while (like < nowAt && !isAlike(like)) {
-        like += 1
-      }
-
-      if (like === nowAt) {
-        put(i, null)
+      if (most < ALIKE) {
+        rows.push(...onlyIn('old', old[i]))
         continue
       }
 
-      for (; j < like; j += 1) {
-        put(null, j)
+      for (const like = j + alike.indexOf(most); j < like; j += 1) {
+        rows.push(...onlyIn('new', now[j]))
       }
 
-      put(i, j)
+      rows.push(...reworded(i, j))
       j += 1
     }
 
     for (; j < nowAt; j += 1) {
-      put(null, j)
+      rows.push(...onlyIn('new', now[j]))
     }
 
-    put(oldAt, nowAt)
+    const both = now[nowAt]
+
+    if (both !== undefined) {
+      rows.push(rowOf('both', both))
+    }
+
     i = oldAt + 1
     j = nowAt + 1
   }
 
-  return sections.filter(section => section.changes.length > 0 || section.heading.some(part => part.kind !== 'same'))
+  return rows
 }
 
-/** How many changes the sections hold, a heading that is new, gone or renamed counted as one. */
-export function countOf(sections: readonly ChangedSection[]): number {
-  return sections.reduce((count, section) => count + section.changes.length + (section.heading.some(part => part.kind !== 'same') ? 1 : 0), 0)
+/** The whole plan `after` with what differs from `before` in it; the same version twice is the plan alone. */
+export function rowsOf(before: string, after: string): DiffRow[] {
+  const rows = before === after ? blocksOf(after).map(block => rowOf('both', block)) : aligned(blocksOf(before), blocksOf(after))
+  let change = -1
+
+  return rows.map((row, at) => {
+    const isChanged = row.side !== 'both'
+
+    change += isChanged && (rows[at - 1]?.side ?? 'both') === 'both' ? 1 : 0
+
+    return { ...row, change: isChanged ? change : null }
+  })
+}
+
+export function changeCountOf(rows: readonly DiffRow[]): number {
+  return rows.reduce((count, row) => Math.max(count, (row.change ?? -1) + 1), 0)
 }

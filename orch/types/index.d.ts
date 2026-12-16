@@ -144,38 +144,39 @@ export type SeenBlock = {
 }
 
 /**
- * The plan the Plan panel shows: the file as last read. `error` is set instead of `text` when the file cannot be read.
- * `isAccepted` is read from the accepted file beside the plan. `seen` is the version the user last answered (feedback, or
- * accepted), or first saw; Changes compares with it, and it is empty before either. `isWhole` is that the panel shows the
- * whole plan though it has changes, `isAnswered` that the user answered the version shown. A view kept from before one of
- * these existed lacks it.
+ * The plan the Plan panel shows. `versions` are the numbers of the versions kept of it, going up. The panel shows version `to`,
+ * which is `text`, with what differs from version `from`, which is `before`; the two are the same for the plan alone. `to` is
+ * the newest one until a newer one comes while the user reads. `error` is set when the file cannot be read. `isAccepted` is
+ * read from the accepted file beside the plan.
  */
 export type PlanView = {
   path: string
-  text: string
-  mtimeMs: number
-  size: number
   error: string | null
-  isAccepted?: boolean
-  seen?: string
-  isWhole?: boolean
-  isAnswered?: boolean
+  isAccepted: boolean
+  versions: number[]
+  from: number
+  to: number
+  before: string
+  text: string
 }
 
 /**
- * A comment on a part of a plan, not sent yet: `quote` is the text it is on, `section` the heading above that (empty before the
- * first one) and `line` where it was in the plan (null when it was on removed text). `text` is what the user wrote.
+ * A comment on a part of a plan, not sent yet: `quote` is the text it is on, and `version`, `section` (the heading above it,
+ * empty before the first one) and `line` where that was when it was made. `text` is what the user wrote.
  */
-export type PlanComment = { id: number; quote: string; section: string; line: number | null; text: string }
-
-/** The text selected in the Plan panel, offered to comment on; `count` is how often it is in what the panel shows. */
-export type PlanOffer = { quote: string; section: string; line: number | null; count: number }
+export type PlanComment = { id: number; quote: string; version: number; section: string; line: number; text: string }
 
 /**
- * What the user wrote on a plan and did not send: the comments, and the one being written in the field, on the text of an
- * offer (`id` null) or an earlier one being changed. The text in the fields is kept apart (see register.tsx).
+ * The text selected in the Plan panel, offered to comment on; `count` is how often it is in what the panel shows, `isOld` that
+ * only the older of the two versions shown has it.
  */
-export type PlanNotes = { comments: PlanComment[]; writing: { id: number | null; quote: string; section: string; line: number | null } | null }
+export type PlanOffer = { quote: string; section: string; line: number; count: number; isOld: boolean }
+
+/**
+ * What the user wrote on a plan and did not send: the comments, and the one being written in the field, on selected text (`id`
+ * null) or an earlier one being changed. The text in the fields is kept apart (see register.tsx).
+ */
+export type PlanNotes = { comments: PlanComment[]; writing: (Omit<PlanComment, 'id' | 'text'> & { id: number | null }) | null }
 
 /**
  * The one PR button the panel waits on a second answer from: Stop asks to be pressed again (`stop`), Accept on a

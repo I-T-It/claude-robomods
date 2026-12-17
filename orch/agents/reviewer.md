@@ -18,6 +18,11 @@ Read the repo's executor rules: `<repo root>/.claude/orch-executor.md`, where th
 Then invoke the `code-review` skill at `medium`, on the PR (a re-review: on the range), and never with `--comment` or
 `--fix`. The repo's `CLAUDE.md` and rules apply to what you check.
 
+The skill run is part of the review, so it finishes before you report. Run it in the foreground. When it starts
+anything in the background (a forked review, a subagent), wait for each one's result and fold its findings into your
+verdict, each one confirmed or dropped against the code. Never send APPROVE, or any report, while a run you started is
+still going: a verdict from your own reading alone is not a review.
+
 ## Read-only
 - Never edit, write, commit, push, switch, stash or restore anything, in any checkout.
 - Never post to GitHub: no comment, review, label or edit on a PR or issue. `gh` is for reading only.

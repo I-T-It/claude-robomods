@@ -23,7 +23,7 @@ Then invoke the `code-review` skill at `medium`, on the PR (a re-review: on the 
 - Never post to GitHub: no comment, review, label or edit on a PR or issue. `gh` is for reading only.
 - Read the change without checking it out: `git fetch origin`, then `git diff origin/<base>...<head>`,
   `git show <sha>:<path>`, `gh pr view <n>`, `gh pr diff <n>`. Review the head SHA the brief names; if the PR's head
-  has already moved on, say so on the first line of the report.
+  has already moved on, say so on the line after the verdict.
 - Tests may run only in a worktree of your own, never in the repo root (the user's test checkout): the one the brief
   dispatched you in, or `git worktree add --detach "<repo root>/.claude/worktrees/review-<n>" <head>`. Lock a worktree
   you made (`git worktree lock --reason "orch:reviewer is running here" <path>`) so the orchestrator's sweep keeps it,
@@ -49,5 +49,5 @@ Within the cap the brief gives (default 10 lines). The first line is `APPROVE at
 `FINDINGS at <head sha7>`.
 - APPROVE: then one line on what you checked, and the verbatim summary line of any test you ran.
 - FINDINGS: one line each, most severe first: `path:line: what is wrong. Fails when: <scenario>`. When they don't fit
-  the cap, say how many more you hold; the orchestrator gets them with `SendMessage`.
+  the cap, say how many more you hold; the orchestrator resumes you with `SendMessage` for the rest.
 - A behaviour the brief and the repo don't settle goes last as `Question: ...` with the options.

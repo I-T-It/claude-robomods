@@ -674,7 +674,7 @@ This session is meant to run at **medium** effort: dispatching and relaying need
 | Bring a pushed PR branch up to date: merge `main` (or the PR below it) in, mechanical conflicts, suite, gate, push; or build a test group's local combination ([Test groups](#test-groups)) | `orch:merger` (sonnet, `<mod>/agents/merger.md`; on haiku it dropped one side of conflicts and misread a stale test DB as failures) |
 | A PR branch where `main` and the PR both changed a manifest, a lock file or a CI pin | `orch:merger`, as above: it resolves the manifests by hand, relocks every lock both sides changed with `orch-relock`, and checks the pins with `orch-relock --pins`. One package or pin with different versions on the two sides aborts the merge and stops it |
 | Full test run on a ref or a local combination of refs: `main` after a merge, two PRs together, a stack's top, "is this failure known?" | `orch:tester` (haiku, `<mod>/agents/tester.md`) |
-| Independent code review of a PR, or a re-review of the commits since a reviewed SHA: APPROVE or FINDINGS, each with `path:line` and a failure scenario | `orch:reviewer` (opus at medium effort, read-only, `<mod>/agents/reviewer.md`; no `isolation`, it makes its own worktree only for tests). The brief names the PR, head SHA and base, the reviewed SHA of a re-review, and the line cap; the agent holds the read-only and `code-review` rules itself |
+| Independent code review of a PR, or a re-review of the commits since a reviewed SHA: APPROVE or FINDINGS, each with `path:line` and a failure scenario | `orch:reviewer` (opus at medium effort, read-only, `<mod>/agents/reviewer.md`; no `isolation`, it makes its own worktree only for tests). The brief names the PR, head SHA and base, the reviewed SHA of a re-review, and the line cap; the agent holds the read-only rules itself |
 | Click through the UI of a PR on the test checkout before the user tests it: pass or fail per check | `orch:clicker` (sonnet, `<mod>/agents/clicker.md`; picks the engine for the app type, [PR pipeline](#pr-pipeline)) |
 | Build, start and open the app on the test checkout at the screens of the test cases, when the user presses Open | `orch:opener` (sonnet, `<mod>/agents/opener.md`; [Opening the app](#opening-the-app-open)) |
 | A mechanical `haiku` chore: run one test file, run the formatter, a rename | `general-purpose` |
@@ -695,7 +695,7 @@ Agents start cold and load no skills on their own. Name the domain skills. A pro
 | Slow page or request | a profiling skill where the repo has one, and "measure first, then isolate" |
 | "Does it work" check | a verification skill where the repo has one |
 | Dependency upgrade ("upgrade the dependencies") | `roboskills:upgrade-dependencies`, and one line naming the role: `orch mode: split check after Phase 3` for the owner, `orch mode: group executor`, `orch mode: researcher` or `orch mode: split sub-executor` ([Dependency upgrades](#dependency-upgrades)) |
-| Review | Nothing: the `orch:reviewer` agent loads `code-review` itself. Any other agent doing a review: `code-review` |
+| Review | Nothing: a review names no skill. `orch:reviewer` reads the diff itself; the `code-review` skill went to the background there and never returned |
 | Prose, issue body, commit message | a writing or humanizer skill, if one is installed; an issue skill for filing, if one is installed |
 | Creating a skill or agent | `anthropic-skills:skill-creator` where present, and "one job, a description that only says when to use it, then a test run by a fresh agent" |
 

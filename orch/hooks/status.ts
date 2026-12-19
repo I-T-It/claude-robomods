@@ -259,6 +259,14 @@ export function groupOnCheckout(groups: readonly TestGroup[], checkout: TestChec
   return groups.find(group => group.pullRequests.some(pr => tested.has(pr.number)))
 }
 
+/**
+ * The PRs of a test group that are still open, in the group's order, whatever head they have now: a PR pushed to since the
+ * combination was built is still the group's.
+ */
+export function openPullRequestsOfGroup(group: TestGroup, pullRequests: readonly PullRequest[]): PullRequest[] {
+  return group.pullRequests.flatMap(item => pullRequests.find(pr => pr.number === item.number) ?? [])
+}
+
 /** The open questions in `.ai/orchestrator/state.md`: the items under the first heading that mentions questions. */
 export function parseQuestions(stateMd: string): string[] {
   return listUnder(stateMd, /question/i)

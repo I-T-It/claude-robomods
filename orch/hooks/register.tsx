@@ -90,6 +90,7 @@ import {
   MAIN_REFS,
   MAIN_REFS_FORMAT,
   mergeUnderTip,
+  openPullRequestsOfGroup,
   parseAcceptAgain,
   parseAgentLimit,
   parseHolds,
@@ -311,6 +312,10 @@ async function startWalk($: EngineInterface, number: number): Promise<void> {
  * the first local merge under it, when that is among the commits off the base (`mergeUnderTip`): a combination ends
  * in ordinary commits when its merger wrote join code. The user's own PRs are matched first; one gh call over every
  * open PR covers a PR of someone else.
+ *
+ * When that finds no open PR for a detached head, a test group of `state.md` may still be on it: a PR pushed to since the
+ * combination was built is no parent of it any more. The first group whose listed heads are all in the history of the head
+ * and that has an open PR is the one, and its first open PR stands for it (`testedTogether` lists its open PRs).
  */
 async function testCheckoutOf(
   $: EngineInterface,
@@ -318,6 +323,7 @@ async function testCheckoutOf(
   worktrees: ReturnType<typeof parseWorktrees>,
   ownPullRequests: ReturnType<typeof parsePullRequests>,
   testingNumber: number | null,
+  groups: TestGroup[],
 ): Promise<TestCheckout | null> {
   const checkout = rootCheckoutOf(worktrees)
 
@@ -381,16 +387,46 @@ async function testCheckoutOf(
     return tipMerged
   }
   let pullRequest = await find(ownPullRequests)
+  let openPullRequests = ownPullRequests
 
   if (pullRequest === undefined) {
     const all = await $.process
       .run(['gh', 'pr', 'list', '--state', 'open', '--limit', '100', '--json', PR_FIELDS], { cwd: root, timeoutMs: GH_TIMEOUT_MS })
       .catch(() => null)
 
-    pullRequest = all !== null && all.exitCode === 0 ? await find(parsePullRequests(all.stdout)) : undefined
+    if (all !== null && all.exitCode === 0) {
+      const everyone = parsePullRequests(all.stdout)
+
+      openPullRequests = [...ownPullRequests, ...everyone]
+      pullRequest = await find(everyone)
+    }
+  }
+
+  if (pullRequest === undefined && checkout.branch === null) {
+    for (const group of groups) {
+      const open = openPullRequestsOfGroup(group, openPullRequests)
+
+      if (open.length > 0 && (await isGroupInHistory($, root, checkout.head, group))) {
+        pullRequest = open[0]
+        testedTogether = open.length < 2 ? [] : [...open].sort((a, b) => a.number - b.number)
+        break
+      }
+    }
   }
 
   return { ...checkout, isOnMain: false, pullRequest: pullRequest ?? null, ...(testedTogether.length === 0 ? {} : { testedTogether }) }
+}
+
+/**
+ * Whether every head the group lists is in the history of `head`, in one local git call: `git rev-list` prints a commit
+ * only when a listed head is not behind `head`. A head git does not know, or cannot tell from another, fails the call: no match.
+ */
+async function isGroupInHistory($: EngineInterface, root: string, head: string, group: TestGroup): Promise<boolean> {
+  const run = await $.process
+    .run(['git', 'rev-list', '--max-count=1', ...group.pullRequests.map(item => item.sha), '--not', head, '--'], { cwd: root })
+    .catch(() => null)
+
+  return run !== null && run.exitCode === 0 && run.stdout.trim() === ''
 }
 
 /** The commits at `head` that are not on the `bases`, each with its parents (`mergeUnderTip` reads them); empty when git fails. */
@@ -486,7 +522,8 @@ async function refresh($: EngineInterface): Promise<void> {
 
     const worktrees = parseWorktrees(worktreeRun.stdout)
     const pullRequests = prRun !== null && prRun.exitCode === 0 ? parsePullRequests(prRun.stdout) : []
-    const testCheckout = await testCheckoutOf($, root, worktrees, pullRequests, testingPullRequest(stateMd))
+    const testGroups = parseTestGroups(stateMd)
+    const testCheckout = await testCheckoutOf($, root, worktrees, pullRequests, testingPullRequest(stateMd), testGroups)
     const acceptAgain = parseAcceptAgain(stateMd)
 
     // A newer load may have claimed the session while git and gh ran: what this one read is not drawn then.
@@ -525,7 +562,7 @@ async function refresh($: EngineInterface): Promise<void> {
         repoName: root.split('/').pop() ?? root,
         testCheckout,
         testingSummary: testCheckout?.pullRequest == null ? null : testingSummary(stateMd, testCheckout.pullRequest.number),
-        testGroups: parseTestGroups(stateMd),
+        testGroups,
         pullRequests,
         worktrees: worktrees.slice(1),
         holds: parseHolds(stateMd),

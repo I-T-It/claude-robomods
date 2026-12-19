@@ -60,6 +60,10 @@ function host(
     mergeCommits?: string[]
     /** The lines `git rev-list --parents <head> --not origin/<base>` answers, `<sha> <parents>` each: the commits off the base of an ordinary commit at the tip; default the head's own line. */
     offBase?: string[]
+    /** The commits in the history of the root checkout's head, as full shas, for `git rev-list --max-count=1 <heads> --not <head>`; default none. */
+    history?: string[]
+    /** Commits git knows that are not in that history; a head in neither list is unknown to git, and the command fails. */
+    elsewhere?: string[]
     /** The branch checked out in the one worktree, `agent-a1`'s; default `feat/panel`. */
     worktreeBranch?: string
     /** Files the plugin can read besides the rules and state.md, by absolute path (CLAUDE.md and the like). */
@@ -217,6 +221,23 @@ function host(
       const id = options.patchIds?.[e.argv.at(-1) ?? '']
 
       return { value: { exitCode: id === undefined ? 1 : 0, stdout: id === undefined ? '' : `${id}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+
+    if (command.startsWith('git rev-list --max-count=1 ')) {
+      const heads = e.argv.slice(3, e.argv.indexOf('--not'))
+      const isIn = (list: string[] | undefined, head: string) => (list ?? []).some(sha => sha.startsWith(head))
+      const unknown = heads.some(head => !isIn(options.history, head) && !isIn(options.elsewhere, head))
+      const outside = heads.filter(head => !isIn(options.history, head))
+
+      return {
+        value: {
+          exitCode: unknown ? 128 : 0,
+          stdout: unknown || outside.length === 0 ? '' : `${outside[0]}\n`,
+          stderr: unknown ? 'fatal: bad revision\n' : '',
+          isStdoutTruncated: false,
+          isStderrTruncated: false,
+        },
+      }
     }
 
     const stdout = command.includes('rev-parse')
@@ -3531,6 +3552,27 @@ const GROUP_WITH_JOIN_CODE = {
   offBase: ['jjj2 jjj1', 'jjj1 eeee', `eeee ffff ${HEAD_590}`, `ffff mmmm ${HEAD_588}`, `${HEAD_590} mmmm`, `${HEAD_588} mmmm`],
 }
 
+// --- A PR of a group got a push: the combination on the test checkout holds its old head, and the group is still the one on it. ---
+
+const MOVED_588 = '8888888888888888888888888888888888888888'
+const MOVED_590 = '9999999999999999999999999999999999999999'
+
+/** `GROUP_PRS` with the head of each PR in `moved` pushed to a new one. */
+const groupPrsMoved = (moved: Record<number, string>) =>
+  JSON.stringify((JSON.parse(GROUP_PRS) as { number: number; headRefOid: string }[]).map(pr => ({ ...pr, headRefOid: moved[pr.number] ?? pr.headRefOid })))
+
+/** What git holds under the combination eeee, as full shas: its merges, both PR heads and main (mmmm). */
+const COMBINATION_HISTORY = ['eeee', 'ffff', HEAD_588, HEAD_590, 'mmmm']
+
+/** `GROUP_STATE_MD` with the group Volume above Deck loading: #600 is the only PR of Volume. */
+const SECOND_GROUP_STATE_MD = [
+  '## Testing now',
+  '### Group: Volume',
+  `PRs: #600@${HEAD_600.slice(0, 12)}`,
+  '- #600: the volume marks are drawn',
+  ...GROUP_STATE_MD.split('\n').slice(1, -2),
+].join('\n')
+
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`${surface}: a group whose combination ends in ordinary commits is the group on the test checkout, with its buttons`, async ($, on) => {
     host(on, GROUP_WITH_JOIN_CODE)
@@ -3638,27 +3680,262 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(jjj2\)/ })).toBeDefined()
     await ui.unmount()
 
-    expect(commands.filter(command => command.includes('rev-list'))).toEqual(['git rev-list --parents -n1 jjj2', 'git rev-list --parents jjj2 --not origin/main'])
+    // The group's history check is the fallback's own call, not a read of the merge in the base.
+    expect(commands.filter(command => command.includes('rev-list') && !command.includes('--max-count=1'))).toEqual([
+      'git rev-list --parents -n1 jjj2',
+      'git rev-list --parents jjj2 --not origin/main',
+    ])
   })
 
   for (const [why, options] of [
-    ['a plain merge', GROUP_ON_CHECKOUT],
-    ['ordinary commits on the merge', GROUP_WITH_JOIN_CODE],
+    ['a plain merge', { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY }],
+    ['ordinary commits on the merge', { ...GROUP_WITH_JOIN_CODE, history: ['jjj2', 'jjj1', ...COMBINATION_HISTORY] }],
   ] as const) {
-    test(`${surface}: ${why} of a combination whose PR head moved since is on no open PR`, async ($, on) => {
-      const moved = JSON.stringify(
-        (JSON.parse(GROUP_PRS) as { number: number; headRefOid: string }[]).map(pr => (pr.number === 590 ? { ...pr, headRefOid: '9999999999999999999999999999999999999999' } : pr)),
-      )
-
-      host(on, { ...options, pullRequests: moved })
+    test(`${surface}: ${why} of a combination whose PR head moved since is still the group on the test checkout, with its buttons for the group's first open PR`, async ($, on) => {
+      const prompts: { text: string; asUser: boolean }[] = []
+      const clock = host(on, { ...options, history: [...options.history], pullRequests: groupPrsMoved({ 590: MOVED_590 }), prompts })
       await $.command.run(orch(''))
+      await clock.advance(1)
+      prompts.length = 0
 
-      const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+      const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-      expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR/ })).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+      expect((await ui.find({ type: 'Text', text: /a load replaces/ }))?.text).toContain('#588: a load replaces the song of a playing deck')
+      expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
+      expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
+      expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).toContain('Group: Deck loading ◀ testing')
+
+      await ui.press({ key: 'open-588' })
+
+      expect(prompts).toEqual([{ text: TEST_GROUP, asUser: true }])
       await ui.unmount()
     })
   }
+
+  test(`${surface}: the group stays on the test checkout when the PR merged last gets a push while the user tests`, async ($, on) => {
+    const options = { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY }
+    const clock = host(on, options)
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
+
+    options.pullRequests = groupPrsMoved({ 590: MOVED_590 })
+    await clock.advance(60_000)
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
+    expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a group with every PR moved is still on the test checkout, and its first PR is the one the buttons use`, async ($, on) => {
+    host(on, { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY, pullRequests: groupPrsMoved({ 588: MOVED_588, 590: MOVED_590 }) })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a group whose first PR is closed uses its first PR that is still open`, async ($, on) => {
+    const withoutFirst = (JSON.parse(groupPrsMoved({ 590: MOVED_590 })) as { number: number }[]).filter(pr => pr.number !== 588)
+
+    host(on, { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY, pullRequests: JSON.stringify(withoutFirst) })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: Accept group on a group with a moved PR names the heads the combination holds, and its mark stays while the patch is the same`, async ($, on) => {
+    const prompts: { text: string; asUser: boolean }[] = []
+    const store: Record<string, unknown> = {}
+    const same = 'a'.repeat(40)
+    const clock = host(on, {
+      ...GROUP_ON_CHECKOUT,
+      history: COMBINATION_HISTORY,
+      pullRequests: groupPrsMoved({ 590: MOVED_590 }),
+      patchIds: { [HEAD_590.slice(0, 12)]: same, [MOVED_590]: same },
+      prompts,
+      store,
+    })
+    await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    expect((await buttonsOf(ui)).filter(button => button.includes('Accept group'))).toEqual(['accept-now-588:Accept group', 'accept-group-588:Accept group'])
+
+    await ui.press({ key: 'accept-now-588' })
+
+    expect(prompts).toEqual([{ text: ACCEPT_GROUP, asUser: true }])
+    expect((store['accepts:/repo'] as { pr: number; kind: string; sha: string }[]).map(record => [record.pr, record.kind, record.sha])).toEqual([
+      [588, 'tested', HEAD_588.slice(0, 12)],
+      [590, 'tested', HEAD_590.slice(0, 12)],
+    ])
+
+    await clock.advance(60_000)
+
+    expect((await buttonsOf(ui)).filter(button => button.includes('Accept group'))).toEqual([])
+    expect((await ui.findAll({ type: 'Text', text: /^group accepted$/ })).length).toBe(2)
+    await ui.unmount()
+  })
+
+  test(`${surface}: Accept group is back when the moved PR has another patch than the one accepted`, async ($, on) => {
+    const clock = host(on, {
+      ...GROUP_ON_CHECKOUT,
+      history: COMBINATION_HISTORY,
+      pullRequests: groupPrsMoved({ 590: MOVED_590 }),
+      patchIds: { [HEAD_590.slice(0, 12)]: 'a'.repeat(40), [MOVED_590]: 'b'.repeat(40) },
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+
+    await ui.press({ key: 'accept-now-588' })
+    await clock.advance(60_000)
+
+    expect((await buttonsOf(ui)).filter(button => button.includes('Accept group'))).toEqual(['accept-now-588:Accept group', 'accept-group-588:Accept group'])
+    expect(await ui.find({ type: 'Text', text: /^group accepted$/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test(`${surface}: a listed head that is not in the history of the test checkout is no match`, async ($, on) => {
+    host(on, {
+      ...GROUP_ON_CHECKOUT,
+      history: COMBINATION_HISTORY.filter(sha => sha !== HEAD_590),
+      elsewhere: [HEAD_590],
+      pullRequests: groupPrsMoved({ 590: MOVED_590 }),
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(eeee\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).not.toContain('testing')
+    await ui.unmount()
+  })
+
+  test(`${surface}: a listed head git does not know is no match, and no error`, async ($, on) => {
+    const toasts: string[] = []
+
+    host(on, { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY.filter(sha => sha !== HEAD_590), pullRequests: groupPrsMoved({ 590: MOVED_590 }), toasts })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(eeee\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fatal|failed/ })).toBeUndefined()
+    expect(toasts).toEqual([])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a group whose PRs are all closed is no match, and git is not asked`, async ($, on) => {
+    const commands: string[] = []
+    const open = (JSON.parse(GROUP_PRS) as { number: number }[]).filter(pr => pr.number !== 588 && pr.number !== 590)
+
+    host(on, { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY, pullRequests: JSON.stringify(open), onRun: command => commands.push(command) })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(eeee\)/ })).toBeDefined()
+    await ui.unmount()
+
+    expect(commands.filter(command => command.includes('--max-count=1'))).toEqual([])
+  })
+
+  test(`${surface}: with two groups, the one whose heads are all in the history is on the test checkout`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, {
+      ...GROUP_ON_CHECKOUT,
+      stateMd: SECOND_GROUP_STATE_MD,
+      history: COMBINATION_HISTORY,
+      elsewhere: [HEAD_600],
+      pullRequests: groupPrsMoved({ 590: MOVED_590 }),
+      onRun: command => commands.push(command),
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
+    await ui.unmount()
+
+    // One local git call for each group looked at, the first of them in vain.
+    expect(commands.filter(command => command.includes('--max-count=1')).slice(0, 2)).toEqual([
+      `git rev-list --max-count=1 ${HEAD_600.slice(0, 12)} --not eeee --`,
+      `git rev-list --max-count=1 ${HEAD_588.slice(0, 12)} ${HEAD_590.slice(0, 12)} --not eeee --`,
+    ])
+  })
+
+  test(`${surface}: with two groups whose heads are all in the history, the first one is on the test checkout`, async ($, on) => {
+    const stateMd = SECOND_GROUP_STATE_MD.replace(`PRs: #600@${HEAD_600.slice(0, 12)}`, `PRs: #588@${HEAD_588.slice(0, 12)}`)
+
+    host(on, { ...GROUP_ON_CHECKOUT, stateMd, history: COMBINATION_HISTORY, pullRequests: groupPrsMoved({ 590: MOVED_590 }) })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Volume now')
+    await ui.unmount()
+  })
+
+  test(`${surface}: a local merge that is in no group is still on no open PR when a head moved`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, {
+      ...GROUP_ON_CHECKOUT,
+      stateMd: '## Testing now\n- #590: Shift-drop replaces the song of a playing deck',
+      history: COMBINATION_HISTORY,
+      pullRequests: groupPrsMoved({ 590: MOVED_590 }),
+      onRun: command => commands.push(command),
+    })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+
+    expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(eeee\)/ })).toBeDefined()
+    await ui.unmount()
+
+    expect(commands.filter(command => command.includes('--max-count=1'))).toEqual([])
+  })
+
+  test(`${surface}: a group found through its PRs reads no history`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY, onRun: command => commands.push(command) })
+    await $.command.run(orch(''))
+
+    expect(commands.filter(command => command.startsWith('gh pr list --author')).length).toBeGreaterThan(0)
+    expect(commands.filter(command => command.includes('--max-count=1'))).toEqual([])
+  })
+
+  test(`${surface}: a group found through the history costs one local git call per refresh and no other gh call`, async ($, on) => {
+    const commands: string[] = []
+
+    host(on, { ...GROUP_ON_CHECKOUT, history: COMBINATION_HISTORY, pullRequests: groupPrsMoved({ 590: MOVED_590 }), onRun: command => commands.push(command) })
+    await $.command.run(orch(''))
+
+    const refreshes = commands.filter(command => command.startsWith('gh pr list --author')).length
+
+    expect(refreshes).toBeGreaterThan(0)
+    expect(commands.filter(command => command.includes('--max-count=1'))).toHaveLength(refreshes)
+    // The own list and the all-authors list, once each per refresh, as without a group.
+    expect(commands.filter(command => command.startsWith('gh '))).toHaveLength(2 * refreshes)
+  })
 
   test(`${surface}: a combination of someone else's PRs under ordinary commits is found through the all-authors list, with one read of the commits`, async ($, on) => {
     const commands: string[] = []

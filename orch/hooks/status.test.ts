@@ -10,6 +10,7 @@ import {
   isOnMain,
   isWaitOver,
   mergeUnderTip,
+  openPullRequestsOfGroup,
   parseAcceptAgain,
   parseAgentLimit,
   parseHolds,
@@ -935,6 +936,17 @@ describe('test groups', () => {
     expect(groupOnCheckout(groups, { ...checkout, pullRequest: pr(12) })).toBeUndefined()
     expect(groupOnCheckout(groups, { ...checkout, isOnMain: true, pullRequest: null })).toBeUndefined()
     expect(groupOnCheckout(groups, null)).toBeUndefined()
+  })
+
+  test('the open PRs of a group are the ones of its PRs line that are in the list, in the group\'s order, whatever head they have now', () => {
+    const group = parseTestGroups(GROUPS_MD)[0]
+    const pr = (number: number, headRefOid: string) => ({ number, title: '', url: '', isDraft: true, headRefName: '', baseRefName: 'main', headRefOid, reviewDecision: '' })
+
+    expect(group).toBeDefined()
+    expect(openPullRequestsOfGroup(group!, [pr(590, 'new590'), pr(12, 'a'), pr(588, 'new588')]).map(item => item.number)).toEqual([588, 590])
+    expect(openPullRequestsOfGroup(group!, [pr(590, 'new590')]).map(item => item.number)).toEqual([590])
+    expect(openPullRequestsOfGroup(group!, [pr(12, 'a')])).toEqual([])
+    expect(openPullRequestsOfGroup(group!, [])).toEqual([])
   })
 })
 

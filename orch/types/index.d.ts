@@ -194,6 +194,35 @@ export type PendingButton = { kind: 'stop' | 'mark' | 'hold' | 'problem'; pr: nu
  */
 export type AgentHome = { cwd: string | null; isWorktree: boolean }
 
+/**
+ * Where the effect of a switch lives: `app` in the app's memory (a restart ends it), `data` in the test data (putting the
+ * clean set back ends it), `outside` in something else, such as a test service (only its own "off" script ends it).
+ */
+export type ButtonEffect = 'app' | 'data' | 'outside'
+
+/**
+ * A button the opener made for the manual test, as it saved it. `about` is one sentence on what it does, and `case` the
+ * start of the text of the case it is for (empty: none). `on` is the script a press runs; a switch also has `off`, and
+ * `effect` says where what it does lives. `does` marks a button that restarts the app or fills the data again, as the
+ * panel then has switches to change.
+ */
+export type TestButton = {
+  id: string
+  label: string
+  about: string
+  case: string
+  on: string
+  off: string | null
+  effect: ButtonEffect | null
+  does: 'restart' | 'refill' | null
+}
+
+/** One finished run of a button's script: when it ended, whether it succeeded, and what it printed. */
+export type ButtonRun = { at: number; isOk: boolean; output: string }
+
+/** What the panel shows of a button: `onSince` is when a switch went on (null: off, or no switch), `okCount` the presses that succeeded. */
+export type ButtonState = { isRunning: boolean; onSince: number | null; lastRun: ButtonRun | null; okCount: number }
+
 declare module 'claude-code' {
   interface PluginState {
     orch: {

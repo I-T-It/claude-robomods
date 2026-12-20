@@ -58,7 +58,7 @@ The session scratchpad directory is shared by every agent. Give temp files a nam
 
 ## Temp space
 
-Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or `target/` under `/tmp` or any other tmpfs: it is RAM, and a long `TMPDIR` breaks socket tests (path too long).
+Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or `target/` on a tmpfs (often `/tmp`): that is RAM, and a long `TMPDIR` breaks socket tests (path too long).
 
 ## Root stays clean
 

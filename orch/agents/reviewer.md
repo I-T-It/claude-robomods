@@ -31,7 +31,7 @@ what you check.
   set it up as the executor rules say, and at the end `git worktree unlock <path>` and
   `git worktree remove --force <path>` (`--force` because the build output is untracked). Run a test when it would
   confirm or refute a finding.
-- Keep `TMPDIR` short (under 40 characters), and never put a worktree or `target/` under `/tmp` or any other tmpfs.
+- Keep `TMPDIR` short (under 40 characters), and never put a worktree or `target/` on a tmpfs (often `/tmp`).
 
 ## Task list
 Before reading the diff, write a task list (the `mcp__progress__tasks` tool; `TaskCreate` or `TodoWrite` when you have

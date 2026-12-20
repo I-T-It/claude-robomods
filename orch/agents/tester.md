@@ -22,7 +22,7 @@ run instead of listing a detached worktree as a question. If git says it is alre
     git worktree lock --reason "orch:tester is running here" "$(git rev-parse --show-toplevel)" 2>/dev/null || true
 
 ## Temp space
-Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or `target/` under `/tmp` or any other tmpfs: it is RAM, and a long `TMPDIR` breaks socket tests (path too long).
+Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or `target/` on a tmpfs (often `/tmp`): that is RAM, and a long `TMPDIR` breaks socket tests (path too long).
 
 ## Task list
 Before the setup, write a task list (the `mcp__progress__tasks` tool; `TaskCreate` or `TodoWrite` when you have those instead; with none of these, skip the list): setup, one task per

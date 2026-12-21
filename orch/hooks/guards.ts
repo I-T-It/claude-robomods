@@ -11,7 +11,7 @@
  */
 
 /** A path longer than this as `TMPDIR` is reported: a Unix socket path holds 107 bytes, and tests add their own. */
-export const TMPDIR_MAX_LENGTH = 60
+export const TMPDIR_MAX_LENGTH = 40
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash'])
 const WRAPPERS = new Set(['sudo', 'command', 'env', 'time', 'nice', 'nohup', 'exec', 'builtin'])

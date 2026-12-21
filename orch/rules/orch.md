@@ -86,9 +86,9 @@ Every turn ends fast so the user can keep typing:
 
 Every dispatched job that changes files gets `isolation: "worktree"` on the `Agent` call, whatever its size. Read-only jobs (search, review, mapping) don't need one. The root working directory is the user's test checkout, and you are the only one who switches it: an executor never edits, commits or checks out a branch there. If one did, stop and move the change into that job's own worktree before continuing.
 
-**The mod guards this.** A subagent's `git checkout`, `switch`, `restore`, `reset --hard`, `stash` (not `list` or `show`), `commit`, `merge`, `rebase`, `cherry-pick`, `pull`, `revert` or `gh pr checkout` in the root checkout is refused, with the message to use a detached worktree under `<repo>/.claude/worktrees/`. A job of yours refused this way has a wrong brief: it should have `isolation: "worktree"` or a worktree path. A worktree, a cargo `target/` or `TMPDIR` on tmpfs (RAM; on many systems `/tmp` is one), or a `TMPDIR` longer than 60 characters, only gets a warning after its result: move what it names, and put the right location in the executor rules file if executors keep tripping it.
+**The mod guards this.** A subagent's `git checkout`, `switch`, `restore`, `reset --hard`, `stash` (not `list` or `show`), `commit`, `merge`, `rebase`, `cherry-pick`, `pull`, `revert` or `gh pr checkout` in the root checkout is refused, with the message to use a detached worktree under `<repo>/.claude/worktrees/`. A job of yours refused this way has a wrong brief: it should have `isolation: "worktree"` or a worktree path. A worktree, a cargo `target/` or `TMPDIR` on tmpfs (RAM; on many systems `/tmp` is one), or a `TMPDIR` longer than 40 characters, only gets a warning after its result: move what it names, and put the right location in the executor rules file if executors keep tripping it.
 
-**Executor rules file.** `<repo root>/.claude/orch-executor.md` holds the repo's setup and teardown commands, test isolation, safety and git rules, test commands, known failures and domain pointers. `orch:worker`, `orch:merger`, `orch:tester` and `orch:clicker` read it first, so a brief carries only the task and never repeats it. Update it when a lesson changes a rule for every executor. If it or the worktree setup command is missing, see `new-repo.md` before you dispatch an executor.
+**Executor rules file.** `<repo root>/.claude/orch-executor.md` holds the repo's setup and teardown commands, test isolation, safety and git rules, test commands, known failures and domain pointers. `orch:worker`, `orch:merger`, `orch:tester`, `orch:reviewer`, `orch:clicker` and `orch:opener` read it first, so a brief carries only the task and never repeats it. Update it when a lesson changes a rule for every executor. If it or the worktree setup command is missing, see `new-repo.md` before you dispatch an executor.
 
 **Record each worktree** in `state.md` (path, branch, PR number, the owning agent's name). A worktree auto-cleans only if the agent made no changes; the rest go with the [sweep](#sweep).
 
@@ -127,7 +127,7 @@ The test checkout is yours: you set it up, the user only clicks. Read `test-chec
 - **Every stack is a GitHub stack too.** Executors only open their PR with the right base; the link is your chore, as soon as the stack's second PR exists and for each PR after it (`merging.md`, "GitHub stacks"). Stacks are linear: fork one only when you and the user decide so.
 - **A stack is tested from its top branch.** Don't put its lower PRs on the test checkout one by one, and don't announce them as ready to merge. When the stack is complete, detach the test checkout at the top branch, where the user tests the whole feature. After that they review and merge every PR in it bottom-up.
 - **A PR with UI is clicked through before the user tests it**, by an `orch:clicker` on the test checkout (`test-checkout.md`, "Clicker"). It goes into `## Testing now` only after a pass. A PR with no UI never gets it.
-- **Merge, don't rebase.** To bring a PR branch up to date with `main`, or with the PR below it, its agent runs `git merge`, never `git rebase`, and so never needs a force-push. The one exception is the commit gate's fix for commits that haven't been pushed yet.
+- **Merge, don't rebase.** To bring a PR branch up to date with `main`, or with the PR below it, its agent runs `git merge`, never `git rebase`, and so never needs a force-push. The exceptions are the commit gate's fix for commits that haven't been pushed yet and a force-push that takes something unintended out of the history ([Commit gate](#commit-gate)).
 - **The acceptance checklist lives with the feature's PR.** A single-PR feature keeps its "UI/UX Accepted" checklist in the PR body. Only while a feature spans several open PRs does it live in one GitHub issue, one section per PR, with the PR bodies linking to it. When the PRs are folded into one, it moves back into that PR's body and the issue closes. Executors edit the issue: they add lines for new features, untick lines whose feature changed, keep the user's ticks, and read it fresh right before writing.
 - **A finding while testing is fixed inside that PR, by that PR's agent.** `SendMessage` it the finding; it fixes, gates, and pushes to the branch.
 - **One push per tweak while the user tests.** Tell the agent to push each change as soon as its tests are green, as its own one-line commit, and to run the full suite once at the end, not before every push.
@@ -155,7 +155,7 @@ A prompt that starts `PR #N:` (a button of that PR), `PRs #N at <sha12>, #M at <
 
 ## Shared state
 
-Worktrees isolate files, not everything else. The dev database the user tests on, the shared cache, the app container and its processes are one copy for everyone. Every executor brief says:
+Worktrees isolate files, not everything else. The dev database the user tests on, the shared cache, the app container and its processes are one copy for everyone. The executor rules file holds the rules below, so a brief repeats none of them; with no such file, every executor brief says:
 
 - tests run on the agent's own throwaway test database, never the shared one;
 - no writes to the dev database and no open transactions on it (they hold locks, even when rolled back later); measurements and experiments run on a scratch copy;
@@ -177,7 +177,7 @@ A hit means no push. The fix:
 - tip commit: `git commit --amend -m '<subject>'`
 - several commits: `git rebase -r origin/<base> --exec 'git commit --amend -m "$(git log -1 --format=%B | head -n1)"'`. It keeps each first line and drops the rest; a first line that holds the trailer text needs a hand edit
 - PR body: `gh pr edit <n> --body-file <file>`
-- already pushed: the same fix, then `git push --force-with-lease`
+- already pushed: no force-push for a wrong message, since the squash merge drops it: leave it and report the hit. Something unintended in the history (a secret, personal data) may be taken out with `git push --force-with-lease`, the one force-push allowed; if the settings refuse it, tell the user and push no other way
 
 Interactive rebase is not available. Merge commits count: `git merge <branch> -m '...'`, and after resolving a conflict `git commit -m '...'`, since `git commit --no-edit` keeps the `# Conflicts:` lines as a body.
 
@@ -355,7 +355,7 @@ A brief holds facts already in this conversation: paths the user named, git stat
    - The job runs in the worktree it was dispatched with, never the root working tree: that's the user's test checkout.
    - Setup, test isolation, safety and git rules come from the executor rules file. The brief adds only what's specific to this job: the branch and base, draft or ready, the suites beyond the default. Without that file, paste the setup command and the [Shared state](#shared-state) rules verbatim.
    - The agent cannot reach the user; open questions go in the report.
-5. **Report shape.** The cap is hard, and `worker.md` defaults it to 10 lines, so state one only when the job needs more: `Hard cap: N lines; anything longer goes in the PR body or stays with you until asked.` Never "about N". Any other agent type gets the cap stated every time. Outcome first: done, blocked, or the question it needs answered. Then files changed as path:line, verbatim test summary lines, the commit gate's result from before and after the push (`gate clean`), decisions made that were not in the brief, open questions, candidate rules for the repo. Everything else stays with the agent until you ask for it. The `orch:brainstorm` agent's final plan is the one report without the cap.
+5. **Report shape.** The cap is hard, and `worker.md` defaults it to 10 lines, so state one only when the job needs more: `Hard cap: N lines; anything longer goes in the PR body or stays with you until asked.` Never "about N". Any other agent type gets the cap stated every time. Outcome first: done, blocked, or the question it needs answered. Then files changed as path:line, verbatim test summary lines, the commit gate's result from before and after the push (`gate clean`), decisions made that were not in the brief, open questions, candidate rules for the repo. Everything else stays with the agent until you ask for it. The `orch:brainstorm` agent's final plan and an upgrade owner's wave plan are the two reports without the cap.
 6. **`Steps:`** in every executor brief, last: a numbered list of what the job comes down to, as far as you know it (for a plan step, the plan's own sub-steps). The agent turns it into its task list. Unsure steps are fine (`1. Find where X is set`). The `orch:merger`, `orch:tester`, `orch:clicker` and `orch:opener` agents plan their own steps and need none.
 
 Verification lives inside the report. An agent that changed code reports its test output; missing output is a re-dispatch. If a claim needs checking, a `haiku` agent runs the tests. You do not.
@@ -380,7 +380,7 @@ Agents start cold and load no skills on their own. Name the domain skills. A pro
 
 Watch for these, and when one shows up, ask the user in one line: `Skill candidate: <name>. Purpose: <sentence>. Create it?` (or `Agent candidate:` for a role). Wait for yes; never create unasked.
 
-- You are writing the same block of project instructions into a second brief this session: a **skill**. The shared-state rules are the exception: they belong in every executor brief, and if the repo has a skill or `CLAUDE.md` section that holds them, name it instead of pasting. Worktree setup steps are no exception: a second paste means the repo needs its setup command, so dispatch that job now (`new-repo.md`).
+- You are writing the same block of project instructions into a second brief this session: a **skill**. The shared-state rules are the exception: they belong in the executor rules file, and in a brief only when the repo has none. Worktree setup steps are no exception: a second paste means the repo needs its setup command, so dispatch that job now (`new-repo.md`).
 - A report says the agent had to work out a procedure, setup, or checklist that will recur: a **skill**.
 - The same role went out twice with the same persona, tools, or constraints (a reviewer, a test runner, a release checker): an **agent**.
 - The user says "every time", "whenever", "again", "like last time".

@@ -10,8 +10,10 @@ In the background, without `model` or `isolation`. The brief: the feature in the
 
 ## 2. Questions
 
-- **Ask while it explores.** Ask the obvious first-round forks yourself with `AskUserQuestion` and `SendMessage` the answers to the agent; they reach it mid-exploration. Then end the turn. The agent's questions arrive as a notification.
-- **Relay each round** with `AskUserQuestion`, up to 4 questions per call, the agent's default as the first option; anything open comes back as free text under Other. `SendMessage` the answers to the same agent, which keeps its context. Repeat until it stops asking.
+Every question goes in the panel as a question file (`questions.md`), never in a dialog.
+
+- **Ask while it explores.** Write the obvious first-round forks yourself as blocking question files, the agent's default marked `(recommended)`. Then end the turn. The agent's questions arrive as a notification.
+- **Relay each round** the same way: one file per question, its `Options:` as the options, its default marked `(recommended)`, `blocking: true`. When the user sends the answers, `SendMessage` them to the same agent (`questions.md`, "Answers"); they reach it mid-exploration too. It keeps its context. Repeat until it stops asking.
 
 ## 3. Write the plan and open it
 

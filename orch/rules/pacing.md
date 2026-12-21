@@ -33,7 +33,7 @@ No fixed count: the usage sets the pace. Run as many agents as the user's other 
 - **`dispatch: pause (<why>)`**, followed by `resume at <UTC time> (<local time> local, cron <minute> <hour> <day> <month> *)`: start nothing new, even with work queued. The running agents finish their job; start the next one when orch-pace stops saying `pause` (at its `resume at`), then ramp up again.
 - **`dispatch: unknown ...`:** no window has enough data yet; do what the line itself says.
 
-**More agents running than the line allows** (1, or 0 on a pause), and at least one: keep the one furthest along and `SendMessage` each of the others this pause message, word for word: `Stop now. Push only to a PR that is already open; don't open a new PR, even if it's ready locally. Leave other work committed but unpushed, and report the branches.` Not "finish your current PR": an agent told that opened one or two more PRs. When the usage is far ahead, `TaskStop` is allowed for an agent that has pushed nothing yet, never the one that keeps working.
+**More agents running than the line allows** (1, or 0 on a pause): stop no agent. Each finishes its job, and nothing new starts until the line allows another.
 
 **Dispatching under edge:**
 - Read the usage line before every turn that would dispatch. It comes again only when a window moves 5 points, so it can be hours old. For the current figures, read `usage.json` in the usage-line mod's data folder (`~/.claude/plugins/data/usage-line/`, each window's `percent` and `resetsAt`) and the time with `date -u`.

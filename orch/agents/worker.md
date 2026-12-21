@@ -50,7 +50,7 @@ A hit means no push. The fix:
 - tip commit: `git commit --amend -m '<subject>'`
 - several commits: `git rebase -r origin/<base> --exec 'git commit --amend -m "$(git log -1 --format=%B | head -n1)"'`. It keeps each first line and drops the rest; a first line that holds the trailer text needs a hand edit
 - PR body: `gh pr edit <n> --body-file <file>`
-- already pushed: the same fix, then `git push --force-with-lease`
+- already pushed: no force-push for a wrong message, since the squash merge drops it: leave it and report the hit. Something unintended in the history (a secret, personal data) may be taken out with `git push --force-with-lease`, the one force-push allowed; if the settings refuse it, report it to the orchestrator and push no other way
 
 Interactive rebase is not available. Merge commits count: `git merge <branch> -m '...'`, and after resolving a conflict `git commit -m '...'`, since `git commit --no-edit` keeps the `# Conflicts:` lines as a body.
 

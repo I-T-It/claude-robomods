@@ -3,7 +3,7 @@ import type { On } from 'claude-code'
 
 import type { ButtonSet, ButtonState, SavedButton, TestButton } from '../types'
 import { NEW_BUTTON_STATE } from './buttons'
-import { afterTry, buttonSetOf, isClosedBy, listOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
+import { afterTry, buttonSetOf, isClosedBy, notedRunOf, listOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
 
 const ROOT = '/repo'
 const DIR = `${ROOT}/.ai/orchestrator/buttons`
@@ -707,6 +707,20 @@ describe('the pure parts', () => {
     expect(isClosedBy(button({ id: 'a', label: 'A', case: 'Case 2' }), button({ case: 'Case 23' }))).toBe(false)
   })
 
+  test('the run of the app and the state of the data are read from the record of orch-test-run', () => {
+    const record = { repo: ROOT, app: { pid: 12, start: '99' }, filled: 5 }
+    const noted = notedRunOf(JSON.stringify(record))
+
+    expect(noted).toEqual({ app: '{"pid":12,"start":"99"}', data: '5' })
+    expect(notedRunOf(JSON.stringify({ ...record, blocked: 'x' }))).toEqual(noted)
+    expect(notedRunOf(JSON.stringify({ ...record, app: { pid: 12, start: '100' } }))).toEqual({ app: '{"pid":12,"start":"100"}', data: '5' })
+    expect(notedRunOf(JSON.stringify({ ...record, app: null, filled: undefined })), 'an app that is never started, a record without `filled`').toEqual({ app: 'null', data: 'null' })
+
+    for (const text of ['', '# rules', '[]', 'null', '{}', '{"app": {"pid"']) {
+      expect(notedRunOf(text), text).toBeNull()
+    }
+  })
+
   test('what the store holds is taken only when it is a set of buttons', () => {
     const set: ButtonSet = { opener: 'a', buttons: [savedOf()], closed: [{ id: 'm', label: 'M', case: '', does: null }], states: { poke: PRESSED } }
 
@@ -717,7 +731,7 @@ describe('the pure parts', () => {
     }
 
     expect(buttonSetOf({ ...set, states: undefined })?.states).toEqual({})
-    expect(buttonSetOf({ ...set, states: { a: null, b: { ...PRESSED, lastRun: { at: 1 } }, c: {}, poke: PRESSED, d: NEW_BUTTON_STATE } })?.states).toEqual({ poke: PRESSED, d: NEW_BUTTON_STATE })
+    expect(buttonSetOf({ ...set, states: { a: null, b: { ...PRESSED, lastRun: { at: 1 } }, c: {}, poke: PRESSED, d: NEW_BUTTON_STATE, e: { ...PRESSED, during: 1 }, f: { ...PRESSED, during: 'x' } } })?.states).toEqual({ poke: PRESSED, d: NEW_BUTTON_STATE, f: { ...PRESSED, during: 'x' } })
     expect(buttonSetOf({ ...set, buttons: [null, { id: 'x' }, { ...savedOf(), off: 1 }, savedOf()] })?.buttons).toEqual([savedOf()])
   })
 })

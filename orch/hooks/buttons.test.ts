@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { ButtonState, TestButton, TestFeature } from '../types'
-import { buttonLabel, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statusText, switchesToTurnOff } from './buttons'
+import { buttonLabel, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff } from './buttons'
 
 const FOLDER = '/home/u/.cache/orch-opener/shop-12'
 const TEST_RUN = '/home/u/mods/orch/bin/orch-test-run'
@@ -334,25 +334,25 @@ describe('what a press changes', () => {
   const isOn = (after: Record<string, ButtonState>) => Object.fromEntries(['slow', 'expired', 'mailbox', 'idle'].map(id => [id, after[id]?.onSince != null]))
 
   test('a restart ends the switches in the app, a refill also those in the data, and one outside has to be turned off first', () => {
-    expect(isOn(statesAfterRun(restart, buttons, states, ok))).toEqual({ slow: false, expired: true, mailbox: true, idle: false })
-    expect(isOn(statesAfterRun(refill, buttons, states, ok))).toEqual({ slow: false, expired: false, mailbox: true, idle: false })
+    expect(isOn(statesAfterRun(restart, buttons, states, ok, null))).toEqual({ slow: false, expired: true, mailbox: true, idle: false })
+    expect(isOn(statesAfterRun(refill, buttons, states, ok, null))).toEqual({ slow: false, expired: false, mailbox: true, idle: false })
     expect(switchesToTurnOff(refill, buttons, states).map(one => one.id)).toEqual(['mailbox'])
     expect(switchesToTurnOff(restart, buttons, states)).toEqual([])
-    expect(statesAfterRun(restart, buttons, states, ok).slow).toEqual(NEW_BUTTON_STATE)
+    expect(statesAfterRun(restart, buttons, states, ok, null).slow).toEqual(NEW_BUTTON_STATE)
   })
 
   test('an ordinary button changes no switch, and neither does a failed restart or refill', () => {
     const failed = { at: 9, isOk: false, output: 'x' }
 
-    expect(isOn(statesAfterRun(button('plain'), buttons, states, ok))).toEqual(isOn(states))
+    expect(isOn(statesAfterRun(button('plain'), buttons, states, ok, null))).toEqual(isOn(states))
     expect(switchesToTurnOff(button('plain'), buttons, states)).toEqual([])
-    expect(isOn(statesAfterRun(restart, buttons, states, failed))).toEqual(isOn(states))
-    expect(isOn(statesAfterRun(refill, buttons, states, failed))).toEqual(isOn(states))
+    expect(isOn(statesAfterRun(restart, buttons, states, failed, null))).toEqual(isOn(states))
+    expect(isOn(statesAfterRun(refill, buttons, states, failed, null))).toEqual(isOn(states))
   })
 
   test('a switch that restarts the app ends the others in the app, not itself', () => {
     const debug = switchButton('debug', 'app', { does: 'restart' })
-    const after = statesAfterRun(debug, [...buttons, debug], states, ok)
+    const after = statesAfterRun(debug, [...buttons, debug], states, ok, null)
 
     expect(after.debug?.onSince).toBe(9)
     expect(after.slow?.onSince).toBeNull()
@@ -360,7 +360,7 @@ describe('what a press changes', () => {
 
   test('a switch goes on and off with each success; a failed on stays off and a failed off stays on', () => {
     const slow = switchButton('slow', 'app')
-    const press = (from: Record<string, ButtonState>, at: number, isOk: boolean) => statesAfterRun(slow, [slow], from, { at, isOk, output: '' })
+    const press = (from: Record<string, ButtonState>, at: number, isOk: boolean) => statesAfterRun(slow, [slow], from, { at, isOk, output: '' }, null)
 
     expect(press({}, 5, false).slow?.onSince).toBeNull()
     expect(press({}, 5, true).slow?.onSince).toBe(5)
@@ -368,9 +368,51 @@ describe('what a press changes', () => {
     expect(press(press({}, 5, true), 6, true).slow?.onSince).toBeNull()
   })
 
+  describe('what orch-test-run noted since', () => {
+    const first = { app: 'run 1', data: 'filled 1' }
+    const onIn = (noted: typeof first | null) => buttons.reduce<Record<string, ButtonState>>((before, one) => (one.off === null ? before : statesAfterRun(one, buttons, before, ok, noted)), {})
+    const now = (noted: typeof first | null, before = onIn(first)) => isOn(statesStillOn(buttons, before, noted))
+
+    test('another run of the app ends the switches in the app, other data those in the data, and one outside stays', () => {
+      expect(now({ app: 'run 2', data: 'filled 1' })).toEqual({ slow: false, expired: true, mailbox: true, idle: true })
+      expect(now({ app: 'run 2', data: 'filled 2' })).toEqual({ slow: false, expired: false, mailbox: true, idle: true })
+      expect(now({ app: 'run 1', data: 'filled 2' })).toEqual({ slow: true, expired: false, mailbox: true, idle: true })
+      expect(statesStillOn(buttons, onIn(first), { app: 'run 2', data: 'filled 1' }).slow).toEqual(NEW_BUTTON_STATE)
+    })
+
+    test('in the same run, or when nothing can be read, now or when it went on, the states are the same ones', () => {
+      expect(statesStillOn(buttons, states, first)).toBe(states)
+
+      for (const [then, later] of [[first, { ...first }], [first, null], [null, first]] as const) {
+        const before = onIn(then)
+
+        expect(statesStillOn(buttons, before, later)).toBe(before)
+      }
+    })
+
+    test('a switch that is running is left to its own end, and one whose off failed still says so', () => {
+      const { slow } = onIn(first)
+      const failed = { at: 12, isOk: false, output: 'not ready' }
+      const second = { app: 'run 2', data: 'filled 1' }
+
+      expect(statesStillOn(buttons, { slow: { ...slow!, isRunning: true } }, second).slow?.onSince).toBe(9)
+      expect(statesStillOn(buttons, { slow: { ...slow!, lastRun: failed } }, second).slow).toEqual({ isRunning: false, onSince: null, lastRun: failed, okCount: 1 })
+    })
+
+    test('a switch counts from the run its last "on" left', () => {
+      const slow = switchButton('slow', 'app')
+      const press = (from: Record<string, ButtonState>, app: string, isOk = true) => statesAfterRun(slow, [slow], from, { ...ok, isOk }, { app, data: '' })
+      const on = press({}, 'run 2')
+
+      expect(on.slow?.during).toBe('run 2')
+      expect(press(on, 'run 3', false).slow?.during).toBe('run 2')
+      expect(press(on, 'run 2').slow?.during).toBeUndefined()
+    })
+  })
+
   test('the states given stay as they were, and a run that ended is no longer running', () => {
     const before = { plain: { ...NEW_BUTTON_STATE, isRunning: true } }
-    const after = statesAfterRun(button('plain'), [button('plain')], before, ok)
+    const after = statesAfterRun(button('plain'), [button('plain')], before, ok, null)
 
     expect(before.plain.isRunning).toBe(true)
     expect(after.plain).toEqual({ isRunning: false, onSince: null, lastRun: ok, okCount: 1 })
@@ -380,7 +422,7 @@ describe('what a press changes', () => {
 describe('the text on and beside a button', () => {
   const at = (hours: number, minutes: number) => new Date(2026, 11, 20, hours, minutes).getTime()
   const after = (pressed: TestButton, ...runs: [number, boolean, string?][]) =>
-    runs.reduce<Record<string, ButtonState>>((states, [time, isOk, output]) => statesAfterRun(pressed, [pressed], states, { at: time, isOk, output: output ?? '' }), {})[pressed.id] ?? NEW_BUTTON_STATE
+    runs.reduce<Record<string, ButtonState>>((states, [time, isOk, output]) => statesAfterRun(pressed, [pressed], states, { at: time, isOk, output: output ?? '' }, null), {})[pressed.id] ?? NEW_BUTTON_STATE
   const notify = button('notify', { label: 'Send a notification' })
   const slow = switchButton('slow', 'app', { label: 'Slow stream' })
 

@@ -56,6 +56,8 @@ type Host = {
   answer: (text: string) => { code: number; output?: string } | null
   /** The commit of the test checkout, as git and the refresh of the panel read it. */
   head: string
+  /** What orch-test-run noted in the test folder: the run of the app, and when the test data was last put back. */
+  record: { app: { pid: number; start: string } | null; filled: number | null } | null
   /** What `orch-test-run show` answers. */
   show: { exitCode: number; stdout: string; stderr: string }
   agents: { id: string; status: string }[]
@@ -76,6 +78,7 @@ function host(on: On, set: ButtonSet | null, stateMd = GROUP): Host {
     scripts: [],
     answer: () => ({ code: 0 }),
     head: COMMIT,
+    record: null,
     show: { exitCode: 0, stdout: SHOWN, stderr: '' },
     agents: [],
     stored: set === null ? {} : { [`buttons:${ROOT}`]: set },
@@ -128,7 +131,9 @@ function host(on: On, set: ButtonSet | null, stateMd = GROUP): Host {
   on('agent.spawn', () => ({ model: 'm', agentId: 'opener2' }) as never)
   on('fs.list', () => ({ value: [] }))
   // The files of the buttons were changed after their try: a press must not read them.
-  on('fs.read', (_$, e) => ({ value: String(e.path).endsWith('state.md') ? stateMd : String(e.path).includes('/buttons/') ? 'echo changed' : '# rules' }))
+  on('fs.read', (_$, e) => ({
+    value: e.path === `${FOLDER}/.orch-test-run.json` ? JSON.stringify(state.record) : String(e.path).endsWith('state.md') ? stateMd : String(e.path).includes('/buttons/') ? 'echo changed' : '# rules',
+  }))
   on('process.run', (_$, e) => {
     const argv = e.argv as string[]
     const command = argv.join(' ')
@@ -485,6 +490,108 @@ describe('restart and refill', () => {
     await ui.press({ key: 'press-restart' })
 
     expect(await labels(ui)).toEqual(['Slow line: ON', 'Expired account: ON', 'Mail server: ON'])
+    await ui.unmount()
+  })
+})
+
+describe('a restart or refill the panel did not start', () => {
+  const buttons = [RESTART, SLOW, EXPIRED, MAIL]
+  const labels = async (ui: any) => Promise.all(['slow', 'expired', 'mail'].map(id => labelOf(ui, id)))
+  const run = (pid: number, filled = 1) => ({ app: { pid, start: '7' }, filled })
+  const pressAll = async (ui: any) => {
+    for (const id of ['slow', 'expired', 'mail']) {
+      await ui.press({ key: `press-${id}` })
+    }
+  }
+
+  test('shows the switches it ended off within seconds, and only those', async ($, on) => {
+    const state = host(on, setOf(buttons))
+
+    state.record = run(1)
+    const ui = await panel($)
+
+    await pressAll(ui)
+    await state.clock.advance(5_000)
+    expect(await labels(ui)).toEqual(['Slow line: ON', 'Expired account: ON', 'Mail server: ON'])
+
+    state.record = run(2)
+    await state.clock.advance(5_000)
+    expect(await labels(ui)).toEqual(['Slow line: off', 'Expired account: ON', 'Mail server: ON'])
+    expect(await statusOf(ui, 'slow')).toBe('not run yet')
+    expect((state.stored[`buttons:${ROOT}`] as ButtonSet).states.slow?.onSince).toBeNull()
+
+    await ui.press({ key: 'press-slow' })
+    expect(state.scripts.at(-1)?.text).toBe(SLOW.on)
+    state.record = run(3, 2)
+    await state.clock.advance(5_000)
+    expect(await labels(ui)).toEqual(['Slow line: off', 'Expired account: off', 'Mail server: ON'])
+    await ui.unmount()
+  })
+
+  test('a panel opened again in the same run still shows ON, and off from the first draw when the app was restarted meanwhile', async ($, on) => {
+    const state = host(on, setOf(buttons))
+
+    state.record = run(1)
+    const ui = await panel($)
+
+    await pressAll(ui)
+    await ui.unmount()
+    await orch($, 'off')
+
+    const again = await panel($)
+
+    expect(await labels(again)).toEqual(['Slow line: ON', 'Expired account: ON', 'Mail server: ON'])
+    await again.unmount()
+    await orch($, 'off')
+    state.record = run(2)
+
+    const later = await panel($)
+
+    expect(await labels(later)).toEqual(['Slow line: off', 'Expired account: ON', 'Mail server: ON'])
+    await later.unmount()
+  })
+
+  test('a switch whose own script restarts the app stays on, and ends the others in the app', async ($, on) => {
+    const debug = switchOf('debug', 'app', { label: 'Debug mode', case: 'Case 2' })
+    const state = host(on, setOf([SLOW, debug]))
+
+    state.record = run(1)
+    const ui = await panel($)
+
+    await ui.press({ key: 'press-slow' })
+    state.answer = () => {
+      state.record = run(2)
+
+      return { code: 0 }
+    }
+    await ui.press({ key: 'press-debug' })
+    await state.clock.advance(5_000)
+
+    expect(await labelOf(ui, 'debug')).toBe('Debug mode: ON')
+    expect(await labelOf(ui, 'slow')).toBe('Slow line: off')
+    await ui.unmount()
+  })
+
+  test('while a script runs the switches stay as they are, and its end puts them right', async ($, on) => {
+    const state = host(on, setOf([SLOW, EXPIRED]))
+
+    state.record = run(1)
+    const ui = await panel($)
+
+    await ui.press({ key: 'press-slow' })
+    state.answer = () => null
+    const pressed = ui.press({ key: 'press-slow' })
+
+    await state.clock.settle()
+    state.record = run(2)
+    await state.clock.advance(5_000)
+    expect(await statusOf(ui, 'slow')).toBe('running...')
+    state.scripts.at(-1)?.print('no answer')
+    state.scripts.at(-1)?.end(1)
+    await pressed
+
+    expect(await labelOf(ui, 'slow')).toBe('Slow line: off')
+    expect(await statusOf(ui, 'slow')).toBe('failed: no answer')
     await ui.unmount()
   })
 })

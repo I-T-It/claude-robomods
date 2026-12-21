@@ -230,8 +230,15 @@ export type ClosedButton = Pick<TestButton, 'id' | 'label' | 'case' | 'does'>
 /** One finished run of a button's script: when it ended, whether it succeeded, and what it printed. */
 export type ButtonRun = { at: number; isOk: boolean; output: string }
 
-/** What the panel shows of a button: `onSince` is when a switch went on (null: off, or no switch), `okCount` the presses that succeeded. */
-export type ButtonState = { isRunning: boolean; onSince: number | null; lastRun: ButtonRun | null; okCount: number }
+/**
+ * What the panel shows of a button: `onSince` is when a switch went on (null: off, or no switch), `okCount` the presses that
+ * succeeded. `during` is the part of `NotedRun` its effect lives in, as it was when the switch went on: once that is another
+ * one, the switch is off. It is not there for an effect outside both, or when nothing could be read.
+ */
+export type ButtonState = { isRunning: boolean; onSince: number | null; lastRun: ButtonRun | null; okCount: number; during?: string }
+
+/** What `orch-test-run` noted in a test folder: `app` is another text in every run of the app, `data` each time the test data was replaced. */
+export type NotedRun = { app: string; data: string }
 
 /**
  * The buttons of one test, in the order saved: `opener` is the id of the agent that makes them, `closed` those refused in

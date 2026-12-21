@@ -816,6 +816,48 @@ $DATA"
   alive "$(<"$SANDBOX/orphan")" || fail 'stop ended a child that is not of the app'
 }
 
+# noted <key>: what the record says, by which the panel tells whether a switch is still on.
+noted() { python3 -Ic 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$F/.orch-test-run.json" "$1"; }
+
+# another_run <why>: the record names another run than the last time.
+another_run() {
+  local now
+  now="$(noted app)"
+  [[ "$now" != null && "$now" != "$RUN" ]] || fail "$1: the run is noted as '$now', it was '$RUN'"
+  RUN="$now"
+}
+
+runs_are_told_apart() {
+  local list filled RUN=null
+  # An app that is no process here can have the same id in every run.
+  for list in "$PROCESS" "$(sed 's/^- running: .*/- running: `.\/device id >\/dev\/null \&\& echo shop-app`/' <<<"$DEVICE")"; do
+    made "$list
+$DATA"
+    echo clean >"$SANDBOX/db/orch_test_cart/orders"
+    ok start "$F"
+    another_run start
+    ok save "$F"
+    assert_same "$(noted app)" "$RUN" 'a save starts nothing'
+    ok restart "$F"
+    another_run restart
+    filled="$(noted filled)"
+    ok refill "$F"
+    another_run refill
+    [[ "$(noted filled)" != "$filled" ]] || fail 'a refill is not noted'
+    filled="$(noted filled)"
+    ok restart "$F"
+    another_run 'restart after a refill'
+    assert_same "$(noted filled)" "$filled" 'a restart fills nothing'
+    # Closed by the user, not by orch.
+    if [[ "$list" == "$PROCESS" ]]; then kill "$(app_pid)" && wait_for dead "$(app_pid)"; else rm "$SANDBOX/device-app"; fi
+    ok start "$F"
+    another_run 'start after the user closed it'
+    ok stop "$F"
+    assert_same "$(noted app)" null stop
+    ok remove "$F"
+  done
+}
+
 device_start_and_stop() {
   made "$DEVICE
 $DATA"
@@ -951,6 +993,7 @@ run_bare() {
   LAST="${OUT##*$'\n'}"
 }
 
+test_run 'every start of the app is noted as another run' runs_are_told_apart
 test_run 'process: start, stop, restart' process_start_and_stop
 test_run 'process: ready as a command, and only with our app alive' process_ready_command
 test_run '--with sets a variable for one start, never the test name' start_with_a_setting
@@ -1136,9 +1179,13 @@ folder_first_start() {
   ok save "$F"
   refused '`app: none` is never started or stopped' empty "$F" --with EXTRA=1
   assert_there "$F/files/input" 'a first start that was refused'
+  before="$(noted filled)"
   ok empty "$F"
   assert_same "$(ls -A "$F/files")" '' 'no app'
+  [[ "$(noted filled)" != "$before" ]] || fail 'that the data was emptied is not noted'
+  before="$(noted filled)"
   ok refill "$F"
+  [[ "$(noted filled)" != "$before" ]] || fail 'that the data was put back is not noted'
   assert_same "$(<"$F/files/input")" clean 'no app'
 }
 

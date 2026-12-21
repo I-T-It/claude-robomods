@@ -409,7 +409,8 @@ def beside(target):
 
 
 class TestRun:
-    """One test folder with its how-to, and its record: what orch made and started."""
+    """One test folder with its how-to, and its record: what orch made and started. The panel reads two parts of it to see
+    whether a switch is still on: `app` differs in every run of the app, `filled` after every put-back."""
 
     def __init__(self, path):
         self.path = path
@@ -440,7 +441,7 @@ class TestRun:
             test.lock()
             test.how_to = how_to
             test.record = {'repo': repo, 'list': how_to.lines, 'made': False, 'saved': False,
-                           'blocked': NOT_SEEN, 'app': None, 'services': {}}
+                           'blocked': NOT_SEEN, 'app': None, 'filled': None, 'services': {}}
             test.write()
         else:
             test.open()
@@ -627,6 +628,7 @@ class TestRun:
         if self.app_runs():
             raise Stop('the app already runs: restart it, or stop it first')
         self.finish_swaps()
+        self.record['app'] = None  # closed by the user: the next run is another one, also with the same id
         try:
             if self.how_to.app == 'process':
                 self.launch(dict(extra))
@@ -669,7 +671,7 @@ class TestRun:
             return True
         shown = self.running()
         if shown and (self.record['app'] or {}).get('id') != shown:
-            self.record['app'] = {'id': shown}
+            self.record['app'] = {'id': shown, 'start': time.time_ns()}
             self.write()
         return bool(shown)
 
@@ -806,6 +808,8 @@ class TestRun:
         else:
             self.refuse_files_in_use()
             self.replace(source, self.files)
+        self.record['filled'] = time.time_ns()
+        self.write()
         print(done)
         if own_app:
             self.start(extra)

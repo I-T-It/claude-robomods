@@ -128,9 +128,10 @@ A press runs your script as the user, with the user's rights. Claude Code does n
 read it first. So:
 - Load the tool first: `ToolSearch` with `select:mcp__orch__test_button`. Save the script with it: `folder`, `id` (1 to 40
   of a-z, 0-9 and `-`), `label` (24 characters), `about` (one sentence), `case` (the start of the case's text, such as
-  `Case 2`, or empty) and `on`. A switch also has `off` and an `effect`: `app` (it lives in the app's memory; a restart
-  turns it off), `data` (it lives in the test data; "Fill data again" turns it off) or `outside` (a test service; its
-  `off` also cleans up after the test, so it must work with the app closed).
+  `Case 2`, or empty) and `on`. A switch also has `off` and an `effect`: `app` (it lives in the app's memory; every
+  start of the app turns it off), `data` (it lives in the test data; `refill` and `empty` turn it off) or `outside` (a
+  test service; its `off` also cleans up after the test, so it must work with the app closed). The panel sees such a
+  start or refill by itself, also when you or the orchestrator ran it with `orch-test-run`.
 - The tool answers with one command per script. Run each once, in the foreground, with your own Bash: a switch "on", then
   "off". A button that was not tried that way does not appear. A try that failed may be fixed and saved again.
 - Write it short and plain: one to ten lines, full paths written out, no tricks.
@@ -145,8 +146,6 @@ read it first. So:
 - The tool refuses a command that is not in the how-to (`not in the how-to: <command>`): report it as `needs: <command>`;
   only the user can add it. One it never allows (`never in a button (<kind>)`) stays out. Other refusals of the tool you
   may correct with a plainer script, never by hiding the command.
-- When a message after your report makes you restart the app or put its data back, say so in your answer, with the
-  switches that a restart or a refill ends: the panel may still show those as ON, and one press sets it right.
 - **Refused means no button.** When Claude Code or auto mode refuses a save or a try, the button and its case are closed.
   Do not write it another way, split it, or hide it in a helper or another button. Report `no button: <case>: refused:
   <why>`; the step stays a text step for the user.

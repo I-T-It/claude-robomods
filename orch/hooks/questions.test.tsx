@@ -60,13 +60,13 @@ type Host = {
   isSubmitFailing: boolean
   /** A pane that is opened gets its place once this is done. */
   placing: Promise<void>
+  clock: ReturnType<typeof mock.clock>
 }
 
 /** What the host answers beneath the plugin: a repo at /repo, the question files, and a `state.md` that is `stateMd`. */
 function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host {
-  const state: Host = { files: { ...files }, prompts: [], toasts: [], opened: [], open: [], isSubmitFailing: false, placing: Promise.resolve() }
+  const state: Host = { files: { ...files }, prompts: [], toasts: [], opened: [], open: [], isSubmitFailing: false, placing: Promise.resolve(), clock: mock.clock(on) }
 
-  mock.clock(on)
   mock.store(on)
   on('session.cwd', () => ({ value: '/repo' }))
   on('process.run', (_$, e) => {
@@ -134,16 +134,6 @@ function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host
   })
 
   return state
-}
-
-/** Waits until what a press started came to `isThere`. */
-async function until(isThere: () => boolean): Promise<void> {
-  for (let i = 0; i < 100 && !isThere(); i++) {
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
-
-  expect(isThere()).toBe(true)
-  await new Promise(resolve => setTimeout(resolve, 20))
 }
 
 /** The panel's collapsed question lines: each Button that opens a question, by its key and label. */
@@ -214,7 +204,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const pressed = panel.press({ key: 'question-q44-audio-host' }).then(() => (isOver = true))
 
-    await until(() => state.opened.some(pane => pane.id === 'orch-questions'))
+    await state.clock.settle()
+    expect(state.opened.at(-1)?.id).toBe('orch-questions')
     expect(isOver).toBe(false)
     place()
     await pressed

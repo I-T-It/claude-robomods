@@ -1,13 +1,14 @@
 /**
  * The buttons the opener makes for a manual test, as pure functions: what a button's script may call
  * (`scriptRefusalsOf`), which case a button sits under (`placeButtons`), what a press changes (`switchesToTurnOff`,
- * `statesAfterRun`) and the text on and beside a button (`buttonLabel`, `statusText`).
+ * `statesAfterRun`), which switches a restart by anyone ended (`statesStillOn`), and the text on and beside a button
+ * (`buttonLabel`, `statusText`).
  *
  * The script check catches mistakes and is no sandbox: it reads the script, not what a command it calls does, so a script
  * written to get around it still can. It knows a small part of the shell and refuses everything else.
  */
 
-import type { ButtonEffect, ButtonRun, ButtonState, TestButton, TestFeature } from '../types'
+import type { ButtonEffect, ButtonRun, ButtonState, NotedRun, TestButton, TestFeature } from '../types'
 import { checkoutActionsOf, segmentsOf } from './guards'
 
 const SHELLS = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']
@@ -451,22 +452,49 @@ export function switchesToTurnOff<B extends TestButton>(pressed: TestButton, but
   return switchesThat('first', pressed, buttons, states)
 }
 
+/** The part of what orch-test-run noted that the effect of a button lives in. */
+const livesIn = ({ effect }: TestButton, noted: NotedRun | null): string | undefined => (effect === 'app' || effect === 'data' ? noted?.[effect] : undefined)
+
 /**
- * The states after a run of `pressed` ended. A switch changes only when its script succeeded, and so do the switches a
- * restart or a refill ends: those are as if never pressed.
+ * The states without the switches whose app or data is gone: orch-test-run noted another run or other data since they went
+ * on, whoever asked for that. One whose last run failed still says so. The same object when nothing changes.
  */
-export function statesAfterRun(pressed: TestButton, buttons: readonly TestButton[], states: Readonly<Record<string, ButtonState>>, run: ButtonRun): Record<string, ButtonState> {
+export function statesStillOn(buttons: readonly TestButton[], states: Record<string, ButtonState>, noted: NotedRun | null): Record<string, ButtonState> {
+  const ended = buttons.flatMap(button => {
+    const state = states[button.id]
+    const isOver = noted !== null && state?.during !== undefined && !state.isRunning && livesIn(button, noted) !== state.during
+
+    return isOver ? [[button.id, state.lastRun?.isOk === false ? { ...NEW_BUTTON_STATE, lastRun: state.lastRun, okCount: state.okCount } : NEW_BUTTON_STATE] as const] : []
+  })
+
+  return ended.length === 0 ? states : { ...states, ...Object.fromEntries(ended) }
+}
+
+/**
+ * The states after a run of `pressed` ended; `noted` is what orch-test-run noted by then. A switch changes only when its
+ * script succeeded, and so do the switches a restart or a refill ends: those are as if never pressed.
+ */
+export function statesAfterRun(
+  pressed: TestButton,
+  buttons: readonly TestButton[],
+  states: Readonly<Record<string, ButtonState>>,
+  run: ButtonRun,
+  noted: NotedRun | null,
+): Record<string, ButtonState> {
   const before = states[pressed.id] ?? NEW_BUTTON_STATE
   const ended = run.isOk ? switchesThat('off', pressed, buttons, states) : []
+  const onSince = pressed.off !== null && run.isOk ? (before.onSince === null ? run.at : null) : before.onSince
+  const during = onSince === null ? undefined : onSince === before.onSince ? before.during : livesIn(pressed, noted)
 
   return {
     ...states,
     ...Object.fromEntries(ended.map(({ id }) => [id, NEW_BUTTON_STATE])),
     [pressed.id]: {
       isRunning: false,
-      onSince: pressed.off !== null && run.isOk ? (before.onSince === null ? run.at : null) : before.onSince,
+      onSince,
       lastRun: run,
       okCount: before.okCount + (run.isOk ? 1 : 0),
+      ...(during === undefined ? {} : { during }),
     },
   }
 }

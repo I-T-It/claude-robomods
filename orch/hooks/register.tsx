@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, ProcessRunResult, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, TestButton, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -16,7 +16,7 @@ import {
   withCarried,
 } from './accepted'
 import type { AcceptKind } from './accepted'
-import { buttonLabel, isCaseNamed, lastLineOf, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statusText, switchesToTurnOff, timeOf } from './buttons'
+import { buttonLabel, isCaseNamed, lastLineOf, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff, timeOf } from './buttons'
 import { buttonsToShow, CHECKOUT_MOVED, keptOutputOf, labelWidthOf, paddedLabel, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
 import {
   afterTry,
@@ -29,6 +29,8 @@ import {
   isFolderOf,
   listOf,
   MAX_PER_CASE,
+  notedRunOf,
+  recordPathOf,
   scriptFileOf,
   scriptPathOf,
   scriptPathsOf,
@@ -750,6 +752,7 @@ function startTimers($: EngineInterface): void {
   timers = [
     $.clock.every(REFRESH_EVERY_MS, () => background(refresh($))),
     $.clock.every(AGENTS_EVERY_MS, () => background(refreshAgents($))),
+    $.clock.every(AGENTS_EVERY_MS, () => background(endSwitches($))),
   ]
 }
 
@@ -1828,6 +1831,40 @@ async function loadButtons($: EngineInterface): Promise<void> {
 
       return set === null ? current : { ...current, [root]: pressUnderWay === null ? withInterrupted(set, now) : set }
     })
+    await endSwitches($)
+  }
+}
+
+/** What orch-test-run noted last in a test folder. Its record is read, as a command of it would lock the folder. */
+const notedIn = async ($: EngineInterface, folder: string): Promise<NotedRun | null> => notedRunOf(await readText($, recordPathOf(folder)))
+
+/** The states of a set after what was noted in one test folder. */
+const stillOnIn = ({ buttons: all, states }: ButtonSet, folder: string, noted: NotedRun | null): ButtonSet['states'] =>
+  statesStillOn(
+    all.filter(button => button.folder === folder),
+    states,
+    noted,
+  )
+
+/**
+ * Shows a switch off once its app was started again or its test data replaced, whoever did that: the user, the orchestrator
+ * or an agent. A press puts the switches right at its own end, so none is touched while it runs.
+ */
+async function endSwitches($: EngineInterface): Promise<void> {
+  if (pressUnderWay !== null || (await isReplaced($))) {
+    return
+  }
+
+  for (const [root, set] of Object.entries(await read($, buttons))) {
+    const folders = new Set(set.buttons.filter(({ id }) => set.states[id]?.during !== undefined).map(({ folder }) => folder))
+
+    for (const folder of folders) {
+      const noted = await notedIn($, folder)
+
+      if (stillOnIn(set, folder, noted) !== set.states) {
+        await changeButtons($, root, set.opener, current => ({ ...current, states: stillOnIn(current, folder, noted) }))
+      }
+    }
   }
 }
 
@@ -2095,7 +2132,9 @@ async function runPress($: EngineInterface, root: string, { opener, buttons: all
   const end = async (pressed: SavedButton, run: ButtonRun): Promise<void> => {
     // The newer load noted the run as interrupted, and may have started another one since.
     if (!(await isReplaced($))) {
-      await changeStates(set => statesAfterRun(pressed, set.buttons, set.states, run))
+      const noted = await notedIn($, pressed.folder)
+
+      await changeStates(set => stillOnIn({ ...set, states: statesAfterRun(pressed, set.buttons, set.states, run, noted) }, pressed.folder, noted))
     }
   }
 

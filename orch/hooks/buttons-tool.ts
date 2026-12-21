@@ -1,11 +1,11 @@
 /**
  * The tool the opener hands the test buttons over with, as pure functions: its spec (`BUTTON_TOOL`), the button in a call
  * (`handedOver`), where its scripts go, what is in them and the command that tries one (`scriptPathOf`, `scriptFileOf`,
- * `tryCommandOf`), and what a try and a refusal do to a button (`afterTry`, `isClosedBy`). What a script may call is in
- * buttons.ts.
+ * `tryCommandOf`), what a try and a refusal do to a button (`afterTry`, `isClosedBy`), and what orch-test-run noted in the
+ * test folder (`notedRunOf`). What a script may call is in buttons.ts.
  */
 
-import type { ButtonSet, ButtonState, ClosedButton, SavedButton, TestButton } from '../types'
+import type { ButtonSet, ButtonState, ClosedButton, NotedRun, SavedButton, TestButton } from '../types'
 import { isCaseNamed } from './buttons'
 
 /** The tool the opener calls; the model sees it as `mcp__orch__test_button`. */
@@ -157,6 +157,20 @@ export function isClosedBy(refused: ClosedButton, button: ClosedButton): boolean
   return refused.id === button.id || refused.label === button.label || isSameCase(refused, button) || doesSame
 }
 
+/** Where orch-test-run keeps its record of a test folder. */
+export const recordPathOf = (folder: string): string => `${folder}/.orch-test-run.json`
+
+/** What a record of orch-test-run says about the run of the app and the test data; null when it is no such record. */
+export function notedRunOf(record: string): NotedRun | null {
+  try {
+    const { app, filled } = JSON.parse(record) as { app?: unknown; filled?: unknown }
+
+    return app === undefined ? null : { app: JSON.stringify(app), data: JSON.stringify(filled ?? null) }
+  } catch {
+    return null
+  }
+}
+
 const isText = (value: unknown): boolean => typeof value === 'string'
 
 function isSavedButton(item: Partial<Record<keyof SavedButton, unknown>> | null): boolean {
@@ -170,10 +184,10 @@ function isSavedButton(item: Partial<Record<keyof SavedButton, unknown>> | null)
 }
 
 function isButtonState(value: unknown): value is ButtonState {
-  const { isRunning, onSince, lastRun, okCount } = (value ?? {}) as Partial<ButtonState>
+  const { isRunning, onSince, lastRun, okCount, during } = (value ?? {}) as Partial<ButtonState>
   const isRun = lastRun === null || (typeof lastRun?.at === 'number' && typeof lastRun.isOk === 'boolean' && isText(lastRun.output))
 
-  return typeof isRunning === 'boolean' && (onSince === null || typeof onSince === 'number') && isRun && typeof okCount === 'number'
+  return typeof isRunning === 'boolean' && (onSince === null || typeof onSince === 'number') && isRun && typeof okCount === 'number' && (during === undefined || isText(during))
 }
 
 /** The buttons in what the store held, without what is no button or no state; null when it is no set of buttons. */

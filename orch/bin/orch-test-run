@@ -1,0 +1,917 @@
+#!/bin/sh
+''':'
+# Runs this same file on a python3 started from "/": a version manager's shim picks its interpreter from the folder it
+# runs in, and a repo that pins a version that is not installed would stop the script before its first line.
+command -v python3 >/dev/null || { echo 'not supported here: python3' >&2; exit 1; }
+case $0 in
+  /*) script=$0 ;;
+  *) script=$(pwd)/$0 ;;
+esac
+cd / && exec python3 -I "$script" "$@"
+'''
+USAGE = """orch-test-run: starts and stops a repo's app for a manual test, and keeps its test data, the way the repo's how-to says.
+
+  orch-test-run new <name> --repo <root>               make the test folder and the test data, or find them again
+  orch-test-run start <folder> [--with NAME=value]...  start the app, wait until it is ready, check which data it uses
+  orch-test-run stop <folder>                          stop the app, only when this script started it; never a hard kill
+  orch-test-run restart <folder> [--with NAME=value]...
+  orch-test-run save <folder>                          keep the test data as it is now: the clean set
+  orch-test-run refill <folder>                        stop the app, put the clean set back, start it
+  orch-test-run service up|down <folder> <name>        a local test service; down leaves one that was up before
+  orch-test-run show <folder>                          print the how-to's commands
+  orch-test-run remove <folder>                        stop the app, remove the test data and the folder
+
+<root> and <folder> are full paths. The test folder is ~/.cache/orch-opener/<name>, the test data is orch_test_<name>
+(a name is 1 to 40 of a-z, 0-9 and _). In the folder: files/ (the data of `data: folder`) and logs/ (the output of every
+command). --with sets an environment variable for this one start. With `app: shared` or `none`, start and stop do nothing
+but the check of the data, and there is no restart.
+
+The how-to is the list `### Test run` in `## Open for testing` of <root>/.claude/orch-project.md: one `- key: value` per
+line, nothing else, every command in backticks.
+  app: process | commands | shared | none
+  start, ready                 process: start stays in the foreground, and ready is a command or log "text", a text in
+                               its output. commands: start comes back by itself, and ready is a command
+  stop, running                commands; running prints an id of the running app, or nothing
+  data: folder | commands | shared | none
+  data exists, data new, data save, data put back, data remove, data in use       data: commands
+  service <name> up, service <name> down, service <name> status
+  buttons may use              commands with commas between them; this script only shows them
+A command runs in bash from <root>, with $ORCH_TEST_NAME and $ORCH_TEST_FOLDER set. One that does something runs with
+`set -euo pipefail`. One that answers yes or no (data exists, service status) ends with 0 for yes and 1 for no; after
+anything else nothing is done. `data in use` prints the name of the data the running app uses.
+
+Your own development data is never saved over, put back or deleted:
+  - every data command but `data in use` must name $ORCH_TEST_NAME, or the whole list is refused;
+  - data that was there before `new` is not touched or used, even under the name of the test data;
+  - an app that does not say it uses the test data is stopped, and nothing is saved or put back. Without `data in use`
+    the data counts as shared;
+  - when the list has changed since `new`, every command but `new` stops.
+
+Exit 0: done. 1: refused or failed, and the last line says why. 2: usage.
+A start gets 240 seconds to become ready (ORCH_TEST_RUN_READY_SECONDS), a stop 15 (ORCH_TEST_RUN_STOP_SECONDS).
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+READY_SECONDS = int(os.environ.get('ORCH_TEST_RUN_READY_SECONDS') or 240)
+STOP_SECONDS = int(os.environ.get('ORCH_TEST_RUN_STOP_SECONDS') or 15)
+ASK_SECONDS = 30
+DOING = ('-euo', 'pipefail', '-c')
+POLL_SECONDS = 0.2
+NOT_SEEN = 'start the app first: orch has not seen yet which data it uses'
+PROC = os.path.exists('/proc/self/stat') and not os.environ.get('ORCH_TEST_RUN_NO_PROC')  # the variable is for the tests
+HOW_TO = '.claude/orch-project.md'
+COMMAND = re.compile(r'(`+)(?!`)((?:(?!(?<!`)\1(?!`)).)+)(?<!`)\1(?!`)')
+TEST_NAME = re.compile(r'\$(\{ORCH_TEST_NAME\}|ORCH_TEST_NAME(?![A-Za-z0-9_]))')
+TEST_FILES = re.compile(r'\$(\{ORCH_TEST_FOLDER\}|ORCH_TEST_FOLDER)/files(?![A-Za-z0-9_.-])')
+MADE_BY = ('data exists', 'data new')
+NAMED = MADE_BY + ('data save', 'data put back', 'data remove')
+NEEDS = {
+    'app': {'process': ('start', 'ready'), 'commands': ('start', 'ready', 'stop', 'running'), 'shared': (), 'none': ()},
+    'data': {'folder': (), 'commands': NAMED, 'shared': (), 'none': ()},
+}
+OF_PART = {'app': ('start', 'ready', 'stop', 'running'), 'data': NAMED + ('data in use',)}
+SERVICE_KEY = re.compile(r'service ([A-Za-z0-9][A-Za-z0-9_.-]*) (up|down|status)')
+
+
+class Stop(Exception):
+    """Nothing more is done. The text is the last line of the output: what the user reads on the button."""
+
+
+def list_lines(text):
+    """(line number, line) of everything under `### Test run` in `## Open for testing`, without the blank lines."""
+    found, lists, part, inside, fence, comment = [], 0, '', False, '', False
+    for number, line in enumerate(text.splitlines(), 1):
+        mark = re.match(r' {0,3}(```+|~~~+)', line)
+        heading = None
+        if comment:
+            comment = '-->' not in line
+        elif fence:
+            if mark and mark[1].startswith(fence) and line.strip() == mark[1]:
+                fence = ''
+        elif mark:
+            fence = mark[1]
+        elif '<!--' in line:
+            comment = '-->' not in line.rpartition('<!--')[2]
+        else:
+            heading = re.match(r' {0,3}(#{1,6})\s+(.*?)[\s#]*$', line)
+        if heading:
+            level = len(heading[1])
+            if level <= 2:
+                part = heading[2] if level == 2 else ''
+            inside = level == 3 and part == 'Open for testing' and heading[2] == 'Test run'
+            lists += inside
+        elif inside and line.strip():
+            found.append((number, line.strip()))
+    if not lists:
+        raise Stop(f'no `### Test run` list in `## Open for testing` of {HOW_TO}')
+    if lists > 1:
+        raise Stop(f'more than one `### Test run` list in {HOW_TO}')
+    return found
+
+
+def names(command, variable):
+    """Does the command really use the variable, so not only in a comment?"""
+    try:
+        return any(variable.search(word) for word in shlex.split(command, comments=True))
+    except ValueError:
+        return False
+
+
+class HowTo:
+    """The `Test run` list of a repo. Anything in it that is not clear refuses the whole list."""
+
+    def __init__(self, repo):
+        path = os.path.join(repo, HOW_TO)
+        try:
+            with open(path, encoding='utf-8') as file:
+                text = file.read()
+        except (OSError, UnicodeDecodeError) as err:
+            raise Stop(f'cannot read {path}: {getattr(err, "strerror", None) or "not UTF-8"}')
+        self.lines = []  # [key, value] as written, to show and to see a change
+        self.commands = {}
+        self.ready_text = None
+        self.numbers = {}
+        for number, line in list_lines(text):
+            self.read_item(number, line)
+        self.app = self.kind_of('app')
+        self.data = self.kind_of('data')
+        self.services = self.read_services()
+        self.check_names()
+        if self.data == 'commands' and 'data in use' not in self.commands:
+            self.data = 'shared'
+
+    def refuse(self, key, why):
+        raise Stop(f'how-to line {self.numbers[key]}: {why}')
+
+    def read_item(self, number, line):
+        item = re.fullmatch(r'[-*] +([a-z][^:`]*?) *: *(.+)', line)
+        if not item:
+            raise Stop(f'how-to line {number}: one `key: value` per line and nothing else')
+        key, value = item[1], item[2]
+        if key in self.numbers:
+            raise Stop(f'how-to line {number}: `{key}` is there twice')
+        self.numbers[key] = number
+        self.lines.append([key, value])
+        command = COMMAND.fullmatch(value)
+        log = re.fullmatch(r'log "(.+)"', value)
+        if key in NEEDS:
+            if value not in NEEDS[key]:
+                self.refuse(key, f'`{key}` is one of {", ".join(NEEDS[key])}')
+        elif key == 'buttons may use':
+            if not COMMAND.search(value) or COMMAND.sub('', value).replace(',', '').strip():
+                self.refuse(key, f'`{key}` takes commands in backticks, with commas between them')
+        elif not SERVICE_KEY.fullmatch(key) and not any(key in keys for keys in OF_PART.values()):
+            self.refuse(key, f'`{key}` is not a key of this list')
+        elif key == 'ready' and log:
+            self.ready_text = log[1]
+        elif command:
+            self.commands[key] = command[2].strip()
+        else:
+            self.refuse(key, f'`{key}` takes one command in backticks')
+
+    def kind_of(self, part):
+        kind = dict(self.lines).get(part)
+        if not kind:
+            raise Stop(f'how-to: `{part}` is missing')
+        for key in NEEDS[part][kind]:
+            if key not in self.numbers:
+                self.refuse(part, f'`{part}: {kind}` also needs `{key}`')
+        allowed = NEEDS[part][kind] + (('data in use',) if (part, kind) == ('data', 'commands') else ())
+        for key in OF_PART[part]:
+            if key in self.numbers and key not in allowed:
+                self.refuse(key, f'`{key}` is not for `{part}: {kind}`')
+        return kind
+
+    def read_services(self):
+        services = {}
+        for key in self.commands:
+            service = SERVICE_KEY.fullmatch(key)
+            if service:
+                services.setdefault(service[1], key)
+        for name, key in services.items():
+            for what in ('up', 'down', 'status'):
+                if f'service {name} {what}' not in self.commands:
+                    self.refuse(key, f'also needs `service {name} {what}`')
+        return set(services)
+
+    def check_names(self):
+        for key in NAMED:
+            if key in self.commands and not names(self.commands[key], TEST_NAME):
+                self.refuse(key, f'`{key}` lacks $ORCH_TEST_NAME')
+        if self.app != 'process' and self.ready_text:
+            self.refuse('ready', '`ready` takes one command in backticks: there is no log to read')
+        if self.data == 'folder' and 'start' in self.commands and not names(self.commands['start'], TEST_FILES):
+            self.refuse('start', '`start` lacks $ORCH_TEST_FOLDER/files, where `data: folder` must live')
+
+
+def test_folders():
+    return os.path.join(os.path.normpath(os.path.expanduser('~')), '.cache', 'orch-opener')
+
+
+def refuse_links(path):
+    """Stops on a link anywhere on the way to the path, and at the path itself."""
+    for end in re.finditer(r'(?<=[^/])(?=/|$)', path):
+        if os.path.islink(path[:end.start()]):
+            raise Stop(f'{path[:end.start()]} is a link: not used')
+
+
+def fresh(path):
+    """A new file at the path. What was there, a link too, is taken away and not written through."""
+    if os.path.lexists(path):
+        os.unlink(path)
+    return open(path, 'xb')
+
+
+def ended(code):
+    return 'no answer in time' if code is None else f'exit {code}'
+
+
+def last_line(output):
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return f': {lines[-1][:200]}' if lines else ''
+
+
+def output_of(tool, *args):
+    """What a part of the system prints. LC_ALL=C: a date looks the same in every call."""
+    if not shutil.which(tool):
+        raise Stop(f'not supported here: {tool}')
+    return subprocess.run([tool, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env={**os.environ, 'LC_ALL': 'C'}).stdout.decode(errors='replace')
+
+
+def processes():
+    """Every live process: its number -> (group, session, start time). The session is the group where it is not known."""
+    found = {}
+    if PROC:
+        for pid in filter(str.isdigit, os.listdir('/proc')):
+            try:
+                with open(f'/proc/{pid}/stat', 'rb') as file:
+                    state, _, group, session, *rest = file.read().rpartition(b')')[2].split()
+            except OSError:
+                continue  # it ended meanwhile
+            if state != b'Z':
+                found[int(pid)] = (int(group), int(session), rest[15].decode())
+        return found
+    for line in output_of('ps', '-ax', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'lstart=').splitlines():
+        pid, group, state, start = line.split(None, 3)
+        if not state.startswith('Z'):
+            found[int(pid)] = (int(group), int(group), start.strip())
+    return found
+
+
+def open_files():
+    """(process number, its name, path) of what every process of this user has open. Those of other users do not show."""
+    if not PROC:
+        pid = name = ''
+        listed = output_of('lsof', '-nPw', '-u', str(os.getuid()), '-F', 'pcn').splitlines()
+        if f'p{os.getpid()}' not in listed:
+            raise Stop('not supported here: lsof does not list the open files')
+        for line in listed:
+            if line.startswith('p'):
+                pid = line[1:]
+            elif line.startswith('c'):
+                name = line[1:]
+            elif line.startswith('n'):
+                yield int(pid), name, line[1:]
+        return
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        at = f'/proc/{pid}'
+        try:
+            with open(f'{at}/comm', encoding='utf-8', errors='replace') as file:
+                name = file.read().strip()
+            links = [f'{at}/cwd', *(f'{at}/fd/{number}' for number in os.listdir(f'{at}/fd'))]
+            with open(f'{at}/maps', encoding='utf-8', errors='surrogateescape') as file:
+                mapped = {line.split(None, 5)[5].strip() for line in file if '/' in line}
+        except OSError:
+            continue  # of another user, or it ended meanwhile
+        for link in links:
+            try:
+                mapped.add(os.readlink(link))
+            except OSError:
+                pass
+        for path in mapped:
+            yield int(pid), name, path
+
+
+def no_pipes(folder, entries):
+    """What a copy leaves out: pipes, sockets and devices. They hold no data, and reading one can wait forever."""
+    kinds = {entry: os.lstat(os.path.join(folder, entry)).st_mode for entry in entries}
+    return [entry for entry, mode in kinds.items() if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))]
+
+
+def make_deletable(folder):
+    """Gives every folder of the tree its owner's rights back. Never a file: it can be a hard link to one elsewhere.
+    Follows no link, and stops when another disk is mounted in it."""
+    try:
+        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as file:
+            mounts = [re.sub(r'\\([0-7]{3})', lambda code: chr(int(code[1], 8)), line.split()[4]) for line in file]
+    except OSError:
+        mounts = []
+    for mount in mounts:
+        if mount == folder or mount.startswith(folder + '/'):
+            raise Stop(f'{mount} is a disk of its own: not deleted')
+    disk = os.lstat(os.path.dirname(folder)).st_dev
+    todo = [folder]
+    while todo:
+        path = todo.pop()
+        found = os.lstat(path)
+        if found.st_dev != disk:
+            raise Stop(f'{path} is on another disk: not deleted')
+        if found.st_mode & 0o700 != 0o700:
+            os.chmod(path, stat.S_IMODE(found.st_mode) | 0o700)
+        with os.scandir(path) as entries:
+            todo += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+
+
+def delete(path):
+    """Deletes a file, a link (not its target) or a whole folder."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        os.unlink(path)
+        return
+    make_deletable(path)
+    shutil.rmtree(path)
+
+
+def beside(target):
+    folder, name = os.path.split(target)
+    return os.path.join(folder, f'.{name}.new'), os.path.join(folder, f'.{name}.old')
+
+
+class TestRun:
+    """One test folder with its how-to, and its record: what orch made and started."""
+
+    def __init__(self, path):
+        self.path = path
+        self.test_name = f'orch_test_{os.path.basename(path)}'
+        self.files = os.path.join(path, 'files')
+        self.clean = os.path.join(path, 'clean')
+        self.record_path = os.path.join(path, '.orch-test-run.json')
+        self.marker = os.path.join(path, '.orch-test-folder')
+        self.record = None
+        self.how_to = None
+
+    @classmethod
+    def new(cls, name, repo):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9_]{0,39}', name):
+            raise Stop('a name is 1 to 40 of a-z, 0-9 and _')
+        if repo != os.path.abspath(repo) or not os.path.isdir(repo):
+            raise Stop(f'write out the full path of the repo: {repo}')
+        how_to = HowTo(repo)
+        test = cls(os.path.join(test_folders(), name))
+        refuse_links(test.path)
+        if not os.path.lexists(test.path):
+            os.makedirs(test_folders(), exist_ok=True)
+            os.mkdir(test.path, 0o700)
+            with fresh(test.marker) as marker:
+                marker.write(os.fsencode(test.path) + b'\n')
+            for part in ('files', 'logs'):
+                os.mkdir(os.path.join(test.path, part))
+            test.lock()
+            test.how_to = how_to
+            test.record = {'repo': repo, 'list': how_to.lines, 'made': False, 'saved': False,
+                           'blocked': NOT_SEEN, 'app': None, 'services': {}}
+            test.write()
+        else:
+            test.open()
+            if test.record['repo'] != repo:
+                raise Stop(f'{test.path} belongs to {test.record["repo"]}')
+            test.take_list(how_to)
+        return test
+
+    @classmethod
+    def at(cls, path):
+        """The test folder at this path. Anything odd about it and nothing is done."""
+        if path != os.path.join(test_folders(), os.path.basename(path)) or os.path.basename(path) in ('', '.', '..'):
+            raise Stop(f'not a test folder written out in full: {path}')
+        test = cls(path)
+        test.open()
+        test.how_to = HowTo(test.record['repo'])
+        if test.how_to.lines != test.record['list']:
+            raise Stop('the how-to changed, press Open')
+        return test
+
+    def open(self):
+        refuse_links(self.path)
+        if not os.path.isdir(self.path):
+            raise Stop(f'no such test folder: {self.path}')
+        try:
+            marked = stat.S_ISREG(os.lstat(self.marker).st_mode)
+            if marked:
+                with open(self.marker, 'rb') as file:
+                    marked = file.read() == os.fsencode(self.path) + b'\n'
+        except OSError:
+            marked = False
+        if not marked or os.lstat(self.path).st_uid != os.getuid():
+            raise Stop(f'not made by orch, left alone: {self.path}')
+        for entry in (self.record_path, self.files, self.clean, os.path.join(self.path, 'logs')):
+            refuse_links(entry)
+        self.lock()
+        try:
+            with open(self.record_path, encoding='utf-8') as file:
+                self.record = json.load(file)
+        except (OSError, ValueError) as err:
+            raise Stop(f'cannot read {self.record_path}: {err}')
+
+    def lock(self):
+        """One orch-test-run at a time per folder. The lock goes when this process ends, however it ends."""
+        self.lock_file = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop('another orch-test-run is still busy with this folder')
+
+    def write(self):
+        with fresh(self.record_path + '.new') as file:
+            file.write(json.dumps(self.record, indent=1).encode())
+        os.replace(self.record_path + '.new', self.record_path)
+
+    def take_list(self, how_to):
+        """`new` on a folder that is there: the list may have changed. What was saved the old way counts no more, nor does
+        data that was made with other commands."""
+        self.how_to = how_to
+        if how_to.lines == self.record['list']:
+            return
+        before = dict(self.record['list'])
+        if self.record['made'] and any(before.get(key) != dict(how_to.lines).get(key) for key in MADE_BY):
+            print(f'{self.test_name} was made with other commands: from now on it is left alone, remove it by hand')
+            self.record['made'] = False
+        if before['app'] != how_to.app:
+            if self.app_processes():
+                raise Stop('the app still runs and the how-to now runs it another way: close it first')
+            self.record['app'] = None
+        for name in set(self.record['services']) - how_to.services:
+            if self.record['services'].pop(name) in ('starting', 'ours'):
+                print(f'service `{name}` is no longer in the how-to: left up')
+        self.record.update(list=how_to.lines, saved=False, blocked=NOT_SEEN)
+        self.write()
+
+    # --- the commands of the how-to ---
+
+    def spawn(self, command, output, errors, apart, extra=None):
+        if not shutil.which('bash'):
+            raise Stop('not supported here: bash')
+        return subprocess.Popen(['bash', *command], cwd=self.record['repo'], stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=errors, start_new_session=apart,
+                                env={**os.environ, **(extra or {}), 'ORCH_TEST_NAME': self.test_name,
+                                     'ORCH_TEST_FOLDER': self.path})
+
+    def log(self, key):
+        return os.path.join(self.path, 'logs', f'{key.replace(" ", "-")}.log')
+
+    def do(self, key, extra=None, apart=False):
+        """Runs a command that changes something. apart: in a session of its own, for one that leaves something running; it
+        must come back within READY_SECONDS. A data command takes the time it needs, and ends when this script is ended.
+        The output goes through a file, never a pipe: what is left running would hold a pipe open."""
+        with fresh(self.log(key)) as log:
+            process = self.spawn([*DOING, self.how_to.commands[key]], log, log, apart, extra)
+        try:
+            code = process.wait(READY_SECONDS if apart else None)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            code = None
+        output = self.output(key)
+        if output:
+            print(output.rstrip('\n'))
+        if code is None:
+            raise Stop(f'`{key}` did not end within {READY_SECONDS} s')
+        if code:
+            raise Stop(f'`{key}` failed (exit {code}){last_line(output)}')
+
+    def output(self, key):
+        with open(self.log(key), encoding='utf-8', errors='replace') as log:
+            return log.read()
+
+    def ask(self, key):
+        """Runs a command that only answers. Returns its exit status (None: no answer in time) and what it printed."""
+        with fresh(self.log(key)) as answer, fresh(self.log(f'{key} errors')) as errors:
+            process = self.spawn(['-uc', self.how_to.commands[key]], answer, errors, True)
+            try:
+                code = process.wait(ASK_SECONDS)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                code = None
+        return code, self.output(key).strip()
+
+    def yes(self, key):
+        code, _ = self.ask(key)
+        if code not in (0, 1):
+            raise Stop(f'`{key}` gave no yes or no ({ended(code)})')
+        return code == 0
+
+    # --- the app ---
+
+    def app_processes(self):
+        """The processes of the app orch started: everything in the session it was started in. The number alone proves
+        nothing, the system gives it out again."""
+        app = self.record['app']
+        if not app or 'pid' not in app:
+            return []
+        alive = processes()
+        leader = alive.get(app['pid'])
+        if leader and leader[2] != app['start']:
+            return []
+        own = [pid for pid, (group, session, _) in alive.items() if app['pid'] in (group, session)]
+        if own and not leader and not any(self.started_for_test(pid) for pid in own):
+            raise Stop(f'process {own[0]} may be left from the app, but orch cannot be sure: close it yourself')
+        return own
+
+    def started_for_test(self, pid):
+        try:
+            with open(f'/proc/{pid}/environ', 'rb') as file:
+                return b'ORCH_TEST_FOLDER=' + os.fsencode(self.path) in file.read().split(b'\0')
+        except OSError:
+            return False
+
+    def running(self):
+        """The id the how-to's `running` prints, or an empty string when nothing runs."""
+        code, shown = self.ask('running')
+        if code == 0 or (code == 1 and not shown):
+            return shown
+        raise Stop(f'`running` gave no clear answer ({ended(code)})')
+
+    def app_runs(self):
+        """Does the app orch started still run? Stops when it may be an app of somebody else."""
+        if self.how_to.app == 'process':
+            return bool(self.app_processes())
+        if self.how_to.app == 'commands':
+            shown = self.running()
+            if shown and (self.record['app'] or {}).get('id') != shown:
+                raise Stop(f'an app orch did not start is running, left alone: {shown}')
+            return bool(shown)
+        return self.how_to.app == 'shared'
+
+    def start(self, extra=()):
+        self.refuse_data_of_another()
+        if self.how_to.app in ('shared', 'none'):
+            if extra:
+                raise Stop(f'`app: {self.how_to.app}` is never started or stopped, so --with changes nothing')
+            self.check_data()
+            print(f'nothing to start: `app: {self.how_to.app}`')
+            return
+        if self.app_runs():
+            raise Stop('the app already runs: restart it, or stop it first')
+        self.finish_swaps()
+        try:
+            if self.how_to.app == 'process':
+                self.launch(dict(extra))
+            else:
+                self.do('start', dict(extra), apart=True)
+            self.wait_until_ready()
+            self.check_data()
+        except Stop as why:
+            self.stop_failed_start(why)
+            raise
+        print('the app runs')
+
+    def launch(self, extra):
+        processes()  # can orch see them here? If not, stop before something runs that it cannot stop
+        with fresh(self.log('start')) as log:
+            process = self.spawn([*DOING, self.how_to.commands['start']], log, log, True, extra)
+        self.record['app'] = {'pid': process.pid, 'start': processes().get(process.pid, (0, 0, 'ended'))[2]}
+        self.write()
+
+    def wait_until_ready(self):
+        deadline = time.monotonic() + READY_SECONDS
+        while True:
+            if self.ready() and self.app_is_up():
+                return
+            self.app_is_up()
+            if time.monotonic() > deadline:
+                raise Stop(f'the app was not ready within {READY_SECONDS} s')
+            time.sleep(POLL_SECONDS)
+
+    def ready(self):
+        if self.how_to.ready_text:
+            return self.how_to.ready_text in self.output('start')
+        return self.ask('ready')[0] == 0
+
+    def app_is_up(self):
+        """Is the app there? Notes the id of one that is no process here, and stops when a process ended."""
+        if self.how_to.app == 'process':
+            if not self.app_processes():
+                raise Stop(f'the app ended before it was ready{last_line(self.output("start"))}')
+            return True
+        shown = self.running()
+        if shown and (self.record['app'] or {}).get('id') != shown:
+            self.record['app'] = {'id': shown}
+            self.write()
+        return bool(shown)
+
+    def stop_failed_start(self, why):
+        """An app that did not start well does not stay: it may be on the wrong data."""
+        try:
+            if self.how_to.app == 'commands':
+                self.app_is_up()
+            self.stop()
+        except Stop as also:
+            raise Stop(f'{why}; and it still runs: {also}')
+
+    def stop(self):
+        if self.how_to.app in ('shared', 'none'):
+            print(f'nothing to stop: `app: {self.how_to.app}`')
+            return
+        if not self.app_runs():
+            print('nothing was running')
+        elif self.how_to.app == 'process':
+            self.end_processes()
+        else:
+            self.do('stop', apart=True)
+            self.wait_until_stopped(self.app_runs)
+        self.record['app'] = None
+        self.write()
+
+    def end_processes(self):
+        asked = set()
+
+        def ask_to_end():
+            left = self.app_processes()
+            for pid in set(left) - asked:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            asked.update(left)
+            return left
+        self.wait_until_stopped(ask_to_end)
+
+    def wait_until_stopped(self, still_runs):
+        deadline = time.monotonic() + STOP_SECONDS
+        while still_runs():
+            if time.monotonic() > deadline:
+                raise Stop(f'the app did not stop within {STOP_SECONDS} s')
+            time.sleep(POLL_SECONDS)
+
+    def restart(self, extra=()):
+        if self.how_to.app in ('shared', 'none'):
+            raise Stop(f'`app: {self.how_to.app}` is never started or stopped')
+        self.stop()
+        self.start(extra)
+
+    # --- the test data ---
+
+    def refuse_data_of_another(self):
+        """Having the right name is not enough: the record must say that orch made it."""
+        if self.how_to.data == 'commands' and not self.record['made']:
+            raise Stop(f'orch did not make {self.test_name}: not used, see `new`')
+
+    def check_data(self):
+        """The app itself must say that it is on the test data. The answer is kept for when the app is closed."""
+        if self.how_to.data != 'commands':
+            return
+        code, shown = self.ask('data in use')
+        blocked = None
+        if code or not shown:
+            blocked = 'blocked: the app does not say which data it uses'
+        elif shown != self.test_name:
+            blocked = f'blocked: app uses {" ".join(shown.split())[:80]}'
+        self.record['blocked'] = blocked
+        self.write()
+        if blocked:
+            raise Stop(blocked)
+
+    def check_before(self):
+        """Before a save or a put-back: the data must be orch's, and so must the app that runs. Does it run?"""
+        if self.how_to.data == 'shared':
+            raise Stop('this is your own development data: orch never saves it or puts it back')
+        if self.how_to.data == 'none':
+            raise Stop('there is no data: `data: none`')
+        self.refuse_data_of_another()
+        runs = self.app_runs()
+        if self.how_to.data == 'commands':
+            if runs or self.how_to.app == 'none':
+                self.check_data()
+            elif self.record['blocked']:
+                raise Stop(self.record['blocked'])
+        return runs
+
+    def save(self):
+        runs = self.check_before()
+        if self.how_to.data == 'commands':
+            self.record['saved'] = False  # until the command is done: half a clean set is none
+            self.write()
+            self.do('data save')
+        else:
+            if runs and self.how_to.app != 'shared':
+                raise Stop('stop the app first: a copy of data in use can be broken')
+            self.finish_swaps()
+            self.refuse_files_in_use()
+            if not any(files for _, _, files in os.walk(self.files)):
+                raise Stop(f'there is nothing to save in {self.files}')
+            self.replace(self.files, self.clean)
+        self.record['saved'] = True
+        self.write()
+        print('the clean set is saved')
+
+    def refill(self):
+        runs = self.check_before()
+        if not self.record['saved']:
+            raise Stop('there is no clean set yet: save it first')
+        own_app = self.how_to.app in ('process', 'commands')
+        if self.how_to.data == 'folder':
+            self.finish_swaps()
+            if self.how_to.app != 'commands':  # such an app is only told apart from others once it is stopped
+                self.refuse_files_in_use(besides=self.app_processes())
+        if runs and own_app:
+            self.stop()
+        if self.how_to.data == 'commands':
+            self.do('data put back')
+        else:
+            self.refuse_files_in_use()
+            self.replace(self.clean, self.files)
+        print('the clean set is back')
+        if own_app:
+            self.start()
+
+    def refuse_files_in_use(self, besides=()):
+        for pid, name, path in open_files():
+            if pid not in besides and (path == self.files or path.startswith(self.files + '/')):
+                raise Stop(f'the test data is still in use by {name} ({pid}): close it first')
+
+    def replace(self, source, target):
+        """Puts a copy of source in target's place. The copy is made beside it, so a broken one leaves target as it was."""
+        new, old = beside(target)
+        try:
+            shutil.copytree(source, new, symlinks=True, ignore=no_pipes)
+        except (OSError, shutil.Error) as err:
+            if os.path.lexists(new):
+                delete(new)
+            why = err.args[0][0][2] if isinstance(err, shutil.Error) else err
+            raise Stop(f'the copy failed, the data is as it was: {why}')
+        if os.path.lexists(target):
+            os.rename(target, old)
+        os.rename(new, target)
+        self.finish_swaps()
+
+    def finish_swaps(self):
+        """Clears what `replace` leaves beside the data, also when it was ended halfway."""
+        for target in (self.files, self.clean):
+            new, old = beside(target)
+            if os.path.lexists(old) and not os.path.lexists(target):
+                os.rename(old, target)
+            for left in (new, old):
+                if os.path.lexists(left):
+                    delete(left)
+
+    def make_data(self):
+        if self.how_to.data == 'shared':
+            print('test data: none of orch. The data is your own: only add to it')
+        if self.how_to.data == 'folder':
+            print(f'test data: {self.files}')
+        if self.how_to.data != 'commands':
+            return
+        there = self.yes('data exists')
+        if there and not self.record['made']:
+            raise Stop(f'{self.test_name} is already there and orch did not make it: left alone')
+        if not there:
+            self.record['made'] = False
+            self.write()
+            self.do('data new')
+            if not self.yes('data exists'):
+                raise Stop(f'`data exists` does not see {self.test_name} right after `data new`')
+            self.record['made'] = True
+            self.write()
+        print(f'test data: {self.test_name} ({"found again" if there else "made"})')
+
+    # --- the test services ---
+
+    def service(self, what, name):
+        """The record says whose a service is: `before` (it was up already), `starting` (an up that did not end well) or
+        `ours`."""
+        if name not in self.how_to.services:
+            raise Stop(f'the how-to has no service `{name}`')
+        whose = self.record['services'].get(name)
+        if what == 'down' and whose in (None, 'before'):
+            self.note_service(name, None)
+            print(f'service `{name}` was not started by orch: left up if it is up')
+            return
+        is_up = self.yes(f'service {name} status')
+        if what == 'up' and is_up:
+            if whose is None:
+                self.note_service(name, 'before')
+            print(f'service `{name}` was already up')
+        elif what == 'up':
+            self.note_service(name, 'starting')
+            self.do(f'service {name} up', apart=True)
+            if not self.wait_for_service(name, True, READY_SECONDS):
+                raise Stop(f'service `{name}` was not up within {READY_SECONDS} s')
+            self.note_service(name, 'ours')
+            print(f'service `{name}` is up')
+        else:
+            if is_up or whose == 'starting':
+                self.do(f'service {name} down', apart=True)
+                if not self.wait_for_service(name, False, STOP_SECONDS):
+                    raise Stop(f'service `{name}` is still up after `service {name} down`')
+            self.note_service(name, None)
+            print(f'service `{name}` is down')
+
+    def note_service(self, name, whose):
+        self.record['services'][name] = whose
+        self.write()
+
+    def wait_for_service(self, name, up, seconds):
+        deadline = time.monotonic() + seconds
+        while self.yes(f'service {name} status') != up:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(POLL_SECONDS)
+        return True
+
+    # --- the end ---
+
+    def remove(self):
+        for name, whose in self.record['services'].items():
+            if whose in ('starting', 'ours'):
+                raise Stop(f'service `{name}` is still up: take it down first')
+        self.stop()
+        self.refuse_files_in_use()
+        if self.record['made'] and self.yes('data exists'):
+            self.do('data remove')
+            if self.yes('data exists'):
+                raise Stop(f'{self.test_name} is still there after `data remove`')
+        self.record['made'] = False
+        self.write()
+        make_deletable(self.path)
+        last = [self.record_path, self.marker]
+        for entry in os.listdir(self.path):
+            path = os.path.join(self.path, entry)
+            if path not in last:
+                delete(path)
+        for path in last:
+            os.unlink(path)
+        os.rmdir(self.path)
+
+    def show(self):
+        print(f'folder: {self.path}')
+        for key, value in self.how_to.lines:
+            print(f'{key}: {value}')
+
+
+def variable(text):
+    name, equals, value = text.partition('=')
+    if not equals or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) or name.startswith('ORCH_TEST_'):
+        raise argparse.ArgumentTypeError(f'NAME=value, and not a name that orch sets: {text}')
+    return name, value
+
+
+def run(args):
+    if args.command == 'new':
+        test = TestRun.new(args.name, args.repo)
+        test.make_data()
+        print(f'folder: {test.path}')
+        return
+    test = TestRun.at(args.folder)
+    if args.command in ('start', 'restart'):
+        getattr(test, args.command)(args.extra)
+    elif args.command == 'service':
+        test.service(args.what, args.name)
+    else:
+        getattr(test, args.command)()
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, f'orch-test-run: {message} (orch-test-run -h)\n')
+
+    def format_help(self):
+        return USAGE
+
+
+def main():
+    sys.stdout.reconfigure(errors='replace')
+    parser = Parser(prog='orch-test-run', allow_abbrev=False)
+    commands = parser.add_subparsers(dest='command', required=True, metavar='command')
+    new = commands.add_parser('new')
+    new.add_argument('name')
+    new.add_argument('--repo', required=True)
+    for name in ('start', 'stop', 'restart', 'save', 'refill', 'show', 'remove'):
+        command = commands.add_parser(name)
+        command.add_argument('folder')
+        if name in ('start', 'restart'):
+            command.add_argument('--with', dest='extra', action='append', type=variable, default=[], metavar='NAME=value')
+    service = commands.add_parser('service')
+    service.add_argument('what', choices=('up', 'down'))
+    service.add_argument('folder')
+    service.add_argument('name')
+    try:
+        run(parser.parse_args())
+    except (Stop, OSError, shutil.Error) as why:
+        sys.stdout.flush()
+        print(' '.join(str(why).split()), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

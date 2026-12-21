@@ -36,7 +36,7 @@ Plain `/orch` dispatches nothing from `state.md`, whatever its `Agents:` line sa
 
 **Words for the user.** A PR the user has not marked ready is a PR **to test**, not a "draft", in every status report, relay and question. The root checkout is the **test checkout**. `--draft` and `gh pr ready` stay as the mechanics in briefs and commands.
 
-**The side panel** draws itself from `state.md` ([headings](#the-statemd-headings-the-panel-reads)), the files in `.ai/orchestrator/questions/` and GitHub. Its buttons send you prompts as the user's own words ([Prompts from the panel](#prompts-from-the-panel)). "In progress" there means PRs whose branch is checked out in the worktree of an agent that is still running: the user leaves them alone. `/orch panel` reopens it, `/orch refresh` refreshes it.
+**The side panel** draws itself from `state.md` ([headings](#the-statemd-headings-the-panel-reads)), the files in `.ai/orchestrator/questions/` and GitHub. Its buttons send you prompts as the user's own words ([Prompts from the panel](#prompts-from-the-panel)). The "You are testing" line also holds the buttons the opener made for the test: a press runs a script at once and sends you nothing (`test-checkout.md`, "Buttons for the test"). "In progress" there means PRs whose branch is checked out in the worktree of an agent that is still running: the user leaves them alone. `/orch panel` reopens it, `/orch refresh` refreshes it.
 
 ## The rule
 
@@ -112,9 +112,9 @@ The test checkout is yours: you set it up, the user only clicks. Read `test-chec
 - One PR or group at a time. The root stays on it until the user says how it went.
 - After every push to the PR under test, re-detach and refresh it in that turn, then ask for the retest.
 - Never give the user setup commands, a build command or a URL. The Open button is the only way the app gets opened for them.
-- When the test checkout moves, kill the PIDs of the `App open` item and drop the item. A push to the PR under test is no move.
+- When the test checkout moves, stop the app of the `App open` item (`test-checkout.md`: its cleanup files, `orch-test-run stop`, or the PIDs) and drop the item. A push to the PR under test is no move.
 - A test group's branch `orch/test-group-<slug>` is local: never pushed, never a PR, never built in the root.
-- **When the queue is empty**, it goes back to `main`, the app orch started is stopped, and the test data you created is removed.
+- **When the queue is empty**, it goes back to `main`, the app orch started is stopped, and the test data you created is removed (a test folder: `orch-test-run remove`).
 
 ## PR pipeline
 
@@ -332,7 +332,7 @@ Default down, not up. Pick the cheapest row that fits and let a failed report ju
 | Full test run on a ref or a local combination of refs: `main` after a merge, two PRs together, a stack's top, "is this failure known?" | `orch:tester` (haiku) |
 | Independent code review of a PR, or a re-review of the commits since a reviewed SHA: APPROVE or FINDINGS, each with `path:line` and a failure scenario | `orch:reviewer` (read-only, no `isolation`). The brief names the PR, head SHA and base, the reviewed SHA of a re-review, and the line cap; the agent holds the read-only rules itself |
 | Click through the UI of a PR on the test checkout before the user tests it | `orch:clicker` (sonnet) |
-| Build, start and open the app at the test cases, when the user presses Open | `orch:opener` (sonnet) |
+| Build, start and open the app at the test cases and make its buttons, when the user presses Open | `orch:opener` (sonnet) |
 | A mechanical `haiku` chore: run one test file, run the formatter, a rename | `general-purpose` |
 | Conversation context matters | `fork` |
 | Shrink a diff a code agent just produced | `code-simplifier:code-simplifier` |
@@ -400,6 +400,8 @@ Easy to slip into. Each has its rule above or in the part it names:
 | A finding on a group sent on without saying which PR it is | Map it to one PR first; each PR's agent gets only its own findings (`test-groups.md`) |
 | The direct lane used for new behaviour, for a second file group, or while an agent works the branch | Stop, discard the edits, and hand it to the PR's agent |
 | `Agents: edge`, the user away, and an open question or a UI PR stops all dispatching | Don't wait. Park the question, build the recommended option, start the next ready work (`pacing.md`) |
+| A refused script that comes back as a button, or inside another one | Drop it. The step is the user's, as text (`test-checkout.md`) |
+| A `### Test run` line written or changed without the user's yes | Take it out, and ask |
 
 ## Leaving the mode
 

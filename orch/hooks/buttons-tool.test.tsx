@@ -1,8 +1,9 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { ButtonSet, SavedButton, TestButton } from '../types'
-import { afterTry, buttonSetOf, isClosedBy, isTryOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
+import type { ButtonSet, ButtonState, SavedButton, TestButton } from '../types'
+import { NEW_BUTTON_STATE } from './buttons'
+import { afterTry, buttonSetOf, isClosedBy, isTryOf, listOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
 
 const ROOT = '/repo'
 const DIR = `${ROOT}/.ai/orchestrator/buttons`
@@ -11,6 +12,9 @@ const COMMIT = 'a'.repeat(40)
 /** The first line of a script's file: what `$ORCH_TEST_NAME` and `$ORCH_TEST_FOLDER` are during the test. */
 const VARIABLES = `export ORCH_TEST_NAME=orch_test_shop_12 ORCH_TEST_FOLDER=${FOLDER}\n`
 const SHOWN = `folder: ${FOLDER}\nrepo: ${ROOT}\napp: process\nstart: \`./serve\`\nready: log "ready"\ndata: folder\nbuttons may use: \`./tools/poke\`, \`./mailbox\`\n`
+
+/** How a press left a button. */
+const PRESSED: ButtonState = { isRunning: false, onSince: null, lastRun: { at: 3, isOk: true, output: 'ok' }, okCount: 1 }
 
 /** What Bash's record holds for a command that ended well. */
 const DONE = { stdout: 'ok', stderr: '', interrupted: false }
@@ -211,6 +215,7 @@ test('an action the opener saved and ran once is a button, with the text it trie
   expect(state.set).toEqual({
     opener,
     closed: [],
+    states: {},
     buttons: [{ id: 'poke', label: 'Poke it', about: 'Pokes the app once.', case: 'Case 1', on: POKE.on, off: null, effect: null, does: null, folder: FOLDER, commit: COMMIT, isOnTried: true, triedAt: 1_000 }],
   })
 })
@@ -441,7 +446,7 @@ describe('refused stays refused', () => {
     state.refuse = () => RULE
     await bash($, opener, tryOf('poke.sh'))
 
-    expect(state.set).toEqual({ opener, buttons: [], closed: [{ id: 'poke', label: 'Poke it', case: 'Case 1', does: null }] })
+    expect(state.set).toEqual({ opener, buttons: [], closed: [{ id: 'poke', label: 'Poke it', case: 'Case 1', does: null }], states: {} })
     expect(state.stored[`buttons:${ROOT}`]).toEqual(state.set)
   })
 
@@ -628,9 +633,21 @@ describe('how long the buttons live', () => {
 
     const newer = await spawn($)
 
-    expect(state.set).toEqual({ opener: newer, buttons: [], closed: [] })
-    expect(state.stored[`buttons:${ROOT}`]).toEqual({ opener: newer, buttons: [], closed: [] })
+    expect(state.set).toEqual({ opener: newer, buttons: [], closed: [], states: {} })
+    expect(state.stored[`buttons:${ROOT}`]).toEqual({ opener: newer, buttons: [], closed: [], states: {} })
     expect(Object.keys(state.files)).toContain(`${DIR}/mail.cleanup.sh`)
+  })
+
+  test('a button saved or tried anew starts over; the others keep what their presses did', async ($, on) => {
+    const state = host(on)
+
+    state.stored[`buttons:${ROOT}`] = { opener: 's1', closed: [], buttons: [savedOf({ triedAt: 5 }), savedOf({ id: 'other', label: 'Other', case: 'Case 2', triedAt: 5 })], states: { poke: PRESSED, other: PRESSED } }
+    await $.command.run({ command: 'orch', args: '' } as never)
+    state.files[`${DIR}/poke.sh`] = `${VARIABLES}./tools/poke`
+    await bash($, 's1', tryOf('poke.sh'))
+    expect(state.set?.states, 'tried').toEqual({ other: PRESSED })
+    await save($, 's1', { ...POKE, id: 'other', label: 'Other', case: 'Case 2' })
+    expect(state.set?.states, 'saved').toEqual({})
   })
 
   test('an opener that was not started clears nothing', async ($, on) => {
@@ -646,7 +663,7 @@ describe('how long the buttons live', () => {
 
   test('a new session finds the buttons in the store; what the session already has wins', async ($, on) => {
     const state = host(on)
-    const kept: ButtonSet = { opener: 'old', closed: [], buttons: [{ ...afterTry(savedOf(), 'on', 5) }] }
+    const kept: ButtonSet = { opener: 'old', closed: [], states: { poke: PRESSED }, buttons: [{ ...afterTry(savedOf(), 'on', 5) }] }
 
     state.stored[`buttons:${ROOT}`] = kept
     await $.command.run({ command: 'orch', args: '' } as never)
@@ -669,6 +686,10 @@ describe('the pure parts', () => {
     expect(usesOf(SHOWN)).toEqual(['./tools/poke', './mailbox'])
     expect(usesOf('folder: /x\nbuttons may use: `` ./say `hi` ``, `./db has`\n')).toEqual(['./say `hi`', './db has'])
     expect(usesOf('folder: /x\nstart: `echo buttons may use: x`\n')).toEqual([])
+  })
+
+  test('the list of the how-to is what stands behind the folder and the repo', () => {
+    expect(listOf(SHOWN)).toBe('app: process\nstart: `./serve`\nready: log "ready"\ndata: folder\nbuttons may use: `./tools/poke`, `./mailbox`')
   })
 
   test('a script gets the name of the test data and the test folder', () => {
@@ -697,7 +718,7 @@ describe('the pure parts', () => {
   })
 
   test('what the store holds is taken only when it is a set of buttons', () => {
-    const set: ButtonSet = { opener: 'a', buttons: [savedOf()], closed: [{ id: 'm', label: 'M', case: '', does: null }] }
+    const set: ButtonSet = { opener: 'a', buttons: [savedOf()], closed: [{ id: 'm', label: 'M', case: '', does: null }], states: { poke: PRESSED } }
 
     expect(buttonSetOf(set)).toEqual(set)
 
@@ -705,6 +726,8 @@ describe('the pure parts', () => {
       expect(buttonSetOf(value), JSON.stringify(value)).toBe(null)
     }
 
+    expect(buttonSetOf({ ...set, states: undefined })?.states).toEqual({})
+    expect(buttonSetOf({ ...set, states: { a: null, b: { ...PRESSED, lastRun: { at: 1 } }, c: {}, poke: PRESSED, d: NEW_BUTTON_STATE } })?.states).toEqual({ poke: PRESSED, d: NEW_BUTTON_STATE })
     expect(buttonSetOf({ ...set, buttons: [null, { id: 'x' }, { ...savedOf(), off: 1 }, savedOf()] })?.buttons).toEqual([savedOf()])
   })
 })

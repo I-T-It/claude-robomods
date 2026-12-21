@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
+import type { AgentInfo, EngineInterface, ProcessRunResult, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, ButtonSet, Candidate, ClosedButton, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, TestButton, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -16,7 +16,8 @@ import {
   withCarried,
 } from './accepted'
 import type { AcceptKind } from './accepted'
-import { scriptRefusalsOf } from './buttons'
+import { buttonLabel, isCaseNamed, lastLineOf, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statusText, switchesToTurnOff, timeOf } from './buttons'
+import { buttonsToShow, CHECKOUT_MOVED, keptOutputOf, labelWidthOf, paddedLabel, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
 import {
   afterTry,
   BUTTON_TOOL,
@@ -27,10 +28,12 @@ import {
   isClosedBy,
   isFolderOf,
   isTryOf,
+  listOf,
   MAX_PER_CASE,
   scriptFileOf,
   scriptPathOf,
   scriptPathsOf,
+  testVariablesOf,
   tryCommandOf,
   usesOf,
 } from './buttons-tool'
@@ -157,6 +160,8 @@ const questionPicks = atom({ plugin: 'orch', key: 'questionPicks' } as const, {}
 const questionsSent = atom({ plugin: 'orch', key: 'questionsSent' } as const, {})
 const questionAt = atom({ plugin: 'orch', key: 'questionAt' } as const, null)
 const buttons = atom({ plugin: 'orch', key: 'buttons' } as const, {})
+const buttonNote = atom({ plugin: 'orch', key: 'buttonNote' } as const, null)
+const buttonSeen = atom({ plugin: 'orch', key: 'buttonSeen' } as const, null)
 const loadId = atom({ plugin: 'orch', key: 'loadId' } as const, '')
 
 /**
@@ -173,6 +178,8 @@ const PLAN_PANE = 'orch-plan'
 const PLAN_TITLE = 'Plan'
 const QUESTIONS_PANE = 'orch-questions'
 const QUESTIONS_TITLE = 'Questions'
+const SEE_PANE = 'orch-button'
+const SEE_TITLE = 'Test button'
 const REFRESH_EVERY_MS = 60_000
 const AGENTS_EVERY_MS = 5_000
 /** The least time between two refreshes that a finished turn asks for. */
@@ -180,6 +187,8 @@ const TURN_REFRESH_GAP_MS = 10_000
 const GH_TIMEOUT_MS = 20_000
 const PATCH_TIMEOUT_MS = 20_000
 const SHOW_TIMEOUT_MS = 10_000
+/** How often a press looks whether its script is over time. */
+const RUN_CHECK_EVERY_MS = 1_000
 const LIVE = new Set(['pending', 'running', 'waiting'])
 /** How long Stop reads "Confirm stop", and how long the "Add mark?" question stays, before the plain button is back. */
 const STOP_CONFIRM_MS = 3_000
@@ -190,6 +199,8 @@ const HOLD_ASK_MS = 10_000
 const WAIT_CHECK_EVERY_MS = 30_000
 /** The largest background output `$.fs.read` takes; a longer one is taken to be still running. */
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+/** How much of a running script's output is held; of that the last lines are kept (`keptOutputOf`). */
+const MAX_OUTPUT_CHARACTERS = 64 * 1024
 
 /** Timers of this load; a reload drops them and `session.start` starts them again. */
 let timers: Timer[] = []
@@ -210,6 +221,8 @@ let planChange: number | null = null
 /** Whether a turn of the main session runs, and the version of a plan made in it: what it changes later goes in the same one. */
 let isInTurn = false
 let turnVersion: { path: string; version: number } | null = null
+/** The label of the test button whose press is under way in this load: one at a time. */
+let pressUnderWay: string | null = null
 /** Runs out the button the panel waits on a second answer from (`pending`). */
 let pendingTimer: Timer | null = null
 /** Whether the panel was seen holding the keyboard since `pending` was set: then it losing it (Esc, a click elsewhere) closes the question. */
@@ -1623,6 +1636,7 @@ async function turnOff($: EngineInterface): Promise<void> {
   await $.ui.close({ id: PANE })
   await $.ui.close({ id: PLAN_PANE })
   await $.ui.close({ id: QUESTIONS_PANE })
+  await $.ui.close({ id: SEE_PANE })
   stopPlanTimer()
   $.ui.status(undefined)
 }
@@ -1792,19 +1806,29 @@ async function startButtons($: EngineInterface, opener: string): Promise<void> {
   const root = await repoRoot($)
 
   if (root !== null) {
-    await update($, buttons, current => ({ ...current, [root]: { opener, buttons: [], closed: [] } }))
+    await update($, buttons, current => ({ ...current, [root]: { opener, buttons: [], closed: [], states: {} } }))
+    await update($, buttonNote, () => null)
+    await update($, buttonSeen, () => null)
     await storeButtons($, root)
   }
 }
 
-/** Reads the buttons of this repo's test from the store, for a new session; what the session already has stays. */
+/**
+ * Reads the buttons of this repo's test from the store, for a new session; what the session already has stays. A run that
+ * this load did not start ended with the load or the session that did.
+ */
 async function loadButtons($: EngineInterface): Promise<void> {
   const root = await repoRoot($)
 
   if (root !== null) {
     const kept = buttonSetOf(await $.store.get(`buttons:${root}`).catch(() => null))
+    const now = await $.clock.now()
 
-    await update($, buttons, current => (kept === null || current[root] !== undefined ? current : { ...current, [root]: kept }))
+    await update($, buttons, current => {
+      const set = current[root] ?? kept
+
+      return set === null ? current : { ...current, [root]: pressUnderWay === null ? withInterrupted(set, now) : set }
+    })
   }
 }
 
@@ -1833,6 +1857,9 @@ async function changeButtons($: EngineInterface, root: string, opener: string, c
   await storeButtons($, root)
 }
 
+/** The states without that of a button whose scripts were saved or tried anew: what it did before says nothing about it now. */
+const withoutState = (states: ButtonSet['states'], id: string): ButtonSet['states'] => Object.fromEntries(Object.entries(states).filter(([other]) => other !== id))
+
 async function removeScripts($: EngineInterface, root: string, buttonId: string): Promise<void> {
   for (const path of scriptPathsOf(root, buttonId)) {
     await $.fs.remove(path).catch(() => undefined)
@@ -1860,6 +1887,16 @@ async function writeScripts($: EngineInterface, root: string, testFolder: string
   }
 }
 
+const testRunOf = ($: EngineInterface): string => `${$.plugin.root}/bin/orch-test-run`
+
+/**
+ * What `orch-test-run show` answers for a test folder; null when it does not. It also checks the folder and the how-to's list:
+ * it stops when the user did not approve that list, or when it changed since the folder was made.
+ */
+async function showTestFolder($: EngineInterface, root: string, folder: string): Promise<ProcessRunResult | null> {
+  return $.process.run([testRunOf($), 'show', folder], { cwd: root, timeoutMs: SHOW_TIMEOUT_MS }).catch(() => null)
+}
+
 /** Serves `test_button`: checks the button the opener hands over, saves its scripts and says how to try them. */
 async function saveButton($: EngineInterface, agentId: string | undefined, input: Readonly<Record<string, unknown>>): Promise<{ result: string } | { deny: string }> {
   const own = await buttonsOfOpener($, agentId)
@@ -1883,9 +1920,7 @@ async function saveButton($: EngineInterface, agentId: string | undefined, input
     return { deny: `Not saved: a case has at most ${MAX_PER_CASE} buttons, and those without a case count as one case. Only a restart or refill without a case does not count.` }
   }
 
-  // `show` also checks the folder and the how-to's list: it stops when the user did not approve that list, or when it changed since the folder was made.
-  const testRun = `${$.plugin.root}/bin/orch-test-run`
-  const shown = await $.process.run([testRun, 'show', folder], { cwd: root, timeoutMs: SHOW_TIMEOUT_MS }).catch(() => null)
+  const shown = await showTestFolder($, root, folder)
 
   if (shown === null || shown.exitCode !== 0) {
     return { deny: `Not saved: ${shown?.stderr.trim().split('\n').at(-1) || `no answer from orch-test-run show ${folder}`}` }
@@ -1895,7 +1930,7 @@ async function saveButton($: EngineInterface, agentId: string | undefined, input
     return { deny: `Not saved: ${folder} is not a test folder of ${root}.` }
   }
 
-  const limits = { folder, testRun, uses: usesOf(shown.stdout) }
+  const limits = { folder, testRun: testRunOf($), uses: usesOf(shown.stdout) }
   const refusals = (['on', 'off'] as const).flatMap(which => (button[which] === null ? [] : scriptRefusalsOf(button[which], limits).map(why => `${which}: ${why}`)))
 
   if (refusals.length > 0) {
@@ -1928,6 +1963,7 @@ async function saveButton($: EngineInterface, agentId: string | undefined, input
   await changeButtons($, root, set.opener, current => ({
     ...current,
     buttons: current.buttons.some(({ id }) => id === saved.id) ? current.buttons.map(other => (other.id === saved.id ? saved : other)) : [...current.buttons, saved],
+    states: withoutState(current.states, saved.id),
   }))
 
   const commands = (['on', 'off'] as const).filter(which => button[which] !== null).map(which => tryCommandOf(root, scriptPathOf(root, button, which)))
@@ -1980,6 +2016,7 @@ async function recordTry($: EngineInterface, { root, set, button, which }: Try, 
   await changeButtons($, root, set.opener, current => ({
     ...current,
     buttons: current.buttons.map(other => (other.id === button.id && other.on === button.on && other.off === button.off ? tried : other)),
+    states: withoutState(current.states, button.id),
   }))
 
   if (failure !== null) {
@@ -1993,6 +2030,150 @@ async function recordTry($: EngineInterface, { root, set, button, which }: Try, 
   return which === 'on'
     ? `orch: the "on" of "${button.label}" counts. Now its "off": ${tryCommandOf(root, scriptPathOf(root, button, 'off'))}`
     : `orch: this does not count as a try of "${button.label}": try its "on" first, then its "off".`
+}
+
+/**
+ * Runs one script of a button, as the user and unchecked: the text that was tried, from the repo root. Its child is a stream,
+ * as leaving that ends the script with all it started, while an app it put in a session of its own lives on. A script that is
+ * over time is left, and so is one whose load was replaced: the newer load shows it as interrupted.
+ */
+async function runScript($: EngineInterface, root: string, button: SavedButton, which: 'on' | 'off'): Promise<ButtonRun> {
+  const until = (await $.clock.now()) + RUN_LIMIT_MS
+  const watch: { timer?: Timer; isOver: boolean } = { isOver: false }
+  const stopped = new Promise<string>(resolve => {
+    // `after` and not `every`: that one stops at a reload, while the old load and its script can live on for a while.
+    const checkLater = (): void => {
+      watch.timer = $.clock.after(RUN_CHECK_EVERY_MS, () => background(check()))
+    }
+    const check = async (): Promise<void> => {
+      const reason = (await isReplaced($)) ? 'interrupted' : (await $.clock.now()) >= until ? TOO_LONG : null
+
+      if (reason !== null) {
+        resolve(reason)
+      } else if (!watch.isOver) {
+        checkLater()
+      }
+    }
+
+    checkLater()
+  })
+  let output = ''
+  let isOk = false
+
+  try {
+    const script = $.process.spawn({ argv: pressCommandOf(button[which] ?? ''), cwd: root, env: testVariablesOf(button.folder) })
+
+    for (;;) {
+      const step = await Promise.race([script.next(), stopped])
+
+      if (typeof step === 'string') {
+        output += `\n${step}`
+        background(script.return(undefined as never).then(() => undefined))
+        break
+      }
+
+      if (step.done === true) {
+        isOk = step.value.code === 0
+        break
+      }
+
+      output = (output + step.value.text).slice(-MAX_OUTPUT_CHARACTERS)
+    }
+  } catch (error) {
+    output += `\n${error instanceof Error ? error.message : String(error)}`
+  } finally {
+    watch.isOver = true
+    watch.timer?.cancel()
+  }
+
+  return { at: await $.clock.now(), isOk, output: keptOutputOf(output) }
+}
+
+/** Runs what a press of a button asks for: a switch its "off" when it is on. A refill first turns off what lives outside the app and its data, and stops when that fails. */
+async function runPress($: EngineInterface, root: string, { opener, buttons: all, states }: ButtonSet, button: SavedButton): Promise<void> {
+  const changeStates = (change: (set: ButtonSet) => ButtonSet['states']): Promise<void> => changeButtons($, root, opener, set => ({ ...set, states: change(set) }))
+  const start = (id: string): Promise<void> => changeStates(set => ({ ...set.states, [id]: { ...(set.states[id] ?? NEW_BUTTON_STATE), isRunning: true } }))
+  const end = async (pressed: SavedButton, run: ButtonRun): Promise<void> => {
+    // The newer load noted the run as interrupted, and may have started another one since.
+    if (!(await isReplaced($))) {
+      await changeStates(set => statesAfterRun(pressed, set.buttons, set.states, run))
+    }
+  }
+
+  await start(button.id)
+
+  for (const other of switchesToTurnOff(button, all, states)) {
+    await start(other.id)
+
+    const run = await runScript($, root, other, 'off')
+
+    await end(other, run)
+
+    if (!run.isOk) {
+      return end(button, { ...run, output: `${other.label} did not turn off: ${lastLineOf(run.output)}` })
+    }
+  }
+
+  await end(button, await runScript($, root, button, button.off !== null && states[button.id]?.onSince != null ? 'off' : 'on'))
+}
+
+/** A press of a test button. Nothing runs while another press does, or when the test checkout is not at the commit the button was made for. */
+async function pressButton($: EngineInterface, root: string, id: string): Promise<void> {
+  const set = (await read($, buttons))[root]
+  const button = set?.buttons.find(item => item.id === id)
+
+  if (set === undefined || button === undefined) {
+    return
+  }
+
+  if (pressUnderWay !== null) {
+    const text = `still running: ${pressUnderWay}`
+
+    await update($, buttonNote, () => ({ id, text }))
+
+    return
+  }
+
+  pressUnderWay = button.label
+
+  try {
+    const head = await $.process.run(['git', 'rev-parse', 'HEAD'], { cwd: root }).catch(() => null)
+    const refusal = head === null || head.exitCode !== 0 ? 'cannot read the commit of the test checkout' : head.stdout.trim() !== button.commit ? CHECKOUT_MOVED : null
+
+    await update($, buttonNote, () => (refusal === null ? null : { id, text: refusal }))
+
+    if (refusal === null) {
+      await runPress($, root, set, button)
+      await update($, buttonNote, () => null)
+    }
+  } finally {
+    pressUnderWay = null
+  }
+}
+
+/**
+ * Opens the "see" pane on a button. The press has to wait for this: a pane opened once the press is over counts as one the user
+ * did not ask for, and a terminal under 144 columns does not show those. The how-to's list is read behind it.
+ */
+async function seeButton($: EngineInterface, root: string, button: SavedButton): Promise<void> {
+  await update($, buttonSeen, () => ({ root, id: button.id, howTo: null }))
+  background(readHowTo($, root, button))
+
+  try {
+    if (!(await $.ui.open({ id: SEE_PANE, title: SEE_TITLE })).isPlaced) {
+      $.ui.toast('orch: the Test button pane could not be shown now')
+    }
+  } catch {
+    $.ui.toast('orch: could not open the Test button pane')
+  }
+}
+
+/** Reads the list of the how-to that the scripts of a button run on, for the "see" pane. */
+async function readHowTo($: EngineInterface, root: string, button: SavedButton): Promise<void> {
+  const shown = await showTestFolder($, root, button.folder)
+  const howTo = shown === null ? 'no answer from orch-test-run' : shown.exitCode === 0 ? listOf(shown.stdout) : lastLineOf(shown.stderr)
+
+  await update($, buttonSeen, current => (current?.id === button.id && current.root === root ? { ...current, howTo } : current))
 }
 
 export const register: Register = on => {
@@ -2766,6 +2947,53 @@ export const register: Register = on => {
     )
   })
 
+  // The "see" pane: what one test button does, the script a press runs word for word, and how the last run went.
+  on('ui.render', { component: 'Pane', requestId: SEE_PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const seen = await read($, buttonSeen)
+    const set = seen === null ? undefined : (await read($, buttons))[seen.root]
+    const button = set?.buttons.find(item => item.id === seen?.id)
+
+    if (seen === null || set === undefined || button === undefined) {
+      return <Text dimColor>This button is gone: another test was opened.</Text>
+    }
+
+    const state = set.states[button.id] ?? NEW_BUTTON_STATE
+    const cases = ((await read($, snapshot))?.testGroups ?? []).flatMap(group => group.features.flatMap(feature => feature.cases))
+    const caseText = button.case === '' ? 'no case, for the whole test' : (cases.find(item => isCaseNamed(item.text, button.case))?.text ?? button.case)
+    const variables = Object.entries(testVariablesOf(button.folder)).map(([name, value]) => `${name}=${value}`)
+    const part = (title: string, text: string) => (
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>{title}</Text>
+        <Text mono wrap="wrap">
+          {text}
+        </Text>
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column">
+        <Text bold wrap="wrap">
+          {button.label}
+        </Text>
+        <Text dimColor wrap="wrap">
+          {caseText}
+        </Text>
+        <Text wrap="wrap">{button.about}</Text>
+        {button.does === 'refill' && <Text wrap="wrap">What you did in the app since it was filled is gone then.</Text>}
+        <Text color="warning" wrap="wrap">
+          A press runs this as you. Claude Code does not check it then.
+        </Text>
+        {button.off === null ? part('Script', button.on) : [part('Script for on', button.on), part('Script for off', button.off)]}
+        {part('It runs in', [seen.root, ...variables].join('\n'))}
+        {part("The repo's Test run list, which orch-test-run follows", seen.howTo ?? 'reading...')}
+        {button.triedAt !== null && part('Tried by the opener', timeOf(button.triedAt))}
+        {part('Last press', statusText(button, state))}
+        {state.lastRun !== null && part('Its last lines', state.lastRun.output === '' ? 'no output' : state.lastRun.output)}
+      </Box>
+    )
+  })
+
   // The focus moving to a button other than the answers of the pending one (Tab, the arrows, a click) closes the question.
   on('ui.focus', { requestId: PANE }, async ($, e, next) => {
     const waiting = await read($, pending)
@@ -2991,21 +3219,51 @@ export const register: Register = on => {
 
       return action(key, 'Accept group', send, 'primary')
     }
+    // The buttons the opener made for this test. In every status one keeps its one line and the width of the longest label: only
+    // the text at the end of the line changes, and that is cut off. A single PR shows no cases, so there all of them are on top.
+    const buttonSet = (await read($, buttons))[data.repoRoot]
+    const testButtons = buttonsToShow(buttonSet, checkout?.head, running)
+    const placedButtons = placeButtons(testButtons, groupNow?.features ?? [])
+    const labelWidth = labelWidthOf(testButtons)
+    const note = await read($, buttonNote)
+    const testButtonRow = (button: SavedButton, indent: number) => {
+      const { id } = button
+      const state = buttonSet?.states[id] ?? NEW_BUTTON_STATE
+      const said = note?.id === id ? note.text : null
+      const isFailed = said === null && !state.isRunning && state.lastRun?.isOk === false
+
+      return (
+        <Box flexDirection="row" columnGap={1} paddingLeft={indent}>
+          <Box width={labelWidth + 4} flexShrink={0}>
+            <Button key={`press-${id}`} label={paddedLabel(buttonLabel(button, state), labelWidth)} onPress={() => background(pressButton($, data.repoRoot, id))} />
+          </Box>
+          <Box flexShrink={0} marginRight={1}>
+            <Button key={`see-${id}`} label="see" plain dimColor onPress={() => seeButton($, data.repoRoot, button)} />
+          </Box>
+          <Text color={isFailed ? 'error' : undefined} dimColor={!isFailed} wrap="truncate-end" maxLines={1}>
+            {said ?? statusText(button, state)}
+          </Text>
+        </Box>
+      )
+    }
     const changedMark = (isChanged: boolean) => (isChanged ? <Text color="warning"> changed</Text> : null)
-    // What there is to test in a group: one line per feature, its cases indented under it, the changed ones marked.
+    // What there is to test in a group: one line per feature, its cases indented under it, the changed ones marked, each with its buttons.
     const featureList = (group: TestGroup) =>
-      group.features.map(feature => (
+      group.features.map((feature, i) => (
         <Box flexDirection="column" paddingLeft={2}>
           <Text wrap="wrap">
             - {withPrLinks(feature.text)}
             {changedMark(feature.isChanged)}
           </Text>
-          {feature.cases.map(item => (
-            <Box paddingLeft={4}>
-              <Text dimColor={!item.isChanged} wrap="wrap">
-                {item.text}
-                {changedMark(item.isChanged)}
-              </Text>
+          {feature.cases.map((item, j) => (
+            <Box flexDirection="column">
+              <Box paddingLeft={4}>
+                <Text dimColor={!item.isChanged} wrap="wrap">
+                  {item.text}
+                  {changedMark(item.isChanged)}
+                </Text>
+              </Box>
+              {(placedButtons.cases[i]?.[j] ?? []).map(button => testButtonRow(button, 4))}
             </Box>
           ))}
         </Box>
@@ -3177,6 +3435,7 @@ export const register: Register = on => {
             <Text bold wrap="wrap">
               You are testing group {groupNow.title} now
             </Text>
+            {placedButtons.top.map(button => testButtonRow(button, 2))}
             {featureList(groupNow)}
             {buttonLine(
               sendButton(`open-${checkout.pullRequest.number}`, 'Open', checkout.pullRequest.number, testGroupPrompt(groupNow.title)),
@@ -3193,6 +3452,7 @@ export const register: Register = on => {
             </Text>
             {together.length === 0 && holdLine(checkout.pullRequest)}
             {acceptAgainLine(checkout.pullRequest, 'tested')}
+            {placedButtons.top.map(button => testButtonRow(button, 2))}
             {buttonLine(
               sendButton(`open-${checkout.pullRequest.number}`, 'Open', checkout.pullRequest.number, openPrompt(checkout.pullRequest.number)),
               together.length === 0

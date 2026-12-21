@@ -5,7 +5,7 @@
  * buttons.ts.
  */
 
-import type { ButtonSet, ClosedButton, SavedButton, TestButton } from '../types'
+import type { ButtonSet, ButtonState, ClosedButton, SavedButton, TestButton } from '../types'
 import { isCaseNamed } from './buttons'
 
 /** The tool the opener calls; the model sees it as `mcp__orch__test_button`. */
@@ -120,6 +120,9 @@ export const isTryOf = (command: string, root: string, path: string): boolean =>
 /** Whether `orch-test-run show` answered for this test folder, made for this repo: each repo has a list of its own. */
 export const isFolderOf = (shown: string, folder: string, root: string): boolean => shown.startsWith(`folder: ${folder}\nrepo: ${root}\n`)
 
+/** The how-to's list in what `orch-test-run show` prints, word for word: what stands behind the folder and the repo. */
+export const listOf = (shown: string): string => shown.split('\n').slice(2).join('\n').trim()
+
 /** The commands under `buttons may use` in what `orch-test-run show` prints; none when the list has no such line. */
 export function usesOf(shown: string): string[] {
   const line = shown.split('\n').find(text => text.startsWith('buttons may use: ')) ?? ''
@@ -171,9 +174,18 @@ function isSavedButton(item: Partial<Record<keyof SavedButton, unknown>> | null)
   )
 }
 
-/** The buttons in what the store held, without what is no button; null when it is no set of buttons. */
+function isButtonState(value: unknown): value is ButtonState {
+  const { isRunning, onSince, lastRun, okCount } = (value ?? {}) as Partial<ButtonState>
+  const isRun = lastRun === null || (typeof lastRun?.at === 'number' && typeof lastRun.isOk === 'boolean' && isText(lastRun.output))
+
+  return typeof isRunning === 'boolean' && (onSince === null || typeof onSince === 'number') && isRun && typeof okCount === 'number'
+}
+
+/** The buttons in what the store held, without what is no button or no state; null when it is no set of buttons. */
 export function buttonSetOf(value: unknown): ButtonSet | null {
   const set = value as ButtonSet | null | undefined
 
-  return typeof set?.opener === 'string' && Array.isArray(set.buttons) && Array.isArray(set.closed) ? { ...set, buttons: set.buttons.filter(isSavedButton) } : null
+  return typeof set?.opener === 'string' && Array.isArray(set.buttons) && Array.isArray(set.closed)
+    ? { ...set, buttons: set.buttons.filter(isSavedButton), states: Object.fromEntries(Object.entries(set.states ?? {}).filter(([, state]) => isButtonState(state))) }
+    : null
 }

@@ -415,9 +415,9 @@ export function isCaseNamed(text: string, name: string): boolean {
  * Where each button goes: `cases[i][j]` are the buttons under case `j` of feature `i`, and `top` those without a case, with a
  * name no case has, or with one that more than one case has. Both are in the order saved.
  */
-export function placeButtons(buttons: readonly TestButton[], features: readonly TestFeature[]): { top: TestButton[]; cases: TestButton[][][] } {
-  const top: TestButton[] = []
-  const cases = features.map(feature => feature.cases.map((): TestButton[] => []))
+export function placeButtons<B extends TestButton>(buttons: readonly B[], features: readonly TestFeature[]): { top: B[]; cases: B[][][] } {
+  const top: B[] = []
+  const cases = features.map(feature => feature.cases.map((): B[] => []))
 
   const places = features.flatMap((feature, i) => feature.cases.map((item, j) => ({ text: item.text, buttons: cases[i]?.[j] ?? [] })))
 
@@ -440,14 +440,14 @@ const SWITCH_AFTER: Record<NonNullable<TestButton['does']>, Record<ButtonEffect,
 export const NEW_BUTTON_STATE: ButtonState = { isRunning: false, onSince: null, lastRun: null, okCount: 0 }
 
 /** The other switches that are on and that a press of `pressed` changes in that way. */
-function switchesThat(change: 'off' | 'first', pressed: TestButton, buttons: readonly TestButton[], states: Readonly<Record<string, ButtonState>>): TestButton[] {
+function switchesThat<B extends TestButton>(change: 'off' | 'first', pressed: TestButton, buttons: readonly B[], states: Readonly<Record<string, ButtonState>>): B[] {
   const { does } = pressed
 
   return does === null ? [] : buttons.filter(({ id, effect }) => id !== pressed.id && effect !== null && states[id]?.onSince != null && SWITCH_AFTER[does][effect] === change)
 }
 
 /** The switches whose "off" script has to succeed before `pressed` runs. `states` is by button id, as below. */
-export function switchesToTurnOff(pressed: TestButton, buttons: readonly TestButton[], states: Readonly<Record<string, ButtonState>>): TestButton[] {
+export function switchesToTurnOff<B extends TestButton>(pressed: TestButton, buttons: readonly B[], states: Readonly<Record<string, ButtonState>>): B[] {
   return switchesThat('first', pressed, buttons, states)
 }
 
@@ -476,18 +476,21 @@ export function buttonLabel(button: TestButton, state: ButtonState): string {
   return button.off === null ? button.label : `${button.label}: ${state.onSince === null ? 'off' : 'ON'}`
 }
 
-const timeOf = (at: number): string => {
+export const timeOf = (at: number): string => {
   const date = new Date(at)
 
   return [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, '0')).join(':')
 }
 
-/** The last line with text in it, without colors and other control characters. */
-function lastLineOf(output: string): string {
-  const lines = output.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').split(/[\r\n]+/).map(line => line.replace(/\p{Cc}+/gu, ' ').trim())
+/** The lines of an output with text in them, without colors and other control characters. */
+export const linesOf = (output: string): string[] =>
+  output
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .split(/[\r\n]+/)
+    .map(line => line.replace(/\p{Cc}+/gu, ' ').trimEnd())
+    .filter(line => line !== '')
 
-  return lines.findLast(line => line !== '') ?? 'no output'
-}
+export const lastLineOf = (output: string): string => linesOf(output).at(-1)?.trim() ?? 'no output'
 
 /** The text beside the button; a failure counts first, so a switch that did not go off says so instead of "on since". */
 export function statusText(button: TestButton, { isRunning, onSince, lastRun, okCount }: ButtonState): string {

@@ -227,14 +227,20 @@ export type SavedButton = TestButton & { folder: string; commit: string; isOnTri
 /** What is kept of a button Claude Code refused, to tell a new version of it by. */
 export type ClosedButton = Pick<TestButton, 'id' | 'label' | 'case' | 'does'>
 
-/** The buttons of one test, in the order saved: `opener` is the id of the agent that makes them, `closed` those refused in its run. */
-export type ButtonSet = { opener: string; buttons: SavedButton[]; closed: ClosedButton[] }
-
 /** One finished run of a button's script: when it ended, whether it succeeded, and what it printed. */
 export type ButtonRun = { at: number; isOk: boolean; output: string }
 
 /** What the panel shows of a button: `onSince` is when a switch went on (null: off, or no switch), `okCount` the presses that succeeded. */
 export type ButtonState = { isRunning: boolean; onSince: number | null; lastRun: ButtonRun | null; okCount: number }
+
+/**
+ * The buttons of one test, in the order saved: `opener` is the id of the agent that makes them, `closed` those refused in
+ * its run, and `states` how the presses left each, by button id (a button that is not in it was never pressed).
+ */
+export type ButtonSet = { opener: string; buttons: SavedButton[]; closed: ClosedButton[]; states: Record<string, ButtonState> }
+
+/** The button the "see" pane shows, and what `orch-test-run show` answered for its test folder: null while that runs. */
+export type SeenButton = { root: string; id: string; howTo: string | null }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -267,6 +273,9 @@ declare module 'claude-code' {
       questionAt: string | null
       /** The buttons of the test the last opener prepared, by repo root; the store key `buttons:<root>` keeps them across sessions. */
       buttons: Record<string, ButtonSet>
+      /** What a press that ran nothing says, in the place of that button's status; null when there is nothing to say. */
+      buttonNote: { id: string; text: string } | null
+      buttonSeen: SeenButton | null
       /** The load of the module that claimed the session last (its `session.start`); an older load that sees another id stops its timers. */
       loadId: string
     }

@@ -93,7 +93,7 @@ A repo with no `### Test run` list has `pids 1234 1240, log <path>` there in pla
 - Never press for the user, and never run a button's script yourself, except the `*.cleanup.sh` files above.
 - When the user says a button does not work, `SendMessage` the opener with the status line.
 
-**The `### Test run` list.** It decides what a button may start, stop, delete and call, so it is the user's. A new list, a changed line or a `needs: <command>` goes to the user as a question file (`questions.md`) with the exact text. For data commands, say in plain words what they delete and whether a database account that reaches only `orch_test_...` limits them. Write it to `orch-project.md` only after the yes, and then approve it, with full paths:
+**The `### Test run` list.** It decides what a button may start, stop, delete and call, so it is the user's. A new list, a changed line or a `needs: <command>` goes to the user as a question file (`questions.md`) with the exact text, each line of the list between blank lines: the Questions pane joins the lines of a paragraph, and the user has to be able to read this one. For data commands, say in plain words what they delete and whether a database account that reaches only `orch_test_...` limits them. Write it to `orch-project.md` only after the yes, and then approve it, with full paths:
 
 ```
 <mod>/bin/orch-test-run approve <question file> --repo <repo>

@@ -1612,4 +1612,56 @@ test_run 'no app, with data commands' no_app_with_data_commands
 test_run 'wrong use: one line and exit 2' wrong_use
 test_run 'a pinned version in the folder it starts in' from_a_folder_with_a_bad_pin
 
+# --- the try of a button's script ---------------------------------------------------------------------------------------
+
+# button <file>: the script on stdin becomes a file of the repo's buttons. Sets BUTTON to its path.
+button() {
+  BUTTON="$REPO/.ai/orchestrator/buttons/$1"
+  mkdir -p "$(dirname "$BUTTON")"
+  cat >"$BUTTON"
+}
+
+try_like_a_press() {
+  button poke.sh <<<'pwd; echo "a line"; echo "an error" >&2'
+  ok try "$BUTTON"
+  assert_same "$OUT" "$REPO
+a line
+an error" 'try'
+  button poke.off.sh <<<'echo before; false; echo after'
+  refused 'the script failed (exit 1)' try "$BUTTON"
+  assert_out 'before' 'a failed line'
+  assert_no_out 'after' 'a failed line'
+  button poke.cleanup.sh <<<'false | true'
+  refused 'the script failed (exit 1)' try "$BUTTON"
+  made "$FILES"
+  button restart.sh <<<"'$TEST_RUN' restart '$F'"
+  ok try "$BUTTON"
+  alive "$(app_pid)" || fail 'the app a try started is gone'
+}
+
+try_that_leaves_something() {
+  button up.sh <<<'sleep 60 & echo "$!" >"$SANDBOX/left"; echo started'
+  refused 'left a process running that keeps its output open' try "$BUTTON"
+  assert_out 'started' 'what it printed'
+  wait_for dead "$(<"$SANDBOX/left")"
+  # With an output of its own it is not in the way of a press.
+  button up.sh <<<'sleep 60 >/dev/null 2>&1 & echo "$!" | tee -a "$SANDBOX/pids"'
+  ok try "$BUTTON"
+  alive "$(app_pid)" || fail 'what a press would leave alone is gone'
+}
+
+try_of_another_file() {
+  mkdir -p "$REPO/tools"
+  echo 'echo ran' >"$REPO/tools/poke.sh"
+  local path
+  for path in "$REPO/tools/poke.sh" "$REPO/.ai/orchestrator/buttons/../../../tools/poke.sh" .ai/orchestrator/buttons/poke.sh; do
+    refused 'not the script of a button' try "$path"
+    assert_no_out 'ran' "$path"
+  done
+}
+
+test_run 'a try runs the script as a press does' try_like_a_press
+test_run 'a try of a script that leaves a process running' try_that_leaves_something
+test_run 'a try of a file that is no button' try_of_another_file
+
 finish

@@ -109,13 +109,8 @@ export function scriptFileOf(script: string, folder: string): string {
   return `export ${variables.join(' ')}\n${script}`
 }
 
-const runCommandOf = (path: string): string => `bash -euo pipefail ${quoted(path)}`
-
-/** The one command that counts as the try of a script: it runs the file from the repo root, as a press runs its text. */
-export const tryCommandOf = (root: string, path: string): string => `cd ${quoted(root)} && ${runCommandOf(path)}`
-
-/** Whether a Bash command is that try. Claude Code takes the `cd` off when the shell is already in that folder, so a hook sees it without. */
-export const isTryOf = (command: string, root: string, path: string): boolean => [tryCommandOf(root, path), runCommandOf(path)].includes(command.trim())
+/** The one command that counts as the try of a script: it runs the file as a press runs its text, and fails where a press would not end. */
+export const tryCommandOf = (testRun: string, path: string): string => `${quoted(testRun)} try ${quoted(path)}`
 
 /** Whether `orch-test-run show` answered for this test folder, made for this repo: each repo has a list of its own. */
 export const isFolderOf = (shown: string, folder: string, root: string): boolean => shown.startsWith(`folder: ${folder}\nrepo: ${root}\n`)

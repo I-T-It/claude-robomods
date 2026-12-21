@@ -3,7 +3,7 @@ import type { On } from 'claude-code'
 
 import type { ButtonSet, ButtonState, SavedButton, TestButton } from '../types'
 import { NEW_BUTTON_STATE } from './buttons'
-import { afterTry, buttonSetOf, isClosedBy, isTryOf, listOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
+import { afterTry, buttonSetOf, isClosedBy, listOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
 
 const ROOT = '/repo'
 const DIR = `${ROOT}/.ai/orchestrator/buttons`
@@ -15,6 +15,9 @@ const SHOWN = `folder: ${FOLDER}\nrepo: ${ROOT}\napp: process\nstart: \`./serve\
 
 /** How a press left a button. */
 const PRESSED: ButtonState = { isRunning: false, onSince: null, lastRun: { at: 3, isOk: true, output: 'ok' }, okCount: 1 }
+
+/** The path of `orch-test-run`, as the mod last called it. */
+let testRun = ''
 
 /** What Bash's record holds for a command that ended well. */
 const DONE = { stdout: 'ok', stderr: '', interrupted: false }
@@ -141,6 +144,7 @@ function host(on: On): Host {
     const done = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
 
     if (argv[0]?.endsWith('/bin/orch-test-run') && argv[1] === 'show') {
+      testRun = argv[0]
       state.shownFolders.push(argv[2] ?? '')
 
       return done(state.show.stdout, state.show.exitCode, state.show.stderr)
@@ -193,7 +197,7 @@ const bash = ($: any, agentId: string | undefined, command: string, input: Recor
 
 const refusalOf = (answer: Answer): string => (answer.isError === true || answer.deny !== undefined ? (answer.deny ?? answer.text ?? '') : '')
 const contextOf = (answer: Answer): string => (answer.context ?? []).join('\n')
-const tryOf = (file: string): string => `cd ${ROOT} && bash -euo pipefail ${DIR}/${file}`
+const tryOf = (file: string): string => tryCommandOf(testRun, `${DIR}/${file}`)
 
 /** The ids of the buttons the panel may show. */
 const shown = (state: Host): string[] => (state.set?.buttons ?? []).filter(button => button.triedAt !== null).map(button => button.id)
@@ -247,16 +251,6 @@ test('a switch is a button once its on and then its off ran; an outside one save
   expect(shown(state)).toEqual([])
 })
 
-test('a try counts without its cd too: Claude Code takes off a cd to the folder the shell is already in', async ($, on) => {
-  const state = host(on)
-  const opener = await spawn($)
-
-  await save($, opener, POKE)
-  await bash($, opener, `bash -euo pipefail ${DIR}/poke.sh`)
-
-  expect(shown(state)).toEqual(['poke'])
-})
-
 describe('who may call it', () => {
   test('the main session, another agent and an opener that a newer one replaced are refused', async ($, on) => {
     const state = host(on)
@@ -300,7 +294,7 @@ describe('what does not count as a try', () => {
     await save($, opener, POKE)
     expect(shown(state)).toEqual([])
 
-    for (const command of [POKE.on, `bash -e ${DIR}/poke.sh`, `cd /elsewhere && bash -euo pipefail ${DIR}/poke.sh`, `bash -euo pipefail ${DIR}/poke.sh || true`, `${tryOf('poke.sh')} || true`, `${tryOf('poke.sh')}; true`, tryOf('other.sh')]) {
+    for (const command of [POKE.on, `bash -e ${DIR}/poke.sh`, `bash -euo pipefail ${DIR}/poke.sh`, `${tryOf('poke.sh')} || true`, `${tryOf('poke.sh')}; true`, tryOf('other.sh')]) {
       expect(contextOf(await bash($, opener, command)), command).toBe('')
     }
 
@@ -697,11 +691,7 @@ describe('the pure parts', () => {
   })
 
   test('the command of a try holds for a path with a space or a quote in it', () => {
-    const command = tryCommandOf("/home/u/my 'repo'", '/x y/a.sh')
-
-    expect(command).toBe("cd '/home/u/my '\\''repo'\\''' && bash -euo pipefail '/x y/a.sh'")
-    expect(isTryOf(`${command}\n`, "/home/u/my 'repo'", '/x y/a.sh')).toBe(true)
-    expect(isTryOf('bash -euo pipefail /x y/a.sh', "/home/u/my 'repo'", '/x y/a.sh')).toBe(false)
+    expect(tryCommandOf('/mods/orch/bin/orch-test-run', "/home/u/my 'repo'/a.sh")).toBe("/mods/orch/bin/orch-test-run try '/home/u/my '\\''repo'\\''/a.sh'")
   })
 
   test('a refused button closes its id, its label and its case; without a case also what it does', () => {

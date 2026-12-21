@@ -23,6 +23,7 @@ USAGE = """orch-test-run: starts and stops a repo's app for a manual test, and k
   orch-test-run service up|down <folder> <name>        a local test service; down leaves one that was up before
   orch-test-run show <folder>                          print the folder, its repo and the how-to's list
   orch-test-run remove <folder>                        stop the app, remove the test data and the folder
+  orch-test-run try <file>                             run the script of a button as a press does, for the button tool
 
 <root>, <folder> and <question file> are full paths. The test folder is ~/.cache/orch-opener/<name>, the test data is
 orch_test_<name> (a name is 1 to 40 of a-z, 0-9 and _). In the folder: files/ (the data of `data: folder`) and logs/ (the
@@ -69,11 +70,13 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 READY_SECONDS = int(os.environ.get('ORCH_TEST_RUN_READY_SECONDS') or 240)
 STOP_SECONDS = int(os.environ.get('ORCH_TEST_RUN_STOP_SECONDS') or 15)
 ASK_SECONDS = 30
+LEFT_SECONDS = 2
 DOING = ('-euo', 'pipefail', '-c')
 POLL_SECONDS = 0.2
 NOT_SEEN = 'start the app first: orch has not seen yet which data it uses'
@@ -91,6 +94,7 @@ NEEDS = {
 OF_PART = {'app': ('start', 'ready', 'stop', 'running'), 'data': NAMED + ('data in use',)}
 ITEM = re.compile(r'[-*] +([a-z][^:`]*?) *: *(.+)')
 SERVICE_KEY = re.compile(r'service ([A-Za-z0-9][A-Za-z0-9_.-]*) (up|down|status)')
+BUTTON_SCRIPT = re.compile(r'(/.+)/\.ai/orchestrator/buttons/[a-z0-9-]+(\.off|\.cleanup)?\.sh')
 
 
 class Stop(Exception):
@@ -934,6 +938,31 @@ class TestRun:
         self.how_to.show()
 
 
+def try_script(path):
+    """Runs the script of a button from its repo, as a press does. A press lasts until no process holds the script's output,
+    so what a script leaves running with it would make every press run out of time: here that fails at once."""
+    button = BUTTON_SCRIPT.fullmatch(path)
+    if not button:
+        raise Stop(f'not the script of a button: {path}')
+    process = subprocess.Popen(['bash', '-euo', 'pipefail', path], cwd=button[1], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def pass_on():
+        for line in process.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+    output = threading.Thread(target=pass_on, daemon=True)
+    output.start()
+    code = process.wait()
+    output.join(LEFT_SECONDS)
+    if output.is_alive():
+        os.killpg(process.pid, signal.SIGTERM)
+        raise Stop('the script left a process running that keeps its output open, so a press would never end: '
+                   'start a service with `orch-test-run service`')
+    if code:
+        raise Stop(f'the script failed (exit {code})')
+
+
 def variable(text):
     name, equals, value = text.partition('=')
     if not equals or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) or name.startswith('ORCH_TEST_'):
@@ -947,6 +976,9 @@ def run(args):
         how_to.approve(args.question)
         how_to.show()
         print(f'approved for {how_to.repo}')
+        return
+    if args.command == 'try':
+        try_script(args.file)
         return
     if args.command == 'new':
         test = TestRun.new(args.name, args.repo)
@@ -986,6 +1018,7 @@ def main():
         command.add_argument('folder')
         if name in STARTS_WITH:
             command.add_argument('--with', dest='extra', action='append', type=variable, default=[], metavar='NAME=value')
+    commands.add_parser('try').add_argument('file')
     service = commands.add_parser('service')
     service.add_argument('what', choices=('up', 'down'))
     service.add_argument('folder')

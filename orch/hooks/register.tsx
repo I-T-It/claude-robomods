@@ -27,7 +27,6 @@ import {
   handedOver,
   isClosedBy,
   isFolderOf,
-  isTryOf,
   listOf,
   MAX_PER_CASE,
   scriptFileOf,
@@ -1540,7 +1539,7 @@ async function unsentQuestionsOf($: EngineInterface): Promise<{ root: string; op
   return { root, open: unsentQuestions(data?.questionFiles ?? [], (await read($, questionsSent))[root] ?? []) }
 }
 
-/** A click on a question of the panel opens the Questions pane at it. */
+/** A click on a question of the panel opens the Questions pane at it. The press has to wait for this, as in `seeButton`. */
 async function openQuestions($: EngineInterface, id: string): Promise<void> {
   await update($, questionAt, () => id)
 
@@ -1966,7 +1965,7 @@ async function saveButton($: EngineInterface, agentId: string | undefined, input
     states: withoutState(current.states, saved.id),
   }))
 
-  const commands = (['on', 'off'] as const).filter(which => button[which] !== null).map(which => tryCommandOf(root, scriptPathOf(root, button, which)))
+  const commands = (['on', 'off'] as const).filter(which => button[which] !== null).map(which => tryCommandOf(testRunOf($), scriptPathOf(root, button, which)))
 
   return { result: `Saved, but not a button yet. Run exactly this with Bash, once and in the foreground:\n${commands.join('\nand when that succeeded:\n')}` }
 }
@@ -2004,7 +2003,7 @@ async function tryOf($: EngineInterface, agentId: string | undefined, command: s
     (['on', 'off'] as const).map(which => ({ ...own, button, which, file: { path: scriptPathOf(own.root, button, which), text: scriptFileOf(button[which] ?? '', button.folder) } })),
   )
 
-  return tries.find(({ button, which, file }) => button[which] !== null && isTryOf(command, own.root, file.path)) ?? null
+  return tries.find(({ button, which, file }) => button[which] !== null && command.trim() === tryCommandOf(testRunOf($), file.path)) ?? null
 }
 
 /** Notes a try that ran, and says what it came to. A failed one may be repeated, or the button saved anew. */
@@ -2028,7 +2027,7 @@ async function recordTry($: EngineInterface, { root, set, button, which }: Try, 
   }
 
   return which === 'on'
-    ? `orch: the "on" of "${button.label}" counts. Now its "off": ${tryCommandOf(root, scriptPathOf(root, button, 'off'))}`
+    ? `orch: the "on" of "${button.label}" counts. Now its "off": ${tryCommandOf(testRunOf($), scriptPathOf(root, button, 'off'))}`
     : `orch: this does not count as a try of "${button.label}": try its "on" first, then its "off".`
 }
 
@@ -3603,7 +3602,7 @@ export const register: Register = on => {
         {questionLines.map((question, index) => (
           <Box flexDirection="row">
             <Text>  {index + 1}. </Text>
-            <Button key={`question-${question.id}`} plain onPress={() => void openQuestions($, question.id)}>
+            <Button key={`question-${question.id}`} plain onPress={() => openQuestions($, question.id)}>
               <Text wrap="truncate-end">{question.label}</Text>
             </Button>
             {question.isBlocking && <Text color="warning"> blocking</Text>}

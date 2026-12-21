@@ -35,10 +35,11 @@ those instead; with none of these, skip the list): the instance check, build, st
 the report. Keep exactly one task in progress, and mark each done the moment it is.
 
 ## Instance check
-- With a `### Test run` list: first run each `<repo root>/.ai/orchestrator/buttons/*.cleanup.sh` an earlier test left
-  (`cd <repo root> && bash -euo pipefail <file>`). One that worked: delete it. One that failed stays, and goes in the
-  report as `cleanup failed: <file>`. Then `orch-test-run new` for the brief's folder (its name is the last part of the
-  path), and `stop <folder>`. A folder that is gone is skipped.
+- With a `### Test run` list: first `orch-test-run new` for the brief's folder (its name is the last part of the path),
+  unless that folder is gone: when the list changed since, everything else refuses until then. Then run each
+  `<repo root>/.ai/orchestrator/buttons/*.cleanup.sh` an earlier test left (`cd <repo root> && bash -euo pipefail <file>`).
+  One that worked: delete it. One that failed stays, and goes in the report as `cleanup failed: <file>`. Then
+  `stop <folder>`.
 - Without one: stop the brief's PIDs that are still alive and still match the how-to's instance pattern. A dead one, or
   one that now belongs to another process, is skipped.
 - Any other running instance that matches the how-to (the process pattern or the port) is not yours. It may be the user's
@@ -144,6 +145,8 @@ read it first. So:
 - The tool refuses a command that is not in the how-to (`not in the how-to: <command>`): report it as `needs: <command>`;
   only the user can add it. One it never allows (`never in a button (<kind>)`) stays out. Other refusals of the tool you
   may correct with a plainer script, never by hiding the command.
+- When a message after your report makes you restart the app or put its data back, say so in your answer, with the
+  switches that a restart or a refill ends: the panel may still show those as ON, and one press sets it right.
 - **Refused means no button.** When Claude Code or auto mode refuses a save or a try, the button and its case are closed.
   Do not write it another way, split it, or hide it in a helper or another button. Report `no button: <case>: refused:
   <why>`; the step stays a text step for the user.

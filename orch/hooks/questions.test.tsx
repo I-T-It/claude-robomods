@@ -58,11 +58,13 @@ type Host = {
   open: string[]
   /** Makes sending a prompt fail. */
   isSubmitFailing: boolean
+  /** A pane that is opened gets its place once this is done. */
+  placing: Promise<void>
 }
 
 /** What the host answers beneath the plugin: a repo at /repo, the question files, and a `state.md` that is `stateMd`. */
 function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host {
-  const state: Host = { files: { ...files }, prompts: [], toasts: [], opened: [], open: [], isSubmitFailing: false }
+  const state: Host = { files: { ...files }, prompts: [], toasts: [], opened: [], open: [], isSubmitFailing: false, placing: Promise.resolve() }
 
   mock.clock(on)
   mock.store(on)
@@ -96,8 +98,9 @@ function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host
       ],
     } as never
   })
-  on('ui.open', (_$, e) => {
+  on('ui.open', async (_$, e) => {
     state.opened.push(e as Record<string, unknown>)
+    await state.placing
 
     if (!state.open.includes((e as { id: string }).id)) {
       state.open.push((e as { id: string }).id)
@@ -131,6 +134,16 @@ function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host
   })
 
   return state
+}
+
+/** Waits until what a press started came to `isThere`. */
+async function until(isThere: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !isThere(); i++) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+
+  expect(isThere()).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 20))
 }
 
 /** The panel's collapsed question lines: each Button that opens a question, by its key and label. */
@@ -185,6 +198,26 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(texts).toContain('Question 2 of 3')
     expect(texts).toContain('Audio host select')
     await pane.unmount()
+    await panel.unmount()
+  })
+
+  // A pane opened once the press is over counts as one the user did not ask for, and a narrow terminal shows none of those.
+  test(`${surface}: the press on a label lasts until the Questions pane has its place`, async ($, on) => {
+    const state = host(on)
+    await $.command.run(orch(''))
+
+    const panel = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
+    let place = (): void => undefined
+    let isOver = false
+
+    state.placing = new Promise(resolve => (place = resolve))
+
+    const pressed = panel.press({ key: 'question-q44-audio-host' }).then(() => (isOver = true))
+
+    await until(() => state.opened.some(pane => pane.id === 'orch-questions'))
+    expect(isOver).toBe(false)
+    place()
+    await pressed
     await panel.unmount()
   })
 }

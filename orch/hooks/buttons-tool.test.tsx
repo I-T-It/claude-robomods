@@ -2,13 +2,15 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { ButtonSet, SavedButton, TestButton } from '../types'
-import { afterTry, buttonSetOf, isClosedBy, isTryOf, tryCommandOf, usesOf } from './buttons-tool'
+import { afterTry, buttonSetOf, isClosedBy, isTryOf, testVariablesOf, tryCommandOf, usesOf } from './buttons-tool'
 
 const ROOT = '/repo'
 const DIR = `${ROOT}/.ai/orchestrator/buttons`
 const FOLDER = '/home/u/.cache/orch-opener/shop_12'
 const COMMIT = 'a'.repeat(40)
-const SHOWN = `folder: ${FOLDER}\napp: process\nstart: \`./serve\`\nready: log "ready"\ndata: folder\nbuttons may use: \`./tools/poke\`, \`./mailbox\`\n`
+/** The first line of a script's file: what `$ORCH_TEST_NAME` and `$ORCH_TEST_FOLDER` are during the test. */
+const VARIABLES = `export ORCH_TEST_NAME=orch_test_shop_12 ORCH_TEST_FOLDER=${FOLDER}\n`
+const SHOWN = `folder: ${FOLDER}\nrepo: ${ROOT}\napp: process\nstart: \`./serve\`\nready: log "ready"\ndata: folder\nbuttons may use: \`./tools/poke\`, \`./mailbox\`\n`
 
 /** What Bash's record holds for a command that ended well. */
 const DONE = { stdout: 'ok', stderr: '', interrupted: false }
@@ -199,7 +201,7 @@ test('an action the opener saved and ran once is a button, with the text it trie
 
   expect(refusalOf(answer)).toBe('')
   expect(String(answer.result)).toContain(tryOf('poke.sh'))
-  expect(state.files).toEqual({ [`${DIR}/poke.sh`]: POKE.on })
+  expect(state.files).toEqual({ [`${DIR}/poke.sh`]: `${VARIABLES}${POKE.on}` })
   expect(state.shownFolders).toEqual([FOLDER])
   expect(shown(state)).toEqual([])
 
@@ -222,10 +224,10 @@ test('a switch is a button once its on and then its off ran; an outside one save
   expect(answer.indexOf(tryOf('mail.cleanup.sh'))).toBeGreaterThan(answer.indexOf(tryOf('mail.sh')))
   await save($, opener, SLOW)
   expect(state.files).toEqual({
-    [`${DIR}/mail.sh`]: MAIL.on,
-    [`${DIR}/mail.cleanup.sh`]: MAIL.off,
-    [`${DIR}/slow.sh`]: SLOW.on,
-    [`${DIR}/slow.off.sh`]: SLOW.off,
+    [`${DIR}/mail.sh`]: `${VARIABLES}${MAIL.on}`,
+    [`${DIR}/mail.cleanup.sh`]: `${VARIABLES}${MAIL.off}`,
+    [`${DIR}/slow.sh`]: `${VARIABLES}${SLOW.on}`,
+    [`${DIR}/slow.off.sh`]: `${VARIABLES}${SLOW.off}`,
   })
 
   expect(contextOf(await bash($, opener, tryOf('mail.cleanup.sh')))).toContain('try its "on" first')
@@ -331,7 +333,7 @@ describe('what does not count as a try', () => {
     state.files[`${DIR}/poke.sh`] = './tools/poke twice'
     expect(contextOf(await bash($, opener, tryOf('poke.sh')))).toContain('changed since it was saved')
 
-    state.files[`${DIR}/poke.sh`] = POKE.on
+    state.files[`${DIR}/poke.sh`] = `${VARIABLES}${POKE.on}`
     state.refuse = tool => {
       if (tool === 'Bash') {
         state.files[`${DIR}/poke.sh`] = './tools/poke twice'
@@ -499,7 +501,27 @@ describe('the tool\'s own check', () => {
 
     // A usage text, as for `--help`, is no answer about the folder.
     state.show = { exitCode: 0, stdout: 'usage\nbuttons may use: `./tools/poke`\n', stderr: '' }
-    expect(refusalOf(await save($, opener, { ...POKE, folder: '--help' }))).toContain('orch-test-run show')
+    expect(refusalOf(await save($, opener, { ...POKE, folder: '--help' }))).toContain('--help is not a test folder of /repo')
+    expect(state.files).toEqual({})
+  })
+
+  test('a test folder of another repo is refused, also when that repo has a list of its own', async ($, on) => {
+    const state = host(on)
+    const opener = await spawn($)
+
+    for (const other of ['/other', `${ROOT}/sub`, '']) {
+      state.show = { exitCode: 0, stdout: SHOWN.replace(`repo: ${ROOT}\n`, other === '' ? '' : `repo: ${other}\n`), stderr: '' }
+      expect(refusalOf(await save($, opener, POKE)), other).toContain(`is not a test folder of ${ROOT}`)
+    }
+
+    expect(state.files).toEqual({})
+  })
+
+  test('a list the user did not approve gives no button', async ($, on) => {
+    const state = host(on)
+
+    state.show = { exitCode: 1, stdout: '', stderr: 'the user has not approved the `Test run` list of /repo\n' }
+    expect(refusalOf(await save($, await spawn($), POKE))).toBe('Not saved: the user has not approved the `Test run` list of /repo')
     expect(state.files).toEqual({})
   })
 
@@ -541,17 +563,35 @@ describe('the tool\'s own check', () => {
     expect(state.set?.buttons[0]).toMatchObject({ case: '', off: null, effect: null, does: 'refill' })
   })
 
-  test('a ninth button is refused; a new version of one of the eight is not', async ($, on) => {
+  test('a fourth button for one case is refused, a new version of one of the three is not, and the test as a whole has no limit', async ($, on) => {
     const state = host(on)
     const opener = await spawn($)
+    const button = (id: string, caseName: string) => ({ ...POKE, id, label: `Button ${id}`, case: caseName })
 
-    for (let i = 1; i <= 8; i++) {
-      expect(refusalOf(await save($, opener, { ...POKE, id: `b${i}`, label: `Button ${i}`, case: `Case ${i}` })), String(i)).toBe('')
+    for (let i = 1; i <= 4; i++) {
+      for (const [n, caseName] of [`Case ${i}`, `Case ${i}, poke:`, `case ${i}`].entries()) {
+        expect(refusalOf(await save($, opener, button(`b${i}-${n}`, caseName))), `${i}-${n}`).toBe('')
+      }
     }
 
-    expect(refusalOf(await save($, opener, { ...POKE, id: 'b9', label: 'Button 9', case: 'Case 9' }))).toContain('at most 8')
-    expect(refusalOf(await save($, opener, { ...POKE, id: 'b3', label: 'Button 3', case: 'Case 3' }))).toBe('')
-    expect(state.set?.buttons).toHaveLength(8)
+    expect(refusalOf(await save($, opener, button('b2-3', 'Case 2')))).toContain('a case has at most 3 buttons')
+    expect(refusalOf(await save($, opener, { ...button('b2-3', 'Case 2'), does: 'restart' })), 'a restart for a case counts').toContain('at most 3')
+    expect(refusalOf(await save($, opener, button('b2-1', 'Case 2')))).toBe('')
+    expect(state.set?.buttons).toHaveLength(12)
+  })
+
+  test('"Restart app" and "Fill data again" do not count; the other buttons without a case count together', async ($, on) => {
+    const state = host(on)
+    const opener = await spawn($)
+    const button = (id: string, does?: string) => ({ ...POKE, id, label: `Button ${id}`, case: '', does })
+
+    for (const [id, does] of [['a'], ['restart', 'restart'], ['b'], ['c'], ['refill', 'refill']] as const) {
+      expect(refusalOf(await save($, opener, button(id, does))), id).toBe('')
+    }
+
+    expect(refusalOf(await save($, opener, button('d')))).toContain('at most 3')
+    expect(refusalOf(await save($, opener, { ...POKE, id: 'e', label: 'E' }))).toBe('')
+    expect(state.set?.buttons).toHaveLength(6)
   })
 
   test('it writes through no link, and says when it cannot write', async ($, on) => {
@@ -565,7 +605,7 @@ describe('the tool\'s own check', () => {
     state.links = []
     state.files[`${DIR}/poke.sh`] = 'an older one'
     expect(refusalOf(await save($, opener, POKE))).toBe('')
-    expect(state.files[`${DIR}/poke.sh`]).toBe(POKE.on)
+    expect(state.files[`${DIR}/poke.sh`]).toBe(`${VARIABLES}${POKE.on}`)
 
     state.isWriteFailing = true
     expect(refusalOf(await save($, opener, MAIL))).toContain('Not saved: ')
@@ -629,6 +669,10 @@ describe('the pure parts', () => {
     expect(usesOf(SHOWN)).toEqual(['./tools/poke', './mailbox'])
     expect(usesOf('folder: /x\nbuttons may use: `` ./say `hi` ``, `./db has`\n')).toEqual(['./say `hi`', './db has'])
     expect(usesOf('folder: /x\nstart: `echo buttons may use: x`\n')).toEqual([])
+  })
+
+  test('a script gets the name of the test data and the test folder', () => {
+    expect(testVariablesOf(FOLDER)).toEqual({ ORCH_TEST_NAME: 'orch_test_shop_12', ORCH_TEST_FOLDER: FOLDER })
   })
 
   test('the command of a try holds for a path with a space or a quote in it', () => {

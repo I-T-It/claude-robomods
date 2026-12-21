@@ -22,10 +22,13 @@ import {
   BUTTON_TOOL,
   buttonsDirOf,
   buttonSetOf,
+  countsWith,
   handedOver,
   isClosedBy,
+  isFolderOf,
   isTryOf,
-  MAX_BUTTONS,
+  MAX_PER_CASE,
+  scriptFileOf,
   scriptPathOf,
   scriptPathsOf,
   tryCommandOf,
@@ -43,7 +46,7 @@ import {
   STOP_PROMPT,
   stopContextOf,
 } from './context'
-import { checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
+import { APPROVE_BLOCK, approvesTestRun, checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
 import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
 import {
   acceptedMarker,
@@ -1837,7 +1840,7 @@ async function removeScripts($: EngineInterface, root: string, buttonId: string)
 }
 
 /** Writes the scripts of a button in the place of any it had. Throws when that fails, or when a link would lead the write elsewhere. */
-async function writeScripts($: EngineInterface, root: string, button: TestButton): Promise<void> {
+async function writeScripts($: EngineInterface, root: string, testFolder: string, button: TestButton): Promise<void> {
   const folder = buttonsDirOf(root)
 
   if ((await $.fs.stat(folder).catch(() => null))?.isLink === true) {
@@ -1851,7 +1854,7 @@ async function writeScripts($: EngineInterface, root: string, button: TestButton
     const path = scriptPathOf(root, button, which)
 
     // Only a file that is not there: a write like that follows no link at the path.
-    if (text !== null && !(await $.fs.write(path, text, { ifVersion: 0 })).isSet) {
+    if (text !== null && !(await $.fs.write(path, scriptFileOf(text, testFolder), { ifVersion: 0 })).isSet) {
       throw new Error(`${path} is still there`)
     }
   }
@@ -1876,16 +1879,20 @@ async function saveButton($: EngineInterface, agentId: string | undefined, input
     return { deny: `Not saved:\n${problems.join('\n')}` }
   }
 
-  if (set.buttons.filter(({ id }) => id !== button.id).length >= MAX_BUTTONS) {
-    return { deny: `Not saved: a test has at most ${MAX_BUTTONS} buttons.` }
+  if (set.buttons.filter(other => other.id !== button.id && countsWith(other, button)).length >= MAX_PER_CASE) {
+    return { deny: `Not saved: a case has at most ${MAX_PER_CASE} buttons, and those without a case count as one case. Only a restart or refill without a case does not count.` }
   }
 
-  // `show` also checks the folder and the how-to's list, and stops when that list changed since the folder was made.
+  // `show` also checks the folder and the how-to's list: it stops when the user did not approve that list, or when it changed since the folder was made.
   const testRun = `${$.plugin.root}/bin/orch-test-run`
   const shown = await $.process.run([testRun, 'show', folder], { cwd: root, timeoutMs: SHOW_TIMEOUT_MS }).catch(() => null)
 
-  if (shown === null || shown.exitCode !== 0 || !shown.stdout.startsWith(`folder: ${folder}\n`)) {
+  if (shown === null || shown.exitCode !== 0) {
     return { deny: `Not saved: ${shown?.stderr.trim().split('\n').at(-1) || `no answer from orch-test-run show ${folder}`}` }
+  }
+
+  if (!isFolderOf(shown.stdout, folder, root)) {
+    return { deny: `Not saved: ${folder} is not a test folder of ${root}.` }
   }
 
   const limits = { folder, testRun, uses: usesOf(shown.stdout) }
@@ -1911,7 +1918,7 @@ async function saveButton($: EngineInterface, agentId: string | undefined, input
   }
 
   try {
-    await writeScripts($, root, button)
+    await writeScripts($, root, folder, button)
   } catch (error) {
     return { deny: `Not saved: ${error instanceof Error ? error.message : String(error)}` }
   }
@@ -1958,7 +1965,7 @@ async function tryOf($: EngineInterface, agentId: string | undefined, command: s
   }
 
   const tries = own.set.buttons.flatMap(button =>
-    (['on', 'off'] as const).map(which => ({ ...own, button, which, file: { path: scriptPathOf(own.root, button, which), text: button[which] ?? '' } })),
+    (['on', 'off'] as const).map(which => ({ ...own, button, which, file: { path: scriptPathOf(own.root, button, which), text: scriptFileOf(button[which] ?? '', button.folder) } })),
   )
 
   return tries.find(({ button, which, file }) => button[which] !== null && isTryOf(command, own.root, file.path)) ?? null
@@ -2243,6 +2250,10 @@ export const register: Register = on => {
     }
 
     let warning: string | null = null
+
+    if (e.agentId !== undefined && approvesTestRun(e.command)) {
+      return { deny: APPROVE_BLOCK }
+    }
 
     try {
       const blocked = await rootBlockFor($, e.command, e.agentId)

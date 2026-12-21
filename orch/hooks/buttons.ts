@@ -42,6 +42,9 @@ const FOLDER_COMMANDS: Record<string, RegExp> = {
   chmod: /^(-R|0?[0-7]{3}|[ugoa]*[-+=][rwxX]*(,[ugoa]*[-+=][rwxX]*)*)$/,
 }
 
+/** What a button may ask of `orch-test-run`: not `new`, `remove` and `approve`, which are not part of a test under way. */
+const TEST_RUN_COMMANDS = ['start', 'stop', 'restart', 'refill', 'empty', 'save', 'show', 'service up', 'service down']
+
 const SHELL_GRAMMAR = new Set(['if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'select', 'function', 'coproc', '{', '}', '!', '[', '[['])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 const MAX_SHOWN = 80
@@ -350,6 +353,15 @@ function commandRefusalsOf(command: Command, limits: ScriptLimits, listed: reado
 
   if (program === 'orch-test-run' && words[0]?.text !== limits.testRun) {
     return [...refusals, `call orch-test-run by its full path: ${limits.testRun}`]
+  }
+
+  if (name.text === limits.testRun) {
+    const at = args.findIndex(arg => arg.isPlain && arg.text === limits.folder)
+    const asked = args.slice(0, Math.max(at, 0))
+
+    if (!asked.every(arg => arg.isPlain) || !TEST_RUN_COMMANDS.includes(asked.map(arg => arg.text).join(' '))) {
+      return [...refusals, `a button calls orch-test-run only for ${TEST_RUN_COMMANDS.join(', ')}, with this test's folder right behind it (${limits.folder}): ${line}`]
+    }
   }
 
   const isBasic = nameIndex === 0 && (BASICS.has(name.text) || Object.hasOwn(FOLDER_COMMANDS, name.text) || name.text === limits.testRun)

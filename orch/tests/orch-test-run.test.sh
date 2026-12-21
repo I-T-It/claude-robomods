@@ -72,10 +72,17 @@ case "$1" in
 esac
 BOX
   chmod +x "$REPO"/{db,serve,device,box}
+  git init -q "$REPO"
 }
 
-# how_to: writes the repo's how-to; the `Test run` list comes from stdin.
+# how_to: writes the repo's how-to and approves it, as after the user's yes; the `Test run` list comes from stdin.
 how_to() {
+  write_how_to
+  approve "$REPO/.claude/orch-project.md" >/dev/null 2>&1
+}
+approve() { env HOME="${TEST_HOME:?}" "$TEST_RUN" approve "$1" --repo "$REPO"; }
+# write_how_to: only writes it, as a PR on the test checkout does.
+write_how_to() {
   {
     printf '# Project\n\n## Something else\n### Test run\n- app: nonsense\n\n## Open for testing\nSome text.\n\n### Test run\n'
     cat
@@ -102,6 +109,7 @@ FILES='- app: process
 - start: `./serve none "$ORCH_TEST_FOLDER/files/data"`
 - ready: log "window ready"
 - data: folder'
+NO_DATA='- data: none'
 BOX='- service mail up: `./box up`
 - service mail down: `./box down`
 - service mail status: `./box status`'
@@ -127,6 +135,12 @@ refused() {
   run "$@"
   assert_status 1 "$*"
   [[ "$LAST" == *"$want"* ]] || fail "$*: the last line lacks '$want'"
+}
+
+# made <list>: writes and approves the list, and makes the test folder.
+made() {
+  how_to <<<"$1"
+  ok new cart --repo "$REPO"
 }
 
 put_break() { echo "${2:-1}" >"$SANDBOX/break/$1"; }
@@ -198,7 +212,8 @@ $BOX
   assert_out 'data put back: `./db load' 'show'
   assert_out 'service mail down: `./box down`' 'show'
   assert_out 'buttons may use: `./tools/poke`, `./tools/send one`' 'show'
-  assert_out "folder: $F" 'show'
+  assert_same "$(head -n 2 <<<"$OUT")" "folder: $F
+repo: $REPO" 'show'
 }
 
 list_unknown_key() {
@@ -412,7 +427,7 @@ $DATA"
   printf '%s\n' "$F" >"$BASE/wrong/.orch-test-folder"
   ln -s "$F" "$BASE/link"
   local path command
-  for command in start stop restart save refill show remove; do
+  for command in start stop restart save refill empty show remove; do
     for path in cart ./cart "$BASE/../orch-opener/cart" "$BASE//cart" "$F/" "$BASE/deep/cart" "$SANDBOX/elsewhere/cart" \
       "$BASE" / ''; do
       refused 'not a test folder' "$command" "$path"
@@ -468,7 +483,7 @@ $BOX"
 $DATA
 $BOX"
   local command
-  for command in start stop restart save refill show remove 'service up' 'service down'; do
+  for command in start stop restart save refill empty show remove 'service up' 'service down'; do
     # shellcheck disable=SC2086
     run $command "$F" $([[ "$command" == service* ]] && echo mail)
     assert_status 1 "$command with a changed list"
@@ -536,6 +551,122 @@ $DATA"
   assert_gone "$F" 'remove'
 }
 
+# --- the list the user approved -----------------------------------------------------------------------------------------
+
+# not_approved <text in the last line> <what>: every command refuses the list that is there now, and nothing runs.
+not_approved() {
+  : >"$SANDBOX/calls"
+  local command starts_before
+  starts_before="$(starts)"
+  refused "$1" new cart --repo "$REPO"
+  for command in start stop restart save refill empty show remove 'service up' 'service down'; do
+    # shellcheck disable=SC2086
+    refused "$1" $command "$F" $([[ "$command" == service* ]] && echo mail)
+  done
+  assert_same "$(<"$SANDBOX/calls")" '' "$2"
+  assert_same "$(starts)" "$starts_before" "$2"
+}
+
+list_needs_a_yes() {
+  write_how_to <<<"$PROCESS
+$DATA
+$BOX"
+  refused "the user has not approved the \`Test run\` list of $REPO" new cart --repo "$REPO"
+  assert_gone "$BASE" 'no yes'
+  assert_same "$(<"$SANDBOX/calls")" '' 'no yes'
+  printf 'May the buttons use this list?\n\n```\n### Test run\n%s\n```\n\n- a) Yes\n- b) No\n' "$PROCESS
+$DATA
+$BOX" >"$SANDBOX/question.md"
+  ok approve "$SANDBOX/question.md" --repo "$REPO"
+  assert_out 'data remove: `./db drop "$ORCH_TEST_NAME"`' 'approve shows what it recorded'
+  assert_same "$(<"$SANDBOX/calls")" '' 'approve runs nothing'
+  assert_gone "$BASE" 'approve'
+  ok new cart --repo "$REPO"
+  # The record is in the git folder: no commit can hold it, and git does not see it.
+  assert_there "$REPO/.git/orch-test-run.approved.json" 'the record'
+  assert_same "$(git -C "$REPO" status --porcelain | grep approved)" '' 'the record'
+  rm "$REPO/.git/orch-test-run.approved.json"
+  not_approved 'the user has not approved' 'the record is gone'
+  echo '{ half' >"$REPO/.git/orch-test-run.approved.json"
+  not_approved 'the user has not approved' 'a broken record'
+}
+
+list_that_differs() {
+  made "$PROCESS
+$DATA
+$BOX"
+  ok start "$F"
+  write_how_to <<<"$PROCESS
+${DATA/db drop/db drop --all}
+$BOX"
+  not_approved "the \`Test run\` list of $REPO changed since the user approved it" 'another list'
+  alive "$(app_pid)" || fail 'another list ended the app'
+  # The checkout moves back to the approved list.
+  write_how_to <<<"$PROCESS
+$DATA
+$BOX"
+  ok stop "$F"
+  # Only the last yes counts.
+  how_to <<<"$PROCESS
+$NO_DATA"
+  write_how_to <<<"$PROCESS
+$DATA
+$BOX"
+  not_approved 'changed since the user approved it' 'the list before the last yes'
+}
+
+approve_only_what_was_shown() {
+  write_how_to <<<"$PROCESS
+$DATA"
+  printf '%s\n' "$PROCESS
+$(grep -v 'data remove' <<<"$DATA")" '- data remove: `./db drop "$ORCH_TEST_NAME" --soft`' >"$SANDBOX/question.md"
+  refused 'the question does not show this line of the list: data remove: `./db drop "$ORCH_TEST_NAME"`' approve "$SANDBOX/question.md" --repo "$REPO"
+  refused 'the user has not approved' new cart --repo "$REPO"
+  how_to <<<"$PROCESS
+$DATA"
+  # Later the question may show only what is new.
+  write_how_to <<<"$PROCESS
+$DATA
+- buttons may use: \`./tools/poke\`"
+  echo 'May a button call `./tools/poke`?' >"$SANDBOX/question.md"
+  refused 'the question does not show this line of the list: buttons may use: `./tools/poke`' approve "$SANDBOX/question.md" --repo "$REPO"
+  refused 'changed since' new cart --repo "$REPO"
+  printf 'May a button call it?\n\n  * buttons may use : `./tools/poke`\n' >"$SANDBOX/question.md"
+  ok approve "$SANDBOX/question.md" --repo "$REPO"
+  ok new cart --repo "$REPO"
+  refused 'cannot read' approve "$SANDBOX/none.md" --repo "$REPO"
+  refused 'write out the full path of the repo' approve "$SANDBOX/question.md" --repo repo
+  write_how_to <<<'- app: none'
+  refused '`data` is missing' approve "$REPO/.claude/orch-project.md" --repo "$REPO"
+  write_how_to <<<"$PROCESS
+$DATA
+- buttons may use: \`./tools/poke\`"
+  ok new cart --repo "$REPO"
+}
+
+approve_per_repo() {
+  how_to <<<"$FILES"
+  git -C "$REPO" add -A
+  git -C "$REPO" -c user.name=t -c user.email=t@example.com commit -q -m x
+  git -C "$REPO" worktree add -q "$SANDBOX/linked"
+  ok new linked --repo "$SANDBOX/linked"
+  assert_out 'test data: ' 'a worktree of the repo'
+  mkdir "$SANDBOX/other" && cp -r "$REPO/.claude" "$SANDBOX/other"
+  refused "$SANDBOX/other is no git repo" new other --repo "$SANDBOX/other"
+  git init -q "$SANDBOX/other"
+  refused 'the user has not approved' new other --repo "$SANDBOX/other"
+  # A repo is known by its real path, as git gives it.
+  ln -s "$REPO" "$SANDBOX/shortcut"
+  ok new cart --repo "$SANDBOX/shortcut"
+  ok show "$F"
+  assert_out "repo: $REPO" 'a repo by a link'
+  ok new cart --repo "$REPO"
+}
+
+test_run 'without a yes from the user nothing runs' list_needs_a_yes
+test_run 'a list that differs from the approved one stops every command' list_that_differs
+test_run 'approve records only a list the question showed' approve_only_what_was_shown
+test_run 'a yes is for one repo, with its worktrees' approve_per_repo
 test_run 'new makes the folder and the data, and finds them again' new_makes_and_finds_again
 test_run 'new stops when the test data is there and orch did not make it' new_leaves_data_orch_did_not_make
 test_run 'test data orch did not make is not used, saved or put back' data_orch_did_not_make_stays_as_it_is
@@ -551,13 +682,6 @@ test_run 'remove follows no link and keeps the rights of files' remove_takes_onl
 test_run 'remove that fails keeps the record' remove_that_fails_can_be_repeated
 
 # --- starting and stopping --------------------------------------------------------------------------------------------
-
-# made <list...>: writes the list and makes the test folder.
-made() {
-  how_to <<<"$1"
-  ok new cart --repo "$REPO"
-}
-NO_DATA='- data: none'
 
 process_start_and_stop() {
   made "$PROCESS
@@ -813,7 +937,7 @@ missing_parts() {
   made "$PROCESS
 $DATA"
   mkdir "$SANDBOX/few"
-  ln -s "$(command -v python3)" "$SANDBOX/few/python3"
+  ln -s "$(command -v python3)" "$(command -v git)" "$SANDBOX/few"
   PATH="$SANDBOX/few" run_bare stop "$F"
   assert_status 0 'stop needs no shell'
   PATH="$SANDBOX/few" run_bare start "$F"
@@ -988,6 +1112,71 @@ folder_odd_files() {
   assert_gone "$F/files/data/locked" 'a locked folder is cleared away'
 }
 
+folder_first_start() {
+  filled
+  local round before
+  for round in open closed; do
+    [[ "$round" == closed ]] || ok start "$F"
+    before="$(app_pid)"
+    ok empty "$F" --with EXTRA=first
+    assert_same "$(ls -A "$F/files/data")" notes "a first start with the app $round has only what the app made"
+    assert_same "$(<"$SANDBOX/extra")" 'extra=first' "a first start with the app $round"
+    dead "$before" || fail "a second app runs next to the first ($round)"
+    alive "$(app_pid)" || fail "the app does not run after a first start with the app $round"
+    ok refill "$F"
+    assert_same "$(<"$F/files/data/orders")" clean "refill after a first start with the app $round"
+    assert_same "$(<"$F/files/data/pictures/cat")" cat "refill after a first start with the app $round"
+    ok stop "$F"
+  done
+  assert_same "$(ls -A "$F")" "$(printf '%s\n' .orch-test-folder .orch-test-run.json clean files logs)" 'nothing left beside'
+  # Without an app there is only the data to empty.
+  made '- app: none
+- data: folder'
+  echo clean >"$F/files/input"
+  ok save "$F"
+  refused '`app: none` is never started or stopped' empty "$F" --with EXTRA=1
+  assert_there "$F/files/input" 'a first start that was refused'
+  ok empty "$F"
+  assert_same "$(ls -A "$F/files")" '' 'no app'
+  ok refill "$F"
+  assert_same "$(<"$F/files/input")" clean 'no app'
+}
+
+folder_first_start_refused() {
+  made "$FILES"
+  ok start "$F"
+  refused 'there is no clean set yet' empty "$F"
+  alive "$(app_pid)" || fail 'the app was stopped for a first start that could not go on'
+  ok stop "$F"
+  echo mine >"$F/files/data/orders"
+  refused 'there is no clean set yet' empty "$F"
+  ok save "$F"
+  put_break no-stop
+  ok start "$F"
+  STOP_SECONDS=1 refused 'the app did not stop within 1 s' empty "$F"
+  assert_same "$(<"$F/files/data/orders")" mine 'an app that will not stop'
+  assert_same "$(starts)" 2 'an app that will not stop'
+}
+
+first_start_only_with_folder_data() {
+  filled_set
+  : >"$SANDBOX/calls"
+  refused '`empty` is only for `data: folder`' empty "$F"
+  assert_same "$(<"$SANDBOX/calls")" '' 'data commands'
+  assert_same "$(<"$SET/orders")" clean 'data commands'
+  alive "$(app_pid)" || fail 'the app was stopped for a first start that could not go on'
+  ok stop "$F"
+  how_to <<<"$PROCESS
+- data: shared"
+  ok new cart --repo "$REPO"
+  refused 'this is your own development data' empty "$F"
+  how_to <<<"$PROCESS
+$NO_DATA"
+  ok new cart --repo "$REPO"
+  refused '`data: none`' empty "$F"
+  assert_same "$(starts)" 1 'nothing started'
+}
+
 commands_save_and_refill() {
   local kind
   for kind in "$PROCESS" "$DEVICE"; do
@@ -1125,7 +1314,7 @@ no_app_with_folder_data() {
   # Without /proc the open files come from another part of the system, and without that part the command says so.
   export ORCH_TEST_RUN_NO_PROC=1
   mkdir "$SANDBOX/few"
-  ln -s "$(command -v python3)" "$SANDBOX/few/python3"
+  ln -s "$(command -v python3)" "$(command -v git)" "$SANDBOX/few"
   PATH="$SANDBOX/few" run_bare refill "$F"
   assert_status 1 'a missing part'
   assert_same "$LAST" 'not supported here: lsof' 'a missing part'
@@ -1143,7 +1332,7 @@ no_app_with_folder_data() {
 without_proc() {
   export ORCH_TEST_RUN_NO_PROC=1
   mkdir "$SANDBOX/few"
-  ln -s "$(command -v python3)" "$(command -v bash)" "$SANDBOX/few"
+  ln -s "$(command -v python3)" "$(command -v git)" "$(command -v bash)" "$SANDBOX/few"
   made "$PROCESS
 $NO_DATA"
   PATH="$SANDBOX/few" run_bare start "$F"
@@ -1168,6 +1357,9 @@ test_run 'folder: an app that will not stop keeps its data' folder_app_will_not_
 test_run 'folder: a broken copy leaves the data as it was' folder_copy_breaks
 test_run 'folder: a swap that ended halfway is finished' folder_ended_halfway
 test_run 'folder: links, pipes and locked folders' folder_odd_files
+test_run 'folder: a first start on no data, and the clean set back after it' folder_first_start
+test_run 'folder: no first start without a clean set, or next to an app that stays' folder_first_start_refused
+test_run 'a first start needs folder data' first_start_only_with_folder_data
 test_run 'commands: save and refill, with the app open and closed' commands_save_and_refill
 test_run 'commands: a broken put-back starts no app and can be repeated' commands_put_back_breaks
 test_run 'commands: a broken save is no clean set' commands_save_breaks

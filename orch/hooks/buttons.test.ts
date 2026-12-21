@@ -61,6 +61,19 @@ describe('what a script may call', () => {
     expect(refusals(`/tmp/orch-test-run restart ${FOLDER}`)).toEqual([`call orch-test-run by its full path: ${TEST_RUN}`])
   })
 
+  test('orch-test-run runs only on the folder of this test, and only what a button is for', () => {
+    for (const args of [`start ${FOLDER}`, `stop ${FOLDER}`, `refill "${FOLDER}"`, `empty ${FOLDER} --with LANGUAGE=nl`, `save ${FOLDER}`, `show ${FOLDER}`, `service up ${FOLDER} mail`]) {
+      expect(refusals(`${TEST_RUN} ${args}`), args).toEqual([])
+    }
+
+    for (const args of [
+      '', 'approve /tmp/question.md --repo /repo', `approve ${FOLDER}`, `new shop_13 --repo ${FOLDER}`, `remove ${FOLDER}`, `"$WHAT" ${FOLDER}`, `s* ${FOLDER}`,
+      'refill', 'refill /home/u/.cache/orch-opener/other', `refill ${FOLDER}2`, `refill ${FOLDER}/`, 'refill "$ORCH_TEST_FOLDER"', `restart --with A=b ${FOLDER}`, `service ${FOLDER} up mail`, 'service up mail', `service status ${FOLDER} mail`, `"service up" x ${FOLDER}`,
+    ]) {
+      expect(refusals(`${TEST_RUN} ${args}`)[0], args).toContain(`a button calls orch-test-run only for start, stop, restart, refill, empty, save, show, service up, service down, with this test's folder right behind it (${FOLDER})`)
+    }
+  })
+
   test('every command is checked: after a separator, on a new line, in a pipe and inside a substitution', () => {
     for (const script of ['true; nope', 'true && nope', 'true || nope', 'true | nope', 'true\nnope', 'true |\n nope', 'echo $(nope)', 'echo "$(nope)"', 'echo "a $(echo "$(nope)") b"', 'echo x$(true; nope)y', 'echo "$(true # )\n nope)"', "echo 'a'$(nope)", 'n\\\no\\\npe', "'nope'", 'no""pe', '\\nope', '>&2 nope', '2>/dev/null nope']) {
       expect(refusals(script).join(), script).toMatch(/^not in the how-to: /)

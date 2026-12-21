@@ -1,7 +1,8 @@
 /**
  * The tool the opener hands the test buttons over with, as pure functions: its spec (`BUTTON_TOOL`), the button in a call
- * (`handedOver`), where its scripts go and the command that tries one (`scriptPathOf`, `tryCommandOf`), and what a try and
- * a refusal do to a button (`afterTry`, `isClosedBy`). What a script may call is in buttons.ts.
+ * (`handedOver`), where its scripts go, what is in them and the command that tries one (`scriptPathOf`, `scriptFileOf`,
+ * `tryCommandOf`), and what a try and a refusal do to a button (`afterTry`, `isClosedBy`). What a script may call is in
+ * buttons.ts.
  */
 
 import type { ButtonSet, ClosedButton, SavedButton, TestButton } from '../types'
@@ -30,14 +31,18 @@ export const BUTTON_TOOL = {
         enum: ['app', 'data', 'outside'],
         description: "Only for a switch, and needed there: where its effect lives. app: in the app's memory; data: in the test data; outside: in something else, such as a test service.",
       },
-      does: { type: 'string', enum: ['restart', 'refill'], description: 'Only for a button that restarts the app or fills the test data again.' },
+      does: {
+        type: 'string',
+        enum: ['restart', 'refill'],
+        description: 'Only for a button that restarts the app (restart), or that replaces the test data: puts the clean set back or empties it (refill).',
+      },
     },
     required: ['folder', 'id', 'label', 'about', 'case', 'on'],
   },
 } as const
 
-/** The most buttons one test may have. */
-export const MAX_BUTTONS = 8
+/** The most buttons one case may have. */
+export const MAX_PER_CASE = 3
 
 const FIELDS = ['folder', 'id', 'label', 'about', 'case', 'on', 'off', 'effect', 'does'] as const
 const isOneLine = (text: string): boolean => text !== '' && !/\p{Cc}/u.test(text)
@@ -91,13 +96,29 @@ export function scriptPathOf(root: string, button: Pick<TestButton, 'id' | 'effe
 
 const quoted = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`)
 
+/** What `orch-test-run` sets for the how-to's commands. A button's script gets them too, in its try and in a press. */
+export const testVariablesOf = (folder: string): Record<string, string> => ({
+  ORCH_TEST_NAME: `orch_test_${folder.slice(folder.lastIndexOf('/') + 1)}`,
+  ORCH_TEST_FOLDER: folder,
+})
+
+/** The file of a script: the test's variables on the first line, so that whoever runs the file has them, then its text. */
+export function scriptFileOf(script: string, folder: string): string {
+  const variables = Object.entries(testVariablesOf(folder)).map(([name, value]) => `${name}=${quoted(value)}`)
+
+  return `export ${variables.join(' ')}\n${script}`
+}
+
 const runCommandOf = (path: string): string => `bash -euo pipefail ${quoted(path)}`
 
-/** The one command that counts as the try of a script: it runs the file as a press runs its text, from the repo root. */
+/** The one command that counts as the try of a script: it runs the file from the repo root, as a press runs its text. */
 export const tryCommandOf = (root: string, path: string): string => `cd ${quoted(root)} && ${runCommandOf(path)}`
 
 /** Whether a Bash command is that try. Claude Code takes the `cd` off when the shell is already in that folder, so a hook sees it without. */
 export const isTryOf = (command: string, root: string, path: string): boolean => [tryCommandOf(root, path), runCommandOf(path)].includes(command.trim())
+
+/** Whether `orch-test-run show` answered for this test folder, made for this repo: each repo has a list of its own. */
+export const isFolderOf = (shown: string, folder: string, root: string): boolean => shown.startsWith(`folder: ${folder}\nrepo: ${root}\n`)
 
 /** The commands under `buttons may use` in what `orch-test-run show` prints; none when the list has no such line. */
 export function usesOf(shown: string): string[] {
@@ -116,15 +137,26 @@ export function afterTry(button: SavedButton, which: 'on' | 'off', at: number | 
     : { ...button, triedAt: button.isOnTried ? at : null }
 }
 
+type InCase = Pick<TestButton, 'case' | 'does'>
+
+const isSameCase = (one: InCase, other: InCase): boolean => isCaseNamed(one.case, other.case) || isCaseNamed(other.case, one.case)
+
+/** "Restart app" and "Fill data again": they belong to the test, not to a case. */
+const isOfWholeTest = (button: InCase): boolean => button.case === '' && button.does !== null
+
+/** Whether two buttons count for the same `MAX_PER_CASE`. Those without a case count together, but for the ones of the whole test. */
+export function countsWith(one: InCase, other: InCase): boolean {
+  return isSameCase(one, other) || (one.case === '' && other.case === '' && !isOfWholeTest(one) && !isOfWholeTest(other))
+}
+
 /**
  * Whether the refusal of one button closes another: the same button (its id or its label), or one of the same case. The
  * buttons without a case are no case together, so there it is the one that does the same (`does`).
  */
 export function isClosedBy(refused: ClosedButton, button: ClosedButton): boolean {
-  const isSameCase = isCaseNamed(refused.case, button.case) || isCaseNamed(button.case, refused.case)
   const doesSame = refused.does !== null && refused.does === button.does && refused.case === '' && button.case === ''
 
-  return refused.id === button.id || refused.label === button.label || isSameCase || doesSame
+  return refused.id === button.id || refused.label === button.label || isSameCase(refused, button) || doesSame
 }
 
 const isText = (value: unknown): boolean => typeof value === 'string'

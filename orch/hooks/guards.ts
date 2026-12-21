@@ -1,8 +1,8 @@
 /**
- * Two guards on Bash commands, as pure functions over the command text:
+ * Guards on Bash commands, as pure functions over the command text:
  *
  * - the root-checkout guard: a subagent must not switch, reset, stash or commit in the main checkout, the user's test
- *   checkout (`checkoutActionsOf`, `rootBlockOf`);
+ *   checkout (`checkoutActionsOf`, `rootBlockOf`), nor approve a `Test run` list (`approvesTestRun`);
  * - the RAM guard: a worktree, a cargo `target/` or `TMPDIR` on a tmpfs mount is RAM, and a long `TMPDIR` breaks socket
  *   tests (`placementsOf`, `ramWarningOf`).
  *
@@ -265,6 +265,14 @@ export function checkoutActionsOf(command: string, base: string | null, home: st
 
   return found
 }
+
+/** Whether the command records the user's yes to a `Test run` list (`orch-test-run approve`), however the script is called. */
+export const approvesTestRun = (command: string): boolean =>
+  segmentsOf(command).some(words => words.some((word, index) => /(^|\/)orch-test-run$/.test(word) && words[index + 1] === 'approve'))
+
+/** What the model reads when a subagent would approve a `Test run` list. */
+export const APPROVE_BLOCK =
+  'orch: blocked. Only the user approves a `### Test run` list, and you cannot ask the user. Report what orch-test-run said; the orchestrator asks, and records the yes.'
 
 /** What the model reads when a subagent's command would change the main checkout. */
 export function rootBlockOf(command: string, root: string): string {

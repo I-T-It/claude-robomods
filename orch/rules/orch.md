@@ -112,7 +112,7 @@ The test checkout is yours: you set it up, the user only clicks. Read `test-chec
 - One PR or group at a time. The root stays on it until the user says how it went.
 - After every push to the PR under test, re-detach and refresh it in that turn, then ask for the retest.
 - Never give the user setup commands, a build command or a URL. The Open button is the only way the app gets opened for them.
-- When the test checkout moves, stop the app of the `App open` item (`test-checkout.md`: its cleanup files, `orch-test-run stop`, or the PIDs) and drop the item. A push to the PR under test is no move.
+- When the test checkout moves, stop the app of the `App open` item before the switch (`test-checkout.md`: its cleanup files, `orch-test-run stop`, or the PIDs) and drop the item. A push to the PR under test is no move.
 - A test group's branch `orch/test-group-<slug>` is local: never pushed, never a PR, never built in the root.
 - **When the queue is empty**, it goes back to `main`, the app orch started is stopped, and the test data you created is removed (a test folder: `orch-test-run remove`).
 

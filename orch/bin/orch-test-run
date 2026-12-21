@@ -11,20 +11,23 @@ cd / && exec python3 -I "$script" "$@"
 '''
 USAGE = """orch-test-run: starts and stops a repo's app for a manual test, and keeps its test data, the way the repo's how-to says.
 
+  orch-test-run approve <question file> --repo <root>  record the user's yes to the how-to's list (never by a subagent)
   orch-test-run new <name> --repo <root>               make the test folder and the test data, or find them again
   orch-test-run start <folder> [--with NAME=value]...  start the app, wait until it is ready, check which data it uses
   orch-test-run stop <folder>                          stop the app, only when this script started it; never a hard kill
   orch-test-run restart <folder> [--with NAME=value]...
   orch-test-run save <folder>                          keep the test data as it is now: the clean set
   orch-test-run refill <folder>                        stop the app, put the clean set back, start it
+  orch-test-run empty <folder> [--with NAME=value]...  stop the app, empty its data, start it: a first start; only with
+                                                       `data: folder`, and refill brings the clean set back
   orch-test-run service up|down <folder> <name>        a local test service; down leaves one that was up before
-  orch-test-run show <folder>                          print the how-to's commands
+  orch-test-run show <folder>                          print the folder, its repo and the how-to's list
   orch-test-run remove <folder>                        stop the app, remove the test data and the folder
 
-<root> and <folder> are full paths. The test folder is ~/.cache/orch-opener/<name>, the test data is orch_test_<name>
-(a name is 1 to 40 of a-z, 0-9 and _). In the folder: files/ (the data of `data: folder`) and logs/ (the output of every
-command). --with sets an environment variable for this one start. With `app: shared` or `none`, start and stop do nothing
-but the check of the data, and there is no restart.
+<root>, <folder> and <question file> are full paths. The test folder is ~/.cache/orch-opener/<name>, the test data is
+orch_test_<name> (a name is 1 to 40 of a-z, 0-9 and _). In the folder: files/ (the data of `data: folder`) and logs/ (the
+output of every command). --with sets an environment variable for this one start. With `app: shared` or `none`, start and
+stop do nothing but the check of the data, and there is no restart.
 
 The how-to is the list `### Test run` in `## Open for testing` of <root>/.claude/orch-project.md: one `- key: value` per
 line, nothing else, every command in backticks.
@@ -39,6 +42,11 @@ line, nothing else, every command in backticks.
 A command runs in bash from <root>, with $ORCH_TEST_NAME and $ORCH_TEST_FOLDER set. One that does something runs with
 `set -euo pipefail`. One that answers yes or no (data exists, service status) ends with 0 for yes and 1 for no; after
 anything else nothing is done. `data in use` prints the name of the data the running app uses.
+
+Only a list the user approved is used: without a yes, or when the list differs from the last one approved, every command
+stops. The approved list is kept in the repo's git folder (orch-test-run.approved.json), where no commit can change it.
+`approve` takes the list as it is in the checkout now, and only when the question the user answered shows every line of it
+that is new, word for word.
 
 Your own development data is never saved over, put back or deleted:
   - every data command but `data in use` must name $ORCH_TEST_NAME, or the whole list is refused;
@@ -81,11 +89,20 @@ NEEDS = {
     'data': {'folder': (), 'commands': NAMED, 'shared': (), 'none': ()},
 }
 OF_PART = {'app': ('start', 'ready', 'stop', 'running'), 'data': NAMED + ('data in use',)}
+ITEM = re.compile(r'[-*] +([a-z][^:`]*?) *: *(.+)')
 SERVICE_KEY = re.compile(r'service ([A-Za-z0-9][A-Za-z0-9_.-]*) (up|down|status)')
 
 
 class Stop(Exception):
     """Nothing more is done. The text is the last line of the output: what the user reads on the button."""
+
+
+def read_text(path):
+    try:
+        with open(path, encoding='utf-8') as file:
+            return file.read()
+    except (OSError, UnicodeDecodeError) as err:
+        raise Stop(f'cannot read {path}: {getattr(err, "strerror", None) or "not UTF-8"}')
 
 
 def list_lines(text):
@@ -132,12 +149,8 @@ class HowTo:
     """The `Test run` list of a repo. Anything in it that is not clear refuses the whole list."""
 
     def __init__(self, repo):
-        path = os.path.join(repo, HOW_TO)
-        try:
-            with open(path, encoding='utf-8') as file:
-                text = file.read()
-        except (OSError, UnicodeDecodeError) as err:
-            raise Stop(f'cannot read {path}: {getattr(err, "strerror", None) or "not UTF-8"}')
+        text = read_text(os.path.join(repo, HOW_TO))
+        self.repo = repo
         self.lines = []  # [key, value] as written, to show and to see a change
         self.commands = {}
         self.ready_text = None
@@ -155,7 +168,7 @@ class HowTo:
         raise Stop(f'how-to line {self.numbers[key]}: {why}')
 
     def read_item(self, number, line):
-        item = re.fullmatch(r'[-*] +([a-z][^:`]*?) *: *(.+)', line)
+        item = ITEM.fullmatch(line)
         if not item:
             raise Stop(f'how-to line {number}: one `key: value` per line and nothing else')
         key, value = item[1], item[2]
@@ -213,6 +226,49 @@ class HowTo:
             self.refuse('ready', '`ready` takes one command in backticks: there is no log to read')
         if self.data == 'folder' and 'start' in self.commands and not names(self.commands['start'], TEST_FILES):
             self.refuse('start', '`start` lacks $ORCH_TEST_FOLDER/files, where `data: folder` must live')
+
+
+    def approved_path(self):
+        """In the git folder, as a repo can track its how-to: there a PR on the test checkout changes the list itself."""
+        git_folder = output_of('git', '-C', self.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        if not git_folder:
+            raise Stop(f'{self.repo} is no git repo')
+        return os.path.join(git_folder.rstrip('\n'), 'orch-test-run.approved.json')
+
+    def approved_lines(self):
+        """The list the user approved last, or None."""
+        try:
+            with open(self.approved_path(), encoding='utf-8') as file:
+                return json.load(file)
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def check_approved(self):
+        approved = self.approved_lines()
+        if approved is None:
+            raise Stop(f'the user has not approved the `Test run` list of {self.repo}')
+        if approved != self.lines:
+            raise Stop(f'the `Test run` list of {self.repo} changed since the user approved it')
+
+    def approve(self, question):
+        """The checkout can move while the question is open, so what the user did not see in it is not approved."""
+        shown = [ITEM.fullmatch(line.strip()) for line in read_text(question).splitlines()]
+        known = [list(item.groups()) for item in shown if item] + (self.approved_lines() or [])
+        for line in self.lines:
+            if line not in known:
+                raise Stop(f'the question does not show this line of the list: {": ".join(line)}')
+        with open(self.approved_path(), 'w', encoding='utf-8') as file:
+            json.dump(self.lines, file, indent=1)
+
+    def show(self):
+        for line in self.lines:
+            print(': '.join(line))
+
+
+def repo_at(path):
+    if path != os.path.abspath(path) or not os.path.isdir(path):
+        raise Stop(f'write out the full path of the repo: {path}')
+    return os.path.realpath(path)
 
 
 def test_folders():
@@ -365,9 +421,9 @@ class TestRun:
     def new(cls, name, repo):
         if not re.fullmatch(r'[a-z0-9][a-z0-9_]{0,39}', name):
             raise Stop('a name is 1 to 40 of a-z, 0-9 and _')
-        if repo != os.path.abspath(repo) or not os.path.isdir(repo):
-            raise Stop(f'write out the full path of the repo: {repo}')
+        repo = repo_at(repo)
         how_to = HowTo(repo)
+        how_to.check_approved()
         test = cls(os.path.join(test_folders(), name))
         refuse_links(test.path)
         if not os.path.lexists(test.path):
@@ -397,6 +453,7 @@ class TestRun:
         test = cls(path)
         test.open()
         test.how_to = HowTo(test.record['repo'])
+        test.how_to.check_approved()
         if test.how_to.lines != test.record['list']:
             raise Stop('the how-to changed, press Open')
         return test
@@ -552,11 +609,14 @@ class TestRun:
             return bool(shown)
         return self.how_to.app == 'shared'
 
+    def refuse_extra(self, extra):
+        if extra and self.how_to.app in ('shared', 'none'):
+            raise Stop(f'`app: {self.how_to.app}` is never started or stopped, so --with changes nothing')
+
     def start(self, extra=()):
         self.refuse_data_of_another()
+        self.refuse_extra(extra)
         if self.how_to.app in ('shared', 'none'):
-            if extra:
-                raise Stop(f'`app: {self.how_to.app}` is never started or stopped, so --with changes nothing')
             self.check_data()
             print(f'nothing to start: `app: {self.how_to.app}`')
             return
@@ -684,7 +744,7 @@ class TestRun:
     def check_before(self):
         """Before a save or a put-back: the data must be orch's, and so must the app that runs. Does it run?"""
         if self.how_to.data == 'shared':
-            raise Stop('this is your own development data: orch never saves it or puts it back')
+            raise Stop('this is your own development data: orch never saves it, empties it or puts it back')
         if self.how_to.data == 'none':
             raise Stop('there is no data: `data: none`')
         self.refuse_data_of_another()
@@ -715,6 +775,18 @@ class TestRun:
         print('the clean set is saved')
 
     def refill(self):
+        self.replace_data(self.clean, 'the clean set is back')
+
+    def empty(self, extra=()):
+        """A first start. With `data: commands` there is none: `data remove` may take the clean set along."""
+        if self.how_to.data == 'commands':
+            raise Stop('`empty` is only for `data: folder`')
+        self.refuse_extra(extra)
+        self.replace_data(None, 'the test data is empty', extra)
+
+    def replace_data(self, source, done, extra=()):
+        """Stops the app, puts the source (None: nothing) in place of the test data and starts it. Always with a clean set, so
+        that what goes can come back."""
         runs = self.check_before()
         if not self.record['saved']:
             raise Stop('there is no clean set yet: save it first')
@@ -729,10 +801,10 @@ class TestRun:
             self.do('data put back')
         else:
             self.refuse_files_in_use()
-            self.replace(self.clean, self.files)
-        print('the clean set is back')
+            self.replace(source, self.files)
+        print(done)
         if own_app:
-            self.start()
+            self.start(extra)
 
     def refuse_files_in_use(self, besides=()):
         for pid, name, path in open_files():
@@ -740,10 +812,14 @@ class TestRun:
                 raise Stop(f'the test data is still in use by {name} ({pid}): close it first')
 
     def replace(self, source, target):
-        """Puts a copy of source in target's place. The copy is made beside it, so a broken one leaves target as it was."""
+        """Puts a copy of source (None: an empty folder) in target's place. The copy is made beside it, so a broken one leaves
+        target as it was."""
         new, old = beside(target)
         try:
-            shutil.copytree(source, new, symlinks=True, ignore=no_pipes)
+            if source is None:
+                os.mkdir(new)
+            else:
+                shutil.copytree(source, new, symlinks=True, ignore=no_pipes)
         except (OSError, shutil.Error) as err:
             if os.path.lexists(new):
                 delete(new)
@@ -854,8 +930,8 @@ class TestRun:
 
     def show(self):
         print(f'folder: {self.path}')
-        for key, value in self.how_to.lines:
-            print(f'{key}: {value}')
+        print(f'repo: {self.record["repo"]}')
+        self.how_to.show()
 
 
 def variable(text):
@@ -866,18 +942,27 @@ def variable(text):
 
 
 def run(args):
+    if args.command == 'approve':
+        how_to = HowTo(repo_at(args.repo))
+        how_to.approve(args.question)
+        how_to.show()
+        print(f'approved for {how_to.repo}')
+        return
     if args.command == 'new':
         test = TestRun.new(args.name, args.repo)
         test.make_data()
         print(f'folder: {test.path}')
         return
     test = TestRun.at(args.folder)
-    if args.command in ('start', 'restart'):
+    if args.command in STARTS_WITH:
         getattr(test, args.command)(args.extra)
     elif args.command == 'service':
         test.service(args.what, args.name)
     else:
         getattr(test, args.command)()
+
+
+STARTS_WITH = ('start', 'restart', 'empty')  # the commands that take --with
 
 
 class Parser(argparse.ArgumentParser):
@@ -892,13 +977,14 @@ def main():
     sys.stdout.reconfigure(errors='replace')
     parser = Parser(prog='orch-test-run', allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True, metavar='command')
-    new = commands.add_parser('new')
-    new.add_argument('name')
-    new.add_argument('--repo', required=True)
-    for name in ('start', 'stop', 'restart', 'save', 'refill', 'show', 'remove'):
+    for name, first in (('approve', 'question'), ('new', 'name')):
+        command = commands.add_parser(name)
+        command.add_argument(first)
+        command.add_argument('--repo', required=True)
+    for name in ('start', 'stop', 'restart', 'save', 'refill', 'empty', 'show', 'remove'):
         command = commands.add_parser(name)
         command.add_argument('folder')
-        if name in ('start', 'restart'):
+        if name in STARTS_WITH:
             command.add_argument('--with', dest='extra', action='append', type=variable, default=[], metavar='NAME=value')
     service = commands.add_parser('service')
     service.add_argument('what', choices=('up', 'down'))

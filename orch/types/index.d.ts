@@ -203,8 +203,8 @@ export type ButtonEffect = 'app' | 'data' | 'outside'
 /**
  * A button the opener made for the manual test, as it saved it. `about` is one sentence on what it does, and `case` the
  * start of the text of the case it is for (empty: none). `on` is the script a press runs; a switch also has `off`, and
- * `effect` says where what it does lives. `does` marks a button that restarts the app or fills the data again, as the
- * panel then has switches to change.
+ * `effect` says where what it does lives. `does` marks a button that restarts the app (`restart`), or that replaces the
+ * test data by the clean set or by nothing (`refill`), as the panel then has switches to change.
  */
 export type TestButton = {
   id: string

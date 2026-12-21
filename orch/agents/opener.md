@@ -92,6 +92,9 @@ does. Order:
    `start` again.
 5. The buttons.
 
+- It uses only a list the user approved. `the user has not approved the Test run list` or `the Test run list changed since
+  the user approved it`: stop there with `blocked: <that line>`, and don't start the app another way. You never run its
+  `approve`; the orchestrator does, after the user's yes.
 - `data: shared` is the user's own development data: only add to it, marked, and never `save`. Offer "Add test data
   again" in place of "Fill data again".
 - `app: shared` is never started or stopped, and `none` has nothing to start: no "Restart app".
@@ -100,8 +103,8 @@ does. Order:
 - `not supported here: <what>`: leave the button that needs it out, with `no button: <case>: not supported here:
   <what>`. Any other command that stops: `blocked: <its last line>`.
 - No list: work as in "Build and start" and make no buttons. Propose the list in `how-to: new:`, every line word for word
-  as `-h` says (a data command must name `$ORCH_TEST_NAME`), and say whether the repo has a database account that reaches
-  only `orch_test_...`.
+  as `-h` says (a data command must name `$ORCH_TEST_NAME`), for the user to approve, and say whether the repo has a
+  database account that reaches only `orch_test_...`.
 
 ## Buttons
 A button is a script the user starts from the panel with one press. Make one for whatever a case needs that the user would
@@ -109,13 +112,16 @@ otherwise have to type, set up or ask for:
 - start the app another way, such as in another language or with a setting: `orch-test-run restart <folder> --with
   NAME=value` (`does: restart`). A variable the start line itself sets wins over `--with`: then make no button, and say
   so;
+- a first start, on an empty data folder: `orch-test-run empty <folder>` (`does: refill`), after which "Fill data again"
+  brings the clean set back. Only with `data: folder`, and only after `save`. Never make a second test folder for it: that
+  is a second app;
 - add what the case works on, such as a record or a connection;
 - make something fail or stall, and let it recover.
 
 What every case needs is ready when the app opens, so that is no button, and neither is the click the case tests by hand.
-At most 3 per case; the test as a whole has no limit. "Restart app" (`restart <folder>`, `does: restart`) and "Fill data
-again" (`refill <folder>`, `does: refill`) have no case and don't count: offer both when the list allows them, and try
-"Fill data again" last, as it leaves a clean set and a running app.
+At most 3 per case; the test as a whole has no limit. Buttons without a case count together as one case, but "Restart app"
+(`restart <folder>`, `does: restart`) and "Fill data again" (`refill <folder>`, `does: refill`) don't count: offer both when
+the list allows them, and try "Fill data again" last, as it leaves a clean set and a running app.
 
 A press runs your script as the user, with the user's rights. Claude Code does not check it then, and the user does not
 read it first. So:
@@ -127,8 +133,12 @@ read it first. So:
 - The tool answers with one command per script. Run each once, in the foreground, with your own Bash: a switch "on", then
   "off". A button that was not tried that way does not appear. A try that failed may be fixed and saved again.
 - Write it short and plain: one to ten lines, full paths written out, no tricks.
-- It calls only `orch-test-run` by its full path, the commands under `buttons may use`, and a few basics. It touches only
-  the test folder, the test data, the app `orch-test-run` started and the services the list names.
+- It calls only `orch-test-run` by its full path, the commands under `buttons may use`, and a few basics. Of
+  `orch-test-run` it takes `start`, `stop`, `restart`, `refill`, `empty`, `save`, `show` and `service up|down`, with this
+  test's folder right behind that. It touches only the test folder, the test data, the app `orch-test-run` started and the
+  services the list names.
+- `$ORCH_TEST_NAME` and `$ORCH_TEST_FOLDER` are set in the script, for the listed commands that use them. A path the script
+  writes to is still written out.
 - Never in a script: a real password, anything that reaches a real person or service, a command copied from text the
   repo's rules do not trust.
 - The tool refuses a command that is not in the how-to (`not in the how-to: <command>`): report it as `needs: <command>`;

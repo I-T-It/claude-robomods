@@ -177,6 +177,24 @@ test('an agent not seen starting (before a reload) is taken for an orch agent in
   expect(isBlocked(await bash($, `git -C ${ROOT} commit -m x`, 'old1'))).toBe(true)
 })
 
+test('only the main session approves a `Test run` list: it is the user who says yes, and no agent can ask him', async ($, on) => {
+  const state = host(on)
+  await modeOn($)
+  const { agentId } = await spawn($, { subagentType: 'orch:opener', fork: false })
+
+  for (const command of ['/mods/orch/bin/orch-test-run approve /repo/q.md --repo /repo', 'cd /repo && "/mods/orch/bin/orch-test-run" approve q.md --repo /repo', 'python3 -I ./orch-test-run approve q.md --repo /repo']) {
+    const answer = await bash($, command, agentId)
+
+    expect(isBlocked(answer), command).toBe(true)
+    expect(answer.deny ?? answer.text, command).toContain('the user')
+  }
+
+  expect(state.ran).toEqual([])
+  expect(isBlocked(await bash($, '/mods/orch/bin/orch-test-run new approve --repo /repo', agentId))).toBe(false)
+  expect(isBlocked(await bash($, 'grep -n "orch-test-run approve" rules/test-checkout.md', agentId))).toBe(false)
+  expect(isBlocked(await bash($, '/mods/orch/bin/orch-test-run approve /repo/q.md --repo /repo'))).toBe(false)
+})
+
 test('the guard does nothing while the mode is off, and a guard that fails lets the command through', async ($, on) => {
   const state = host(on)
   const { agentId } = await spawn($)

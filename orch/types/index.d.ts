@@ -217,6 +217,19 @@ export type TestButton = {
   does: 'restart' | 'refill' | null
 }
 
+/**
+ * A button as the opener handed it over: `folder` is the test folder, `commit` the HEAD of the test checkout it was made
+ * for. The panel shows it only once `triedAt` is set, when the opener ran its script and that succeeded: for a switch the
+ * "on" (`isOnTried`) and then the "off".
+ */
+export type SavedButton = TestButton & { folder: string; commit: string; isOnTried: boolean; triedAt: number | null }
+
+/** What is kept of a button Claude Code refused, to tell a new version of it by. */
+export type ClosedButton = Pick<TestButton, 'id' | 'label' | 'case' | 'does'>
+
+/** The buttons of one test, in the order saved: `opener` is the id of the agent that makes them, `closed` those refused in its run. */
+export type ButtonSet = { opener: string; buttons: SavedButton[]; closed: ClosedButton[] }
+
 /** One finished run of a button's script: when it ended, whether it succeeded, and what it printed. */
 export type ButtonRun = { at: number; isOk: boolean; output: string }
 
@@ -252,6 +265,8 @@ declare module 'claude-code' {
       questionsSent: Record<string, string[]>
       /** The id of the question the Questions pane shows; null before one was opened. */
       questionAt: string | null
+      /** The buttons of the test the last opener prepared, by repo root; the store key `buttons:<root>` keeps them across sessions. */
+      buttons: Record<string, ButtonSet>
       /** The load of the module that claimed the session last (its `session.start`); an older load that sees another id stops its timers. */
       loadId: string
     }

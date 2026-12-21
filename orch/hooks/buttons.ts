@@ -392,7 +392,7 @@ export function scriptRefusalsOf(script: string, limits: ScriptLimits): string[]
 }
 
 /** Whether a case's text starts with `name`, up to the end of a word or number: "Case 2" is not the start of "Case 23" or "Case 2.1". */
-function isCaseNamed(text: string, name: string): boolean {
+export function isCaseNamed(text: string, name: string): boolean {
   const flat = (value: string): string => value.trim().replace(/\s+/g, ' ').toLowerCase()
   const start = flat(name).replace(/[^\p{L}\p{N}]+$/u, '')
 

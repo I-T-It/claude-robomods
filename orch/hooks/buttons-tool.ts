@@ -1,0 +1,147 @@
+/**
+ * The tool the opener hands the test buttons over with, as pure functions: its spec (`BUTTON_TOOL`), the button in a call
+ * (`handedOver`), where its scripts go and the command that tries one (`scriptPathOf`, `tryCommandOf`), and what a try and
+ * a refusal do to a button (`afterTry`, `isClosedBy`). What a script may call is in buttons.ts.
+ */
+
+import type { ButtonSet, ClosedButton, SavedButton, TestButton } from '../types'
+import { isCaseNamed } from './buttons'
+
+/** The tool the opener calls; the model sees it as `mcp__orch__test_button`. */
+export const BUTTON_TOOL = {
+  name: 'test_button',
+  description:
+    'Orchestrator mode, for orch:opener only: saves a script as a button in the Orchestrator panel, for a case where something has to happen during ' +
+    "the user's manual test. The answer gives one exact command per script. Run it once with Bash, in the foreground; for a switch first the \"on\", then " +
+    'the "off". Only a button whose scripts ran that way and succeeded appears in the panel. A press later runs the script as the user, and nothing checks ' +
+    'it then. When Claude Code refuses this call or a try, the button and its case are closed: do not try it another way, report it.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      folder: { type: 'string', description: 'The test folder, as `orch-test-run new` printed it.' },
+      id: { type: 'string', description: 'A short name, 1 to 40 of a-z, 0-9 and -. Saving the same id again replaces the button.' },
+      label: { type: 'string', description: 'The text on the button, up to 24 characters.' },
+      about: { type: 'string', description: 'One sentence on what a press does.' },
+      case: { type: 'string', description: "The start of the case's text, such as `Case 2`; empty for a button that belongs to no case." },
+      on: { type: 'string', description: 'The bash script a press runs, from the repo root with `bash -euo pipefail`. For a switch, the script that turns it on.' },
+      off: { type: 'string', description: 'Only for a switch: the script that turns it off.' },
+      effect: {
+        type: 'string',
+        enum: ['app', 'data', 'outside'],
+        description: "Only for a switch, and needed there: where its effect lives. app: in the app's memory; data: in the test data; outside: in something else, such as a test service.",
+      },
+      does: { type: 'string', enum: ['restart', 'refill'], description: 'Only for a button that restarts the app or fills the test data again.' },
+    },
+    required: ['folder', 'id', 'label', 'about', 'case', 'on'],
+  },
+} as const
+
+/** The most buttons one test may have. */
+export const MAX_BUTTONS = 8
+
+const FIELDS = ['folder', 'id', 'label', 'about', 'case', 'on', 'off', 'effect', 'does'] as const
+const isOneLine = (text: string): boolean => text !== '' && !/\p{Cc}/u.test(text)
+
+/** The test folder and the button in a call of the tool, and what is wrong with them. What is missing or no text reads as empty. */
+export function handedOver(input: Readonly<Record<string, unknown>>): { folder: string; button: TestButton; problems: string[] } {
+  const given = (field: (typeof FIELDS)[number]): string => (typeof input[field] === 'string' ? input[field] : '')
+  const problems = FIELDS.filter(field => input[field] != null && typeof input[field] !== 'string').map(field => `${field}: a text`)
+  const [id, label, about, caseName] = [given('id').trim(), given('label').trim(), given('about').trim(), given('case').trim()]
+  const effect = (['app', 'data', 'outside'] as const).find(known => known === given('effect')) ?? null
+  const does = (['restart', 'refill'] as const).find(known => known === given('does')) ?? null
+  const off = given('off') === '' ? null : given('off')
+
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id)) {
+    problems.push('id: 1 to 40 of a-z, 0-9 and -, not starting with -')
+  }
+
+  if (!isOneLine(label) || [...label].length > 24) {
+    problems.push('label: 1 to 24 characters on one line')
+  }
+
+  if (!isOneLine(about)) {
+    problems.push('about: one sentence on what a press does, on one line')
+  }
+
+  if (caseName !== '' && !isOneLine(caseName)) {
+    problems.push("case: the start of the case's text on one line, or empty")
+  }
+
+  if ((off === null) !== (effect === null) || (effect === null && given('effect') !== '')) {
+    problems.push('effect: a switch has both an "off" script and an effect (app, data or outside), any other button has neither')
+  }
+
+  if (does === null && given('does') !== '') {
+    problems.push('does: restart, refill or left out')
+  }
+
+  return { folder: given('folder'), button: { id, label, about, case: caseName, on: given('on'), off, effect, does }, problems }
+}
+
+/** Where the scripts of the buttons go; `.ai/orchestrator/` git-ignores itself. */
+export const buttonsDirOf = (root: string): string => `${root}/.ai/orchestrator/buttons`
+
+/** Every file a button with this id can have. */
+export const scriptPathsOf = (root: string, id: string): string[] => ['sh', 'off.sh', 'cleanup.sh'].map(ending => `${buttonsDirOf(root)}/${id}.${ending}`)
+
+/** The file of one script of a button. The "off" of a switch with an effect outside the app and its data is also what cleans up after the test. */
+export function scriptPathOf(root: string, button: Pick<TestButton, 'id' | 'effect'>, which: 'on' | 'off'): string {
+  return `${buttonsDirOf(root)}/${button.id}.${which === 'on' ? 'sh' : button.effect === 'outside' ? 'cleanup.sh' : 'off.sh'}`
+}
+
+const quoted = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`)
+
+const runCommandOf = (path: string): string => `bash -euo pipefail ${quoted(path)}`
+
+/** The one command that counts as the try of a script: it runs the file as a press runs its text, from the repo root. */
+export const tryCommandOf = (root: string, path: string): string => `cd ${quoted(root)} && ${runCommandOf(path)}`
+
+/** Whether a Bash command is that try. Claude Code takes the `cd` off when the shell is already in that folder, so a hook sees it without. */
+export const isTryOf = (command: string, root: string, path: string): boolean => [tryCommandOf(root, path), runCommandOf(path)].includes(command.trim())
+
+/** The commands under `buttons may use` in what `orch-test-run show` prints; none when the list has no such line. */
+export function usesOf(shown: string): string[] {
+  const line = shown.split('\n').find(text => text.startsWith('buttons may use: ')) ?? ''
+
+  return [...line.matchAll(/(`+)(?!`)(.+?)(?<!`)\1(?!`)/g)].map(match => (match[2] ?? '').trim())
+}
+
+/**
+ * The button after a try of one of its scripts: `at` is when it ended, null when it does not count. The last run decides,
+ * and the "off" counts only behind an "on", so a switch that is a button was left off.
+ */
+export function afterTry(button: SavedButton, which: 'on' | 'off', at: number | null): SavedButton {
+  return which === 'on'
+    ? { ...button, isOnTried: at !== null, triedAt: button.off === null ? at : null }
+    : { ...button, triedAt: button.isOnTried ? at : null }
+}
+
+/**
+ * Whether the refusal of one button closes another: the same button (its id or its label), or one of the same case. The
+ * buttons without a case are no case together, so there it is the one that does the same (`does`).
+ */
+export function isClosedBy(refused: ClosedButton, button: ClosedButton): boolean {
+  const isSameCase = isCaseNamed(refused.case, button.case) || isCaseNamed(button.case, refused.case)
+  const doesSame = refused.does !== null && refused.does === button.does && refused.case === '' && button.case === ''
+
+  return refused.id === button.id || refused.label === button.label || isSameCase || doesSame
+}
+
+const isText = (value: unknown): boolean => typeof value === 'string'
+
+function isSavedButton(item: Partial<Record<keyof SavedButton, unknown>> | null): boolean {
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    [item.id, item.label, item.about, item.case, item.on, item.folder, item.commit].every(isText) &&
+    [item.off, item.effect, item.does].every(value => value === null || isText(value)) &&
+    (item.triedAt === null || typeof item.triedAt === 'number')
+  )
+}
+
+/** The buttons in what the store held, without what is no button; null when it is no set of buttons. */
+export function buttonSetOf(value: unknown): ButtonSet | null {
+  const set = value as ButtonSet | null | undefined
+
+  return typeof set?.opener === 'string' && Array.isArray(set.buttons) && Array.isArray(set.closed) ? { ...set, buttons: set.buttons.filter(isSavedButton) } : null
+}

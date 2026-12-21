@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, Candidate, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SeenBlock, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonSet, Candidate, ClosedButton, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -16,6 +16,21 @@ import {
   withCarried,
 } from './accepted'
 import type { AcceptKind } from './accepted'
+import { scriptRefusalsOf } from './buttons'
+import {
+  afterTry,
+  BUTTON_TOOL,
+  buttonsDirOf,
+  buttonSetOf,
+  handedOver,
+  isClosedBy,
+  isTryOf,
+  MAX_BUTTONS,
+  scriptPathOf,
+  scriptPathsOf,
+  tryCommandOf,
+  usesOf,
+} from './buttons-tool'
 import { candidatesOf, isOwnDispatch, nudgeText, recordBrief, withoutInstructionBlocks } from './candidates'
 import {
   AGENTS_PROMPT,
@@ -138,6 +153,7 @@ const carried = atom({ plugin: 'orch', key: 'carried' } as const, {})
 const questionPicks = atom({ plugin: 'orch', key: 'questionPicks' } as const, {})
 const questionsSent = atom({ plugin: 'orch', key: 'questionsSent' } as const, {})
 const questionAt = atom({ plugin: 'orch', key: 'questionAt' } as const, null)
+const buttons = atom({ plugin: 'orch', key: 'buttons' } as const, {})
 const loadId = atom({ plugin: 'orch', key: 'loadId' } as const, '')
 
 /**
@@ -160,6 +176,7 @@ const AGENTS_EVERY_MS = 5_000
 const TURN_REFRESH_GAP_MS = 10_000
 const GH_TIMEOUT_MS = 20_000
 const PATCH_TIMEOUT_MS = 20_000
+const SHOW_TIMEOUT_MS = 10_000
 const LIVE = new Set(['pending', 'running', 'waiting'])
 /** How long Stop reads "Confirm stop", and how long the "Add mark?" question stays, before the plain button is back. */
 const STOP_CONFIRM_MS = 3_000
@@ -1593,7 +1610,7 @@ async function turnOn($: EngineInterface): Promise<void> {
   await update($, isOn, () => true)
   startTimers($)
   await $.ui.open({ id: PANE, title: PANE_TITLE })
-  await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadUpNextFolded($), loadAccepts($)])
+  await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadUpNextFolded($), loadAccepts($), loadButtons($)])
 }
 
 async function turnOff($: EngineInterface): Promise<void> {
@@ -1756,6 +1773,221 @@ async function rememberAgentHome($: EngineInterface, agentId: string, home: Agen
   })
 }
 
+/**
+ * The opener's calls under way that save or try a button, by tool call id. A refusal by a permission rule and one by auto
+ * mode both answer the call with an error, as a command that fails does; but only a call Claude Code lets through raises
+ * `tool.run`, which sets `hasRun`. `isSavedText`: at that moment the file still held the script as it was saved.
+ */
+const openerCalls = new Map<string, OpenerCall>()
+type OpenerCall = { hasRun: boolean; isSavedText: boolean; file?: Try['file'] }
+
+/** One script of a button that the opener's Bash command tries. */
+type Try = { root: string; set: ButtonSet; button: SavedButton; which: 'on' | 'off'; file: { path: string; text: string } }
+
+/** A new opener starts a new test: the buttons of the one before go. Their files stay, as its cleanup files are still to be run. */
+async function startButtons($: EngineInterface, opener: string): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    await update($, buttons, current => ({ ...current, [root]: { opener, buttons: [], closed: [] } }))
+    await storeButtons($, root)
+  }
+}
+
+/** Reads the buttons of this repo's test from the store, for a new session; what the session already has stays. */
+async function loadButtons($: EngineInterface): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    const kept = buttonSetOf(await $.store.get(`buttons:${root}`).catch(() => null))
+
+    await update($, buttons, current => (kept === null || current[root] !== undefined ? current : { ...current, [root]: kept }))
+  }
+}
+
+async function storeButtons($: EngineInterface, root: string): Promise<void> {
+  try {
+    await $.store.set(`buttons:${root}`, (await read($, buttons))[root])
+  } catch {
+    $.ui.toast('orch: could not remember the test buttons for the next session')
+  }
+}
+
+/** The buttons an agent makes and the repo they are for: null for every agent but the last opener, and for the main session. */
+async function buttonsOfOpener($: EngineInterface, agentId: string | undefined): Promise<{ root: string; set: ButtonSet } | null> {
+  const [root, set] = Object.entries(await read($, buttons)).find(([, { opener }]) => opener === agentId) ?? []
+
+  return root === undefined || set === undefined ? null : { root, set }
+}
+
+/** Changes the buttons of an opener, unless a newer one started meanwhile. */
+async function changeButtons($: EngineInterface, root: string, opener: string, change: (set: ButtonSet) => ButtonSet): Promise<void> {
+  await update($, buttons, current => {
+    const set = current[root]
+
+    return set?.opener === opener ? { ...current, [root]: change(set) } : current
+  })
+  await storeButtons($, root)
+}
+
+async function removeScripts($: EngineInterface, root: string, buttonId: string): Promise<void> {
+  for (const path of scriptPathsOf(root, buttonId)) {
+    await $.fs.remove(path).catch(() => undefined)
+  }
+}
+
+/** Writes the scripts of a button in the place of any it had. Throws when that fails, or when a link would lead the write elsewhere. */
+async function writeScripts($: EngineInterface, root: string, button: TestButton): Promise<void> {
+  const folder = buttonsDirOf(root)
+
+  if ((await $.fs.stat(folder).catch(() => null))?.isLink === true) {
+    throw new Error(`${folder} is a link`)
+  }
+
+  await removeScripts($, root, button.id)
+
+  for (const which of ['on', 'off'] as const) {
+    const text = button[which]
+    const path = scriptPathOf(root, button, which)
+
+    // Only a file that is not there: a write like that follows no link at the path.
+    if (text !== null && !(await $.fs.write(path, text, { ifVersion: 0 })).isSet) {
+      throw new Error(`${path} is still there`)
+    }
+  }
+}
+
+/** Serves `test_button`: checks the button the opener hands over, saves its scripts and says how to try them. */
+async function saveButton($: EngineInterface, agentId: string | undefined, input: Readonly<Record<string, unknown>>): Promise<{ result: string } | { deny: string }> {
+  const own = await buttonsOfOpener($, agentId)
+
+  if (own === null) {
+    return { deny: 'Only the orch:opener that prepares the test under way may save a button.' }
+  }
+
+  const { root, set } = own
+  const { folder, button, problems } = handedOver(input)
+
+  if (set.closed.some(refused => isClosedBy(refused, button))) {
+    return { deny: `Not saved: this button or its case was refused by Claude Code before, so it stays closed for this test. ${reportOf(button)}` }
+  }
+
+  if (problems.length > 0) {
+    return { deny: `Not saved:\n${problems.join('\n')}` }
+  }
+
+  if (set.buttons.filter(({ id }) => id !== button.id).length >= MAX_BUTTONS) {
+    return { deny: `Not saved: a test has at most ${MAX_BUTTONS} buttons.` }
+  }
+
+  // `show` also checks the folder and the how-to's list, and stops when that list changed since the folder was made.
+  const testRun = `${$.plugin.root}/bin/orch-test-run`
+  const shown = await $.process.run([testRun, 'show', folder], { cwd: root, timeoutMs: SHOW_TIMEOUT_MS }).catch(() => null)
+
+  if (shown === null || shown.exitCode !== 0 || !shown.stdout.startsWith(`folder: ${folder}\n`)) {
+    return { deny: `Not saved: ${shown?.stderr.trim().split('\n').at(-1) || `no answer from orch-test-run show ${folder}`}` }
+  }
+
+  const limits = { folder, testRun, uses: usesOf(shown.stdout) }
+  const refusals = (['on', 'off'] as const).flatMap(which => (button[which] === null ? [] : scriptRefusalsOf(button[which], limits).map(why => `${which}: ${why}`)))
+
+  if (refusals.length > 0) {
+    return { deny: `Not saved:\n${refusals.join('\n')}` }
+  }
+
+  // The try runs a file, so a permission rule on a command in that file would not see it there: the rules get the text here.
+  for (const which of ['on', 'off'] as const) {
+    const verdict = button[which] === null ? null : await $.tool.check({ tool: 'Bash', input: { command: button[which] } })
+
+    if (verdict?.decision === 'deny') {
+      return { deny: `Not saved: ${which}: ${verdict.reason ?? 'denied by a permission rule'}\n${await closeButton($, own, button)}` }
+    }
+  }
+
+  const head = await $.process.run(['git', 'rev-parse', 'HEAD'], { cwd: root }).catch(() => null)
+
+  if (head === null || head.exitCode !== 0) {
+    return { deny: 'Not saved: cannot read the commit of the test checkout.' }
+  }
+
+  try {
+    await writeScripts($, root, button)
+  } catch (error) {
+    return { deny: `Not saved: ${error instanceof Error ? error.message : String(error)}` }
+  }
+
+  const saved: SavedButton = { ...button, folder, commit: head.stdout.trim(), isOnTried: false, triedAt: null }
+
+  await changeButtons($, root, set.opener, current => ({
+    ...current,
+    buttons: current.buttons.some(({ id }) => id === saved.id) ? current.buttons.map(other => (other.id === saved.id ? saved : other)) : [...current.buttons, saved],
+  }))
+
+  const commands = (['on', 'off'] as const).filter(which => button[which] !== null).map(which => tryCommandOf(root, scriptPathOf(root, button, which)))
+
+  return { result: `Saved, but not a button yet. Run exactly this with Bash, once and in the foreground:\n${commands.join('\nand when that succeeded:\n')}` }
+}
+
+/** What the opener puts in its report for a button Claude Code refused. */
+const reportOf = (button: ClosedButton): string => `Do not try it another way. Report "no button: ${button.case || button.label}: refused"; the step stays a text step for the user.`
+
+/** Closes a button Claude Code refused, with its case: every button of that case goes, and `saveButton` takes no new one. */
+async function closeButton($: EngineInterface, { root, set }: { root: string; set: ButtonSet }, { id, label, case: caseName, does }: ClosedButton): Promise<string> {
+  const refused = { id, label, case: caseName, does }
+
+  await changeButtons($, root, set.opener, current => ({
+    ...current,
+    buttons: current.buttons.filter(button => !isClosedBy(refused, button)),
+    closed: [...current.closed, refused],
+  }))
+
+  // Only a saved button has files, and only its id is known to be a file name. A cleanup file left there would be run later.
+  if (set.buttons.some(button => button.id === id)) {
+    await removeScripts($, root, id)
+  }
+
+  return `orch: Claude Code refused this, so the button "${label}" and its case are closed for this test. ${reportOf(refused)}`
+}
+
+/** The script a Bash command tries: the exact command `saveButton` gave the opener for it, and no other. */
+async function tryOf($: EngineInterface, agentId: string | undefined, command: string): Promise<Try | null> {
+  const own = await buttonsOfOpener($, agentId)
+
+  if (own === null) {
+    return null
+  }
+
+  const tries = own.set.buttons.flatMap(button =>
+    (['on', 'off'] as const).map(which => ({ ...own, button, which, file: { path: scriptPathOf(own.root, button, which), text: button[which] ?? '' } })),
+  )
+
+  return tries.find(({ button, which, file }) => button[which] !== null && isTryOf(command, own.root, file.path)) ?? null
+}
+
+/** Notes a try that ran, and says what it came to. A failed one may be repeated, or the button saved anew. */
+async function recordTry($: EngineInterface, { root, set, button, which }: Try, failure: string | null): Promise<string> {
+  const at = failure === null ? await $.clock.now() : null
+  const tried = afterTry(button, which, at)
+
+  // The button may have been saved anew while this one ran.
+  await changeButtons($, root, set.opener, current => ({
+    ...current,
+    buttons: current.buttons.map(other => (other.id === button.id && other.on === button.on && other.off === button.off ? tried : other)),
+  }))
+
+  if (failure !== null) {
+    return `orch: this does not count as a try of "${button.label}": ${failure}.`
+  }
+
+  if (tried.triedAt !== null) {
+    return `orch: "${button.label}" is a button now.`
+  }
+
+  return which === 'on'
+    ? `orch: the "on" of "${button.label}" counts. Now its "off": ${tryCommandOf(root, scriptPathOf(root, button, 'off'))}`
+    : `orch: this does not count as a try of "${button.label}": try its "on" first, then its "off".`
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     // A claim that cannot be written leaves an older load running, as before.
@@ -1766,6 +1998,7 @@ export const register: Register = on => {
       argumentHint: '[off|stop|continue|agents <N|edge>|panel|plan [path]|refresh]',
     })
     await $.tool.register(PLAN_TOOL)
+    await $.tool.register(BUTTON_TOOL)
 
     // A reload drops the timer of a plan pane that stayed open, and a view it kept can be from before plans had versions.
     if ((await $.ui.panes().catch(() => [])).some(pane => pane.id === PLAN_PANE)) {
@@ -1786,6 +2019,7 @@ export const register: Register = on => {
       background(refreshAgents($))
       void loadUpNextFolded($)
       void loadAccepts($)
+      void loadButtons($)
     }
 
     return next(e)
@@ -1970,6 +2204,10 @@ export const register: Register = on => {
         cwd: e.cwd ?? parent?.cwd ?? null,
         isWorktree: isIsolated || (parent?.isWorktree ?? false),
       })
+
+      if (e.subagentType === 'orch:opener') {
+        await startButtons($, started.agentId)
+      }
     }
 
     return started
@@ -2023,6 +2261,75 @@ export const register: Register = on => {
     return withContext(await next(e), warning)
   })
 
+  // The opener hands over the buttons of the test. The tool answers at `tool.run`, behind the permission check, so that
+  // check sees the whole script; this hook only closes the button when it refuses.
+  on('tool.call', { tool: 'mcp__orch__test_button' }, async ($, e, next) => {
+    const own = await buttonsOfOpener($, e.agentId)
+
+    if (own === null) {
+      return next(e)
+    }
+
+    const call: OpenerCall = { hasRun: false, isSavedText: false }
+
+    openerCalls.set(e.tool_use_id, call)
+
+    const answer = await next(e).finally(() => openerCalls.delete(e.tool_use_id))
+
+    return call.hasRun ? answer : withContext(answer, await closeButton($, own, handedOver(e as unknown as Record<string, unknown>).button))
+  })
+
+  on('tool.run', { tool: 'mcp__orch__test_button' }, async ($, e) => {
+    const call = openerCalls.get(e.tool_use_id)
+
+    if (call !== undefined) {
+      call.hasRun = true
+    }
+
+    return saveButton($, e.agentId, e as unknown as Record<string, unknown>)
+  })
+
+  // The opener tries each script once with its own Bash, under the normal permission check. A press later has no such
+  // check, so a script that was refused here, or did not succeed as it was saved, is no button.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const tried = e.tool === 'Bash' ? await tryOf($, e.agentId, e.command) : null
+
+    if (tried === null) {
+      return next(e)
+    }
+
+    const call: OpenerCall = { hasRun: false, isSavedText: false, file: tried.file }
+
+    openerCalls.set(e.tool_use_id, call)
+
+    const answer = await next(e).finally(() => openerCalls.delete(e.tool_use_id))
+
+    if (!call.hasRun) {
+      return withContext(answer, await closeButton($, tried, tried.button))
+    }
+
+    const { backgroundTaskId, interrupted } = (answer.isError === true ? {} : (answer.result ?? {})) as { backgroundTaskId?: string; interrupted?: boolean }
+    const failure = !call.isSavedText
+      ? `${tried.file.path} changed since it was saved; save the button again`
+      : backgroundTaskId !== undefined
+        ? 'it ran in the background'
+        : answer.deny !== undefined || answer.isError === true || interrupted === true
+          ? 'it failed'
+          : null
+
+    return withContext(answer, await recordTry($, tried, failure))
+  })
+
+  on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
+    const call = openerCalls.get(e.tool_use_id)
+
+    if (call?.file !== undefined) {
+      call.hasRun = true
+      call.isSavedText = (await readText($, call.file.path)) === call.file.text
+    }
+
+    return next(e)
+  })
 
   // The orchestrator opens a feature plan in the Plan pane with this tool.
   on('tool.call', { tool: 'mcp__orch__open_plan' }, async ($, e) => {

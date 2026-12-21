@@ -29,7 +29,7 @@ PRs: #588@6e85867ab12c, #590@5667ccf9d01a
 
 **Test group** (and Open on a group on the test checkout) sends `Group "<title>": test the group: ...`. In this turn:
 1. The test checkout does not hold the group's combination: put it there. When a PR's head moved off the head the `PRs:` line names, rebuild first. A combination with no clicker pass yet: dispatch the clicker and end the turn; the rest waits for its pass.
-2. Then as for Open: one `orch:opener` with every case of the group, the combination SHA, the marker and the PIDs of the `App open` item.
+2. Then as for Open: one `orch:opener` with every case of the group, the combination SHA, the marker and the test folder (or PIDs) of the `App open` item. The case numbers run on across the PRs of the group, so a button finds its case.
 
 **Accept group** sends `Group "<title>": PRs #<n> at <sha12>, ...: tested together and work as intended; mark them ready.`, every PR at the head it had in the combination. Act on each as on `tested and works as intended at <sha12>` for that PR and head.
 - From there each PR follows the usual pipeline in the group's order: code review, then `orch-merge` once CI is green at that head.

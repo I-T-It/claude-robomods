@@ -48,16 +48,37 @@ describe('compaction reminder', () => {
 })
 
 describe('stop and continue notes', () => {
-  test('the stop note names the rules file, the three steps and the mod folder, and tells the model to dispatch nothing', () => {
-    const text = stopContextOf(ROOT)
+  for (const [isNow, command] of [
+    [false, '/orch stop'],
+    [true, '/orch stop now'],
+  ] as const) {
+    test(`the ${command} note names its command, the rules file and the mod folder, and what both stops do`, () => {
+      const text = stopContextOf(ROOT, isNow)
 
-    expect(text).toContain(`<mod> is ${ROOT}`)
-    expect(text).toContain(`${ROOT}/rules/orch.md`)
-    expect(text).toContain('push what is green and stop')
-    expect(text).toContain('delete the edge check-in and resume crons that state.md lists')
-    expect(text).toContain('full handover')
-    expect(text).toContain('safe to quit')
-    expect(text).toContain('Dispatch nothing new')
+      expect(text).toContain(`The user ran ${command}.`)
+      expect(text).toContain(`<mod> is ${ROOT}`)
+      expect(text).toContain(`"/orch stop", in ${ROOT}/rules/orch.md`)
+      expect(text).toContain('delete the edge check-in and resume crons that state.md lists')
+      expect(text).toContain('full handover')
+      expect(text).toContain('keep every worktree with unpushed work and name it to the user')
+      expect(text).toContain('safe to quit')
+      expect(text).toContain('Dispatch nothing new')
+    })
+  }
+
+  test('the stop note lets the running agents finish their jobs and stops none', () => {
+    const text = stopContextOf(ROOT, false)
+
+    expect(text).toContain('let every running agent finish the job it started and wait for its report')
+    expect(text).not.toContain('TaskStop')
+  })
+
+  test('the stop now note stops the running agents without waiting and records what is pushed from git and gh', () => {
+    const text = stopContextOf(ROOT, true)
+
+    expect(text).toContain('TaskStop every running agent without waiting for a reply')
+    expect(text).toContain('record from git and gh what is pushed and what is unpushed in which worktree')
+    expect(text).not.toContain('finish the job')
   })
 
   test('the continue note names the rules file and the steps in order', () => {

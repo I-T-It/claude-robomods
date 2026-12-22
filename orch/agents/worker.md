@@ -21,7 +21,7 @@ When the brief says to take over a PR (its own agent can't be resumed), it names
 1. Try `EnterWorktree` with `path` set to `<wt>`. If it works, you are in the worktree: work as usual.
 2. If it is refused, for whatever reason (one session was told "cwd is the repo root"), don't retry and don't look for another way in. Work in `<wt>` without entering it, by absolute paths:
    - Read, Edit and Write with absolute paths under `<wt>`.
-   - Every git command is `git -C <wt> ...`, never bare: your directory is the repo root, the user's test checkout. Start with `git -C <wt> pull --ff-only origin <branch>`, since a merger may have pushed since.
+   - Every git command is `git -C <wt> ...`, never bare: your directory is the repo root, the user's test checkout. Start with `git -C <wt> pull --ff-only origin <branch>`, since a merger may have pushed since (skip it for a branch origin does not have).
    - A build or test command that must run in the worktree is one Bash command, `cd <wt> && <command>`: the shell does not stay there for the next call.
    - The gate: `${CLAUDE_PLUGIN_ROOT}/bin/orch-gate <n> --head "$(git -C <wt> rev-parse HEAD)"`. Without `--head` it checks HEAD of the root instead of your commits, and can say `gate clean` for commits it never looked at.
    - Push with `git -C <wt> push origin HEAD:<branch>`.

@@ -25,6 +25,7 @@ import {
   continueContextOf,
   ON_PROMPT,
   rulesContextOf,
+  STOP_NOW_PROMPT,
   STOP_PROMPT,
   stopContextOf,
 } from './context'
@@ -1762,8 +1763,8 @@ export const register: Register = on => {
     await update($, loadId, () => LOAD_ID).catch(() => undefined)
     await $.command.register({
       name: 'orch',
-      description: 'Orchestrator mode: /orch turns it on, /orch off, /orch stop, /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh',
-      argumentHint: '[off|stop|continue|agents <N|edge>|panel|plan [path]|refresh]',
+      description: 'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh',
+      argumentHint: '[off|stop [now]|continue|agents <N|edge>|panel|plan [path]|refresh]',
     })
     await $.tool.register(PLAN_TOOL)
 
@@ -1825,17 +1826,24 @@ export const register: Register = on => {
       return { text: arg === 'panel' ? 'Panel opened.' : 'Panel refreshed.' }
     }
 
-    // Stopping leaves the mode on: the model does the work (agents told to push, state.md written) and says when to quit.
-    if (arg === 'stop') {
+    // Stopping leaves the mode on: the model does the work (agents awaited, or stopped with `now`; state.md written) and
+    // says when to quit.
+    const stopArg = /^stop(\s+now)?$/.exec(arg)
+
+    if (stopArg !== null) {
       if (!(await isModeOn($))) {
         return { text: 'Orchestrator mode is off, so there is nothing to stop. /orch continue picks the saved work up.' }
       }
 
-      startCommandTurn($, '/orch stop', STOP_PROMPT)
+      const isNow = stopArg[1] !== undefined
+
+      startCommandTurn($, isNow ? '/orch stop now' : '/orch stop', isNow ? STOP_NOW_PROMPT : STOP_PROMPT)
 
       return {
-        text: 'Stopping: the agents push what is green, then state.md becomes a full handover. I say when it is safe to quit.',
-        context: [stopContextOf($.plugin.root)],
+        text: isNow
+          ? 'Stopping now: the agents are stopped as they are, and state.md records what is pushed and what is not. I say when it is safe to quit.'
+          : 'Stopping: the agents finish their jobs, then state.md becomes a full handover. I say when it is safe to quit.',
+        context: [stopContextOf($.plugin.root, isNow)],
       }
     }
 
@@ -1876,7 +1884,7 @@ export const register: Register = on => {
 
     if (arg !== '' && arg !== 'on') {
       return {
-        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop, /orch continue, /orch agents <N|edge>, /orch panel, /orch plan or /orch refresh.`,
+        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan or /orch refresh.`,
       }
     }
 

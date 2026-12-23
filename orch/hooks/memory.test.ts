@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { memoryStartOf, migrationsContextOf, newerContextOf, tidiedToast, tidyContextOf, uncopiedContextOf } from './memory'
+import { lateContextOf, memoryStartOf, migrationsContextOf, newerContextOf, tidiedToast, tidyContextOf, uncopiedContextOf } from './memory'
 
 const ROOT = '/home/me/.claude/mods/orch'
 
@@ -37,10 +37,13 @@ describe('what orch-memory start answers', () => {
     })
   })
 
-  test('a check that did not run says why: no python3, a crash, or no answer in time', () => {
+  test('a check that failed says why: no python3, or a crash', () => {
     expect(memoryStartOf({ exitCode: 1, stdout: '', stderr: 'not supported here: python3\nmore' })).toEqual({ kind: 'failed', why: 'not supported here: python3' })
     expect(memoryStartOf({ exitCode: 1, stdout: '', stderr: '' })).toEqual({ kind: 'failed', why: 'no reason given' })
-    expect(memoryStartOf(null)).toEqual({ kind: 'failed', why: 'no answer in time' })
+  })
+
+  test('no answer in time is no proof that the files are in order', () => {
+    expect(memoryStartOf(null)).toEqual({ kind: 'late' })
   })
 
   test('other output is ignored', () => {
@@ -71,6 +74,13 @@ describe('what the model is told', () => {
     expect(text).toContain('0099-later')
     expect(text).toContain('Change nothing in .ai/orchestrator/')
     expect(text).toContain('claude plugin')
+  })
+
+  test('a check that took too long: run it yourself, before you read the files', () => {
+    const text = lateContextOf(ROOT, '/repo')
+
+    expect(text).toContain(`${ROOT}/bin/orch-memory start /repo`)
+    expect(text).toContain('Before the sweep')
   })
 
   test('/orch tidy names its steps', () => {

@@ -110,8 +110,8 @@ function host(
     patchIds?: Record<string, string>
     /** Each agent's own conversation `$.session.messages({ agentId })` answers, by agent id; an agent left out is denied. */
     messages?: Record<string, unknown[]>
-    /** What `orch-memory` answers: its stdout, or its whole answer; `never` for one that hangs. Default: nothing to say. */
-    memory?: string | { exitCode: number; stdout: string; stderr: string } | 'never'
+    /** What `orch-memory` answers: its stdout, or its whole answer; `never` for one that hangs, `late` for one stopped at its time limit. Default: nothing to say. */
+    memory?: string | { exitCode: number; stdout: string; stderr: string } | 'never' | 'late'
     /** The modification time `$.fs.stat` answers for a file of `files`, by absolute path; any other path is missing. */
     stats?: Record<string, number>
   } = {},
@@ -239,6 +239,10 @@ function host(
     options.onRun?.(command)
 
     if (command.includes('orch-memory')) {
+      if (options.memory === 'late') {
+        throw new Error('timed out')
+      }
+
       if (options.memory === 'never') {
         return new Promise<never>(() => undefined)
       }
@@ -557,15 +561,27 @@ test('a check of the files that fails or crashes leaves the start as it is, and 
   expect(toasts).toEqual([expect.stringContaining('not supported here: python3')])
 })
 
+test('a check of the files that takes too long is left to the model, and the start goes on', async ($, on) => {
+  const prompts: { text: string; asUser: boolean }[] = []
+  const clock = host(on, { prompts, memory: 'late' })
+
+  const started = await $.command.run(orch(''))
+  await clock.advance(1)
+
+  expect(started.context).toHaveLength(2)
+  expect(started.context?.[1]).toContain('/bin/orch-memory start /repo')
+  expect(prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('Orchestrator mode')])
+})
+
 test('a compaction tidies the files beside it: of the main conversation, while the mode is on, and without waiting for it', async ($, on) => {
   const commands: string[] = []
   const options: Parameters<typeof host>[1] = { onRun: command => commands.push(command) }
-  host(on, options)
+  const clock = host(on, options)
 
   const messages = [{ role: 'user', text: 'hello', toolUses: [] }]
   const compact = (more: Record<string, unknown>) => $.session.compact({ trigger: 'auto', messages, ...more } as never)
   const tidies = async () => {
-    await new Promise(resolve => setTimeout(resolve, 5))
+    await clock.advance(5)
 
     return commands.filter(command => command.endsWith('/bin/orch-memory tidy /repo')).length
   }

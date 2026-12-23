@@ -12,6 +12,7 @@ export type MemoryStart =
   | { kind: 'uncopied'; why: string }
   | { kind: 'tidied'; moved: string[] }
   | { kind: 'failed'; why: string }
+  | { kind: 'late' }
 
 /** What `orch-memory start` answered; null when it did not in time. Lines it does not write are ignored. */
 export function memoryStartOf(run: Run | null): MemoryStart {
@@ -20,7 +21,7 @@ export function memoryStartOf(run: Run | null): MemoryStart {
   const [why] = named('problem')
 
   if (run === null) {
-    return { kind: 'failed', why: 'no answer in time' }
+    return { kind: 'late' }
   }
 
   if (why !== undefined) {
@@ -50,6 +51,11 @@ export function migrationsContextOf(root: string, { copy, migrations }: { copy: 
 /** The copy a migration starts from could not be made, so none may run. */
 export function uncopiedContextOf(root: string, why: string): string {
   return `The files in this project's .ai/orchestrator/ are from an older orch, but its migrations can't start: ${why}. Change nothing in .ai/orchestrator/. Tell the user what is wrong and that /orch tries again; with their go to work on without it, follow "While a migration is open" in ${root}/rules/upkeep.md.`
+}
+
+/** The check did not answer in time, as with a folder full of data, so whether migrations are open is not known. */
+export function lateContextOf(root: string, repo: string): string {
+  return `The check of .ai/orchestrator/ took too long, so it is not known whether migrations are open. Before the sweep and before you read or write anything there, run ${root}/bin/orch-memory start ${repo} yourself, in the background when it takes long. When it prints lines that start with open, newer or problem, read ${root}/rules/upkeep.md, "Open migrations", first.`
 }
 
 /** The project was used with a newer version of this mod, which this one could spoil. */

@@ -18,7 +18,7 @@ The baseline:
 | `questions/<id>.md` | One open question per file, answered ones in `questions/answered/` |
 | `archive/` | What is no longer needed |
 
-The headings of `state.md`, each a list with one item per line and the details on nested lines: `## Testing now`, `## To do` (what the user can do right now), `## In flight` (jobs that run or were left halfway), `## Open PRs` (per PR its branch, worktree and agent), `## Hold`, `## Accept again`, `## Up next` (what can't start yet, and what it waits for), `## Saved for later` (what the user parked), `## Only you` (steps only the user can take, with no deadline), `## Done (<yyyy-mm-dd>)`. A line `Agents: <n>` or `Agents: edge` and a line about a usage cap stand above every heading.
+The headings of `state.md`, each a list with one item per line and the details on nested lines: `## Testing now`, `## To do` (what the user can do right now), `## In flight` (jobs that run or were left halfway), `## Open PRs` (per PR its branch, worktree and agent), `## Hold`, `## Accept again`, `## Up next` (what can't start yet, and what it waits for), `## Saved for later` (what the user parked), `## Only you` (steps only the user can take, with no deadline), `## Notes for open work` (facts someone needs for work that is still to come), `## Done (<yyyy-mm-dd>)`. A line `Agents: <n>` or `Agents: edge` and a line about a usage cap stand above every heading.
 
 The user's tests stay as lines under `## Testing now`, and `## Up next` and `## Saved for later` stay in `state.md`: the next migrations move those.
 
@@ -48,6 +48,7 @@ The user's tests stay as lines under `## Testing now`, and `## Up next` and `## 
    | An idea or a parked wish | `state.md`, `## Saved for later` |
    | Something the user can do right now | `state.md`, `## To do`; without a deadline, `## Only you` |
    | A PR held back | `state.md`, `## Hold`, as `#<n>: <why>` |
+   | A fact someone needs for a ticket or PR that is still to come | `state.md`, `## Notes for open work` |
    | A question that has no answer yet | a file in `questions/` (step 4) |
    | A choice the user made, or how they want it | `decisions.md`, with its date and their words |
    | How to set up, test or run something, and what went wrong before | `lessons.md` |

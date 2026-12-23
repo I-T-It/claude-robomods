@@ -78,6 +78,7 @@ import type { Outgoing, TestAccept } from './draft'
 import { APPROVE_BLOCK, approvesTestRun, checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
 import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
 import {
+  lateContextOf,
   memoryStartOf,
   MIGRATE_AND_CONTINUE_PROMPT,
   MIGRATE_PROMPT,
@@ -1249,8 +1250,7 @@ async function runMemory($: EngineInterface, command: 'start' | 'tidy', root: st
 }
 
 /** The upkeep of the orchestrator's files at a start: names the open migrations or, with none open, tidies. Only the user hears of a tidy. */
-async function startMemory($: EngineInterface): Promise<MemoryStart> {
-  const root = await repoRoot($)
+async function startMemory($: EngineInterface, root: string | null): Promise<MemoryStart> {
   const found: MemoryStart = root === null ? { kind: 'nothing' } : memoryStartOf(await runMemory($, 'start', root))
 
   if (found.kind === 'tidied') {
@@ -1271,8 +1271,8 @@ async function tidyBeside($: EngineInterface): Promise<void> {
   }
 }
 
-/** What a start hands the model about the files it is to read, and the prompt that starts its turn; null when they are in order. */
-function memoryNoteOf(root: string, found: MemoryStart, migrate: string): { context: string; prompt: string } | null {
+/** What a start hands the model about the files it is to read, and the prompt that starts its turn when it is another one; null when they are in order. */
+function memoryNoteOf(root: string, repo: string | null, found: MemoryStart, migrate: string): { context: string; prompt?: string } | null {
   switch (found.kind) {
     case 'open':
       return { context: migrationsContextOf(root, found), prompt: migrate }
@@ -1280,6 +1280,8 @@ function memoryNoteOf(root: string, found: MemoryStart, migrate: string): { cont
       return { context: newerContextOf(found.names), prompt: NO_MIGRATION_PROMPT }
     case 'uncopied':
       return { context: uncopiedContextOf(root, found.why), prompt: NO_MIGRATION_PROMPT }
+    case 'late':
+      return { context: lateContextOf(root, repo ?? '') }
     default:
       return null
   }
@@ -2843,8 +2845,9 @@ export const register: Register = on => {
     // Continuing is `/orch` (the rules ride along only when the mode was off) plus the steps that pick the work up.
     if (arg === 'continue') {
       const wasOn = await isModeOn($)
-      const [found] = await Promise.all([startMemory($), turnOn($)])
-      const note = memoryNoteOf($.plugin.root, found, MIGRATE_AND_CONTINUE_PROMPT)
+      const root = await repoRoot($)
+      const [found] = await Promise.all([startMemory($, root), turnOn($)])
+      const note = memoryNoteOf($.plugin.root, root, found, MIGRATE_AND_CONTINUE_PROMPT)
       const steps = found.kind === 'newer' || found.kind === 'uncopied' ? [] : [continueContextOf($.plugin.root)]
       const context = [...(wasOn ? [] : [await rulesContext($)]), ...(note === null ? [] : [note.context]), ...steps]
       startCommandTurn($, '/orch continue', note?.prompt ?? CONTINUE_PROMPT)
@@ -2895,8 +2898,9 @@ export const register: Register = on => {
     }
 
     const wasOn = await isModeOn($)
-    const [found] = await Promise.all([startMemory($), turnOn($)])
-    const note = memoryNoteOf($.plugin.root, found, MIGRATE_PROMPT)
+    const root = await repoRoot($)
+    const [found] = await Promise.all([startMemory($, root), turnOn($)])
+    const note = memoryNoteOf($.plugin.root, root, found, MIGRATE_PROMPT)
     const context = [await rulesContext($), ...(note === null ? [] : [note.context])]
     startCommandTurn($, `/orch ${arg}`.trim(), note?.prompt ?? ON_PROMPT)
 

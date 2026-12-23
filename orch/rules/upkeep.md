@@ -23,6 +23,8 @@ A note at the start names migrations that are open: the files here have the form
 4. **Until it reports**, dispatch nothing, write nothing in `.ai/orchestrator/` and run no sweep. Answer the user as always, and keep what has to be written for after.
 5. **Its report:** give the user a short summary in chat: what changed for them, what went to the archive, what is unclear. What only they can say becomes question files. Lines of the repo's own rules that no longer fit are theirs: one question file with each line and what you would make of it, and you change them after their yes. Then read the memory again and go on with what the user asked for: the sweep and the announcement, or the `/orch continue` steps.
 
+**You ran `orch-memory start` yourself,** because the check at the start took too long: `open <file>` is an open migration and `copy <folder>` the copy, so the steps above. `newer <name>`: the project was used with a newer orch, so change nothing here and tell the user to update the mod. `problem <text>`: there is no copy, so run none. `moved`, or no output: all is in order.
+
 **The user says not now:** put `Migrations: not now (<date>)` at the top of `state.md`, above every heading. It goes when they say they may run.
 
 **A migration did not finish:** tell the user which check failed and what the agent said. Nothing is lost: `<copy>` has the files, and the next `/orch` takes it up again. Until then go on as below. When the copy itself can't be made, no migration runs either; the cause is often a full disk or a folder that can't be written.

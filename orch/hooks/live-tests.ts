@@ -117,6 +117,9 @@ export const isReady = (test: Pick<LiveTest, 'waits' | 'cases'>): boolean => tes
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+/** A day in words, `month` counted from 1: `23 Dec`. */
+export const dayText = (month: number, day: number): string => `${day} ${MONTHS[month - 1] ?? ''}`.trimEnd()
+
 /** What a case came to, in words: `accepted 23 Dec`. */
 export function resultText(result: CaseResult): string {
   const said = (what: string, detail: string): string => (detail === '' ? what : `${what}: ${detail}`)
@@ -131,7 +134,7 @@ export function resultText(result: CaseResult): string {
     case 'accepted': {
       const [, month, day] = result.on.split('-').map(Number)
 
-      return month === undefined || day === undefined ? 'accepted' : `accepted ${day} ${MONTHS[month - 1] ?? ''}`.trimEnd()
+      return month === undefined || day === undefined ? 'accepted' : `accepted ${dayText(month, day)}`
     }
   }
 }

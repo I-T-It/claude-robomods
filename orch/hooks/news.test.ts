@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { News, NewsItem } from '../types'
-import { addNews, newsOf, NO_NEWS, recentNews, reportedNews, seeNews } from './news'
+import { addNews, newsOf, NO_NEWS, recentNews, reportedNews, seeNews, whenOf } from './news'
 
 const at = (day: number, hour: number): number => new Date(2026, 11, day, hour).getTime()
 const NOW = at(23, 14)
@@ -89,6 +89,11 @@ describe('Seen', () => {
     // Not seen yet: it stays, whatever its age.
     expect(textsOf(recentNews(old, at(23, 0)).fresh)).toEqual(['#1 a'])
   })
+})
+
+test('when an item came in: the time today, with the day before that', () => {
+  expect(whenOf(at(23, 9), NOW)).toBe('09:00')
+  expect(whenOf(at(22, 23), NOW)).toBe('22 Dec 23:00')
 })
 
 test('what the store held, without what is no news', () => {

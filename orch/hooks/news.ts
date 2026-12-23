@@ -1,6 +1,8 @@
 /** What is new for the user, as pure functions: what the orchestrator may report, what Seen does, and how long Earlier keeps it. */
 
 import type { News, NewsItem } from '../types'
+import { timeOf } from './buttons'
+import { dayText } from './live-tests'
 
 export const NO_NEWS: News = { fresh: [], earlier: [] }
 
@@ -53,6 +55,13 @@ export function recentNews(news: News, now: number): News {
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1).getTime()
 
   return { ...news, earlier: news.earlier.filter(item => item.seenAt >= yesterday) }
+}
+
+/** When an item came in: `14:09` for today, else with its day. */
+export function whenOf(at: number, now: number): string {
+  const [day, today] = [new Date(at), new Date(now)]
+
+  return day.toDateString() === today.toDateString() ? timeOf(at) : `${dayText(day.getMonth() + 1, day.getDate())} ${timeOf(at)}`
 }
 
 function isNewsItem(value: unknown): value is NewsItem {

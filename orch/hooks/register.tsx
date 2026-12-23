@@ -77,6 +77,19 @@ import { acceptOf, briefingPrompt, collectedOn, consentOf, endSending, NO_DRAFT,
 import type { Outgoing, TestAccept } from './draft'
 import { APPROVE_BLOCK, approvesTestRun, checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
 import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
+import {
+  memoryStartOf,
+  MIGRATE_AND_CONTINUE_PROMPT,
+  MIGRATE_PROMPT,
+  migrationsContextOf,
+  newerContextOf,
+  NO_MIGRATION_PROMPT,
+  tidiedToast,
+  tidyContextOf,
+  TIDY_PROMPT,
+  uncopiedContextOf,
+} from './memory'
+import type { MemoryStart } from './memory'
 import { addNews, NEWS_TOOL, newsNotedText, recentNews, reportedNews } from './news'
 import { drawPanel, noteFocus } from './panel'
 import {
@@ -131,11 +144,10 @@ import {
   parseParents,
   parsePullRequests,
   parseQuestions,
-  parseSavedForLater,
+  parseQueue,
   parseTestGroups,
   parseTestingCases,
   parseToDo,
-  parseUpNext,
   parseWorktrees,
   PR_FIELDS,
   CHECKS_FIELD,
@@ -203,6 +215,8 @@ const TURN_REFRESH_GAP_MS = 10_000
 const GH_TIMEOUT_MS = 20_000
 const PATCH_TIMEOUT_MS = 20_000
 const SHOW_TIMEOUT_MS = 10_000
+/** The same as the refresh of the panel gets, which a start runs beside `orch-memory`: so that one never makes a start slower. */
+const MEMORY_TIMEOUT_MS = 20_000
 /** How often a press looks whether its script is over time. */
 const RUN_CHECK_EVERY_MS = 1_000
 const LIVE = new Set(['pending', 'running', 'waiting'])
@@ -298,6 +312,7 @@ async function repoRoot($: EngineInterface): Promise<string | null> {
 }
 
 const stateMdOf = (root: string | null): string => `${root ?? ''}/.ai/orchestrator/state.md`
+const nextMdOf = (root: string): string => `${root}/.ai/orchestrator/next.md`
 const projectMdOf = (root: string): string => `${root}/.claude/orch-project.md`
 
 async function readText($: EngineInterface, path: string): Promise<string> {
@@ -559,7 +574,7 @@ async function refresh($: EngineInterface): Promise<void> {
     const errors: string[] = []
     const isReviewOff = isCodeReviewOff(await readText($, projectMdOf(root)))
     const fields = isReviewOff ? `${PR_FIELDS},${CHECKS_FIELD}` : PR_FIELDS
-    const [worktreeRun, prRun, stateMd, files] = await Promise.all([
+    const [worktreeRun, prRun, stateMd, nextMd, files] = await Promise.all([
       $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: root }),
       $.process
         .run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json', fields], {
@@ -568,6 +583,7 @@ async function refresh($: EngineInterface): Promise<void> {
         })
         .catch(() => null),
       readText($, stateMdOf(root)),
+      readText($, nextMdOf(root)),
       readBriefingFiles($, root),
     ])
 
@@ -633,8 +649,7 @@ async function refresh($: EngineInterface): Promise<void> {
         tests: files.tests,
         brokenTests: files.broken,
         liveTest: liveTest?.id ?? null,
-        savedForLater: parseSavedForLater(stateMd),
-        upNext: parseUpNext(stateMd),
+        ...parseQueue({ nextMd, stateMd }),
         onlyYou: parseOnlyYou(stateMd),
         acceptAgain,
         agentLimit: parseAgentLimit(stateMd),
@@ -1226,6 +1241,48 @@ async function rulesContext($: EngineInterface): Promise<string> {
   const walkthroughRules = (await walkthroughInstalled($)) ? await readText($, `${$.plugin.root}/rules/walkthrough.md`) : null
 
   return rulesContextOf($.plugin.root, rules, walkthroughRules)
+}
+
+/** Runs `bin/orch-memory` on this repo's `.ai/orchestrator/`. Null when it did not answer in time. */
+async function runMemory($: EngineInterface, command: 'start' | 'tidy', root: string): Promise<ProcessRunResult | null> {
+  return $.process.run([`${$.plugin.root}/bin/orch-memory`, command, root], { cwd: root, timeoutMs: MEMORY_TIMEOUT_MS }).catch(() => null)
+}
+
+/** The upkeep of the orchestrator's files at a start: names the open migrations or, with none open, tidies. Only the user hears of a tidy. */
+async function startMemory($: EngineInterface): Promise<MemoryStart> {
+  const root = await repoRoot($)
+  const found: MemoryStart = root === null ? { kind: 'nothing' } : memoryStartOf(await runMemory($, 'start', root))
+
+  if (found.kind === 'tidied') {
+    $.ui.toast(tidiedToast(found.moved))
+  } else if (found.kind === 'failed') {
+    $.ui.toast(`orch: could not look after its files (${found.why})`)
+  }
+
+  return found
+}
+
+/** The automatic tidy beside a compaction, while the mode is on. */
+async function tidyBeside($: EngineInterface): Promise<void> {
+  const root = (await isModeOn($)) ? await repoRoot($) : null
+
+  if (root !== null) {
+    await runMemory($, 'tidy', root)
+  }
+}
+
+/** What a start hands the model about the files it is to read, and the prompt that starts its turn; null when they are in order. */
+function memoryNoteOf(root: string, found: MemoryStart, migrate: string): { context: string; prompt: string } | null {
+  switch (found.kind) {
+    case 'open':
+      return { context: migrationsContextOf(root, found), prompt: migrate }
+    case 'newer':
+      return { context: newerContextOf(found.names), prompt: NO_MIGRATION_PROMPT }
+    case 'uncopied':
+      return { context: uncopiedContextOf(root, found.why), prompt: NO_MIGRATION_PROMPT }
+    default:
+      return null
+  }
 }
 
 const readVersion = async ($: EngineInterface, path: string, version: number): Promise<string> => readText($, versionPathOf(path, version) ?? '')
@@ -2047,6 +2104,7 @@ async function printed($: EngineInterface, what: 'briefing' | 'questions' | 'tes
   }
 
   const now = await $.clock.now()
+  const queue = parseQueue({ nextMd: await readText($, nextMdOf(root)), stateMd })
 
   return briefingText({
     ...testing,
@@ -2058,9 +2116,9 @@ async function printed($: EngineInterface, what: 'briefing' | 'questions' | 'tes
     holds: parseHolds(stateMd),
     counts: {
       agents: (await read($, agents)).length,
-      upNext: parseUpNext(stateMd).length,
+      upNext: queue.upNext.length,
       onlyYou: parseOnlyYou(stateMd).length,
-      savedForLater: parseSavedForLater(stateMd).length,
+      savedForLater: queue.savedForLater.length,
     },
   })
 }
@@ -2687,8 +2745,8 @@ export const register: Register = on => {
     await $.command.register({
       name: 'orch',
       description:
-        'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh; /orch briefing, /orch questions and /orch testcases print how things stand',
-      argumentHint: '[off|stop [now]|continue|agents <N|edge>|panel|plan [path]|refresh|briefing|questions|testcases]',
+        'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch tidy, /orch panel, /orch plan [path], /orch refresh; /orch briefing, /orch questions and /orch testcases print how things stand',
+      argumentHint: '[off|stop [now]|continue|agents <N|edge>|tidy|panel|plan [path]|refresh|briefing|questions|testcases]',
     })
     await $.tool.register(PLAN_TOOL)
     await $.tool.register(BUTTON_TOOL)
@@ -2785,9 +2843,11 @@ export const register: Register = on => {
     // Continuing is `/orch` (the rules ride along only when the mode was off) plus the steps that pick the work up.
     if (arg === 'continue') {
       const wasOn = await isModeOn($)
-      await turnOn($)
-      const context = [...(wasOn ? [] : [await rulesContext($)]), continueContextOf($.plugin.root)]
-      startCommandTurn($, '/orch continue', CONTINUE_PROMPT)
+      const [found] = await Promise.all([startMemory($), turnOn($)])
+      const note = memoryNoteOf($.plugin.root, found, MIGRATE_AND_CONTINUE_PROMPT)
+      const steps = found.kind === 'newer' || found.kind === 'uncopied' ? [] : [continueContextOf($.plugin.root)]
+      const context = [...(wasOn ? [] : [await rulesContext($)]), ...(note === null ? [] : [note.context]), ...steps]
+      startCommandTurn($, '/orch continue', note?.prompt ?? CONTINUE_PROMPT)
 
       return { text: wasOn ? 'Continuing.' : 'Orchestrator mode on. Continuing.', context }
     }
@@ -2817,16 +2877,28 @@ export const register: Register = on => {
       }
     }
 
+    // The automatic part ran at the start; this is the part that needs judgement, which an agent does.
+    if (arg === 'tidy') {
+      if (!(await isModeOn($))) {
+        return { text: 'Orchestrator mode is off. Run /orch first, then /orch tidy.' }
+      }
+
+      startCommandTurn($, '/orch tidy', TIDY_PROMPT)
+
+      return { text: "Tidying the orchestrator's files.", context: [tidyContextOf($.plugin.root)] }
+    }
+
     if (arg !== '' && arg !== 'on') {
       return {
-        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan, /orch refresh, /orch briefing, /orch questions or /orch testcases.`,
+        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch tidy, /orch panel, /orch plan, /orch refresh, /orch briefing, /orch questions or /orch testcases.`,
       }
     }
 
     const wasOn = await isModeOn($)
-    await turnOn($)
-    const context = [await rulesContext($)]
-    startCommandTurn($, `/orch ${arg}`.trim(), ON_PROMPT)
+    const [found] = await Promise.all([startMemory($), turnOn($)])
+    const note = memoryNoteOf($.plugin.root, found, MIGRATE_PROMPT)
+    const context = [await rulesContext($), ...(note === null ? [] : [note.context])]
+    startCommandTurn($, `/orch ${arg}`.trim(), note?.prompt ?? ON_PROMPT)
 
     return { text: wasOn ? 'Orchestrator mode is on; rules reloaded.' : 'Orchestrator mode on.', context }
   })
@@ -3159,6 +3231,16 @@ export const register: Register = on => {
     }
 
     return result
+  })
+
+  // The files the model reads again after a compaction are tidied while it runs: nothing waits on it, and nobody writes them then.
+  // One computed ahead of time runs beside a turn that may, so not then.
+  on('session.compact', ($, e, next) => {
+    if (e.agentId === undefined && e.trigger !== 'precompute') {
+      background(tidyBeside($))
+    }
+
+    return next(e)
   })
 
   // Compaction drops the rules the command handed over; remind the model where they are.

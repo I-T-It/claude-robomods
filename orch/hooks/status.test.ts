@@ -20,6 +20,7 @@ import {
   parseOnlyYou,
   parseParents,
   parsePullRequests,
+  parseQueue,
   parseQuestions,
   parseSavedForLater,
   parseTestGroups,
@@ -809,6 +810,34 @@ describe('up next and only you parsers', () => {
   test('the same heading twice: the first one wins', () => {
     expect(parseOnlyYou('## Only you\n- one\n## Only you\n- two')).toEqual(['one'])
     expect(parseUpNext('## Up next\n- a\n## Up next\n- b')).toEqual(['a'])
+  })
+})
+
+describe('up next and saved for later in next.md', () => {
+  const NEXT_MD = '# Next\n\n## Up next\n- Start the website step\n  detail\n- Then the docs step\n\n## Saved for later\n- Dark mode for the panel\n'
+
+  test('both lists come from next.md', () => {
+    expect(parseQueue({ nextMd: NEXT_MD, stateMd: '## In flight\n- a job' })).toEqual({
+      upNext: ['Start the website step', 'Then the docs step'],
+      savedForLater: ['Dark mode for the panel'],
+    })
+  })
+
+  test('a state.md that still has the headings keeps working, with no next.md', () => {
+    expect(parseQueue({ nextMd: '', stateMd: ALL_HEADINGS })).toEqual({
+      upNext: ['Start the website step', 'Then the docs step'],
+      savedForLater: ['Dark mode for the panel'],
+    })
+    expect(parseQueue({ nextMd: '', stateMd: '## Next (after the reset)\n- one' }).upNext).toEqual(['one'])
+  })
+
+  test('items in both files are all there, those of next.md first and each once', () => {
+    const stateMd = '## Up next\n- Then the docs step\n- Written here by habit\n## Saved for later\n- Another idea'
+
+    expect(parseQueue({ nextMd: NEXT_MD, stateMd })).toEqual({
+      upNext: ['Start the website step', 'Then the docs step', 'Written here by habit'],
+      savedForLater: ['Dark mode for the panel', 'Another idea'],
+    })
   })
 })
 

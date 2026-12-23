@@ -110,6 +110,8 @@ function host(
     patchIds?: Record<string, string>
     /** Each agent's own conversation `$.session.messages({ agentId })` answers, by agent id; an agent left out is denied. */
     messages?: Record<string, unknown[]>
+    /** What `orch-memory` answers: its stdout, or its whole answer; `never` for one that hangs. Default: nothing to say. */
+    memory?: string | { exitCode: number; stdout: string; stderr: string } | 'never'
     /** The modification time `$.fs.stat` answers for a file of `files`, by absolute path; any other path is missing. */
     stats?: Record<string, number>
   } = {},
@@ -235,6 +237,16 @@ function host(
   on('process.run', ($, e) => {
     const command = e.argv.join(' ')
     options.onRun?.(command)
+
+    if (command.includes('orch-memory')) {
+      if (options.memory === 'never') {
+        return new Promise<never>(() => undefined)
+      }
+
+      const answer = typeof options.memory === 'object' ? options.memory : { exitCode: 0, stdout: options.memory ?? '', stderr: '' }
+
+      return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
 
     if (command.includes('orch-patch-id')) {
       const id = options.patchIds?.[e.argv.at(-1) ?? '']
@@ -455,6 +467,143 @@ test('/orch, /orch stop, /orch stop now and /orch continue start a turn that run
   await run('continue')
 
   expect(prompts.slice(3)).toEqual([{ text: 'Pick the orchestrator work up: run the /orch continue steps now.', asUser: true }])
+})
+
+test('the panel and /orch briefing read what comes next from next.md', async ($, on) => {
+  host(on, { files: { '/repo/.ai/orchestrator/next.md': '## Up next\n- Start the website step\n\n## Saved for later\n- Offline mode\n- A print view\n' } })
+
+  await $.command.run(orch(''))
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANE })
+  const drawn = JSON.stringify(await ui.drawn())
+
+  expect(drawn).toContain('Start the website step')
+  expect(drawn).toContain('Offline mode')
+  expect(drawn).toContain('Dark mode for the panel')
+  expect((await $.command.run(orch('briefing'))).text).toContain('1 up next')
+  expect((await $.command.run(orch('briefing'))).text).toContain('3 saved for later')
+})
+
+const OPEN_MIGRATIONS = 'copy /repo/.ai/orchestrator/archive/before-0001-one\nopen /mods/orch/migrations/0001-one.md\nopen /mods/orch/migrations/0002-two.md\n'
+
+test('/orch with open migrations hands them over after the rules, and its turn starts with them', async ($, on) => {
+  const prompts: { text: string; asUser: boolean }[] = []
+  const commands: string[] = []
+  const clock = host(on, { prompts, memory: OPEN_MIGRATIONS, onRun: command => commands.push(command) })
+
+  const started = await $.command.run(orch(''))
+  await clock.advance(1)
+
+  expect(started.text).toBe('Orchestrator mode on.')
+  expect(started.context).toHaveLength(2)
+  expect(started.context?.[0]).toContain('# orch rules')
+  expect(started.context?.[1]).toContain('/mods/orch/migrations/0001-one.md, /mods/orch/migrations/0002-two.md')
+  expect(prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('run the open migrations first')])
+  expect(commands.filter(command => command.includes('orch-memory'))).toEqual([expect.stringMatching(/\/bin\/orch-memory start \/repo$/)])
+})
+
+test('/orch continue with open migrations runs them before it picks the work up', async ($, on) => {
+  const prompts: { text: string; asUser: boolean }[] = []
+  const clock = host(on, { prompts, memory: OPEN_MIGRATIONS })
+
+  const started = await $.command.run(orch('continue'))
+  await clock.advance(1)
+
+  expect(started.context).toHaveLength(3)
+  expect(started.context?.[1]).toContain('Open migrations')
+  expect(started.context?.[2]).toContain('/orch continue')
+  expect(prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('Run the open migrations first')])
+})
+
+test('a project used with a newer mod, or whose files cannot be copied, starts a turn that changes nothing', async ($, on) => {
+  const prompts: { text: string; asUser: boolean }[] = []
+  const options: Parameters<typeof host>[1] = { prompts, memory: 'newer 0099-later\n' }
+  const clock = host(on, options)
+
+  const newer = await $.command.run(orch(''))
+  await clock.advance(1)
+
+  options.memory = { exitCode: 1, stdout: 'problem the copy could not be made: disk full\n', stderr: '' }
+
+  const uncopied = await $.command.run(orch('continue'))
+  await clock.advance(1)
+
+  expect(newer.context?.at(-1)).toContain('0099-later')
+  expect(uncopied.context).toHaveLength(1)
+  expect(uncopied.context?.[0]).toContain('disk full')
+  expect(prompts).toHaveLength(2)
+
+  for (const prompt of prompts) {
+    expect(prompt.text).toContain('change nothing')
+  }
+})
+
+test('what the tidy at the start moved is a toast, and nothing the model reads', async ($, on) => {
+  const toasts: string[] = []
+  host(on, { toasts, memory: 'moved 3 log entries of 2026-02 to archive/log-2026-02.md\n' })
+
+  const started = await $.command.run(orch(''))
+
+  expect(started.context).toHaveLength(1)
+  expect(toasts).toEqual(['orch tidied its files: 3 log entries of 2026-02 to archive/log-2026-02.md'])
+})
+
+test('a check of the files that fails or crashes leaves the start as it is, and says so in a toast', async ($, on) => {
+  const toasts: string[] = []
+  host(on, { toasts, memory: { exitCode: 1, stdout: '', stderr: 'not supported here: python3\n' } })
+
+  const started = await $.command.run(orch(''))
+
+  expect(started.context).toHaveLength(1)
+  expect(toasts).toEqual([expect.stringContaining('not supported here: python3')])
+})
+
+test('a compaction tidies the files beside it: of the main conversation, while the mode is on, and without waiting for it', async ($, on) => {
+  const commands: string[] = []
+  const options: Parameters<typeof host>[1] = { onRun: command => commands.push(command) }
+  host(on, options)
+
+  const messages = [{ role: 'user', text: 'hello', toolUses: [] }]
+  const compact = (more: Record<string, unknown>) => $.session.compact({ trigger: 'auto', messages, ...more } as never)
+  const tidies = async () => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+
+    return commands.filter(command => command.endsWith('/bin/orch-memory tidy /repo')).length
+  }
+
+  on('session.compact', () => ({ messages }) as never)
+
+  await compact({})
+  expect(await tidies()).toBe(0)
+
+  await $.command.run(orch(''))
+  await compact({ agentId: 'a1' })
+  await compact({ trigger: 'precompute' })
+  expect(await tidies()).toBe(0)
+
+  options.memory = 'never'
+  await compact({})
+  expect(await tidies()).toBe(1)
+})
+
+test('/orch tidy hands the model its steps and starts a turn; with the mode off it does nothing', async ($, on) => {
+  const prompts: { text: string; asUser: boolean }[] = []
+  const clock = host(on, { prompts })
+
+  const off = await $.command.run(orch('tidy'))
+  await clock.advance(1)
+
+  expect(off.text).toContain('Run /orch first')
+  expect(off.context).toBeUndefined()
+  expect(prompts).toHaveLength(0)
+
+  await $.command.run(orch(''))
+
+  const tidied = await $.command.run(orch('tidy'))
+  await clock.advance(1)
+
+  expect(tidied.context).toHaveLength(1)
+  expect(tidied.context?.[0]).toContain('/rules/upkeep.md')
+  expect(prompts.at(-1)?.text).toContain('/orch tidy steps')
 })
 
 test('/orch agents sets a count or edge, hands the model its note and starts a turn; with the mode off it does nothing', async ($, on) => {

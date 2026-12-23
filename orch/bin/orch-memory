@@ -1,0 +1,721 @@
+#!/bin/sh
+''':'
+# Runs this same file on a python3 started from "/": a version manager's shim picks its interpreter from the folder it
+# runs in, and a repo that pins a version that is not installed would stop the script before its first line.
+command -v python3 >/dev/null || { echo 'not supported here: python3' >&2; exit 1; }
+case $0 in
+  /*) script=$0 ;;
+  *) script=$(pwd)/$0 ;;
+esac
+cd / && exec python3 -I "$script" "$@"
+'''
+USAGE = """orch-memory: keeps a project's <root>/.ai/orchestrator/ in the form this mod reads, and short.
+
+  orch-memory start <root>            what the start of /orch runs. Migrations open: copies the folder and names them. None
+                                      open: does the tidy below
+  orch-memory begin <name> <root>     before a migration: copies the folder, runs the migration's script when it has one
+  orch-memory done <name> <root>      after its checks passed: writes the migration in the list
+  orch-memory tidy <root>             the automatic tidy
+  orch-memory copy <root>             copies what `/orch tidy` rewrites to archive/<today>/
+  orch-memory missing <copy> <root>   prints each line and file of a copy that is nowhere in the folder any more
+  orch-memory new <root>              makes the folder of a new project, with every migration listed as done
+
+<root> and <copy> are full paths. A migration is migrations/<nnnn>-<slug>.md in the mod, with a <nnnn>-<slug>.sh beside it when
+a script can do a part. <root>/.ai/orchestrator/migrations lists the ones done there, a name and a date per line.
+
+`start` prints nothing when there is nothing to say, else one of these per line:
+  copy <folder>        the files as they were before the first open migration
+  open <file>          an open migration, in the order to run them
+  newer <name>         a name in the list that this mod does not have: the project was used with a newer one. Nothing is changed
+  problem <text>       it could not make the copy, so no migration is named
+  moved <what>         a thing the tidy did, also written in log.md
+A copy goes to archive/before-<name>/. When there is one already and the folder changed since, the new one gets a number
+behind it, and the first stays the one to check against. A file over 20 MB is not copied but named in NOT-COPIED.txt.
+
+The tidy only moves, and only what is proved finished:
+  - from the "Open PRs" part of state.md, each line (with the lines below it) that starts with a PR, when gh says that every
+    PR it names is merged or closed; not when it has a `continue:`, an open checkbox or a worktree that is still there;
+  - a "Done (<date>)" part of state.md of an earlier day; both to archive/state-<yyyy-mm>.md;
+  - the entries of log.md of earlier months, to archive/log-<yyyy-mm>.md; an entry starts with its date, as 2026-03-10;
+  - files in questions/answered/ and plans/done/ that were not touched for 30 days, to archive/questions/ and archive/plans/.
+It writes nowhere outside the folder, also not through a link.
+
+Exit 0: done, or nothing to do. 1: it could not or would not, and says why. 2: usage.
+
+Test hooks: ORCH_MEMORY_NOW (a local time, as 2026-03-10T12:00) and ORCH_MEMORY_MIGRATIONS (a folder) replace the real ones.
+"""
+import datetime
+import fcntl
+import filecmp
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+LARGE = 20 * 1024 * 1024
+KEEP_DAYS = 30
+GH_TIMEOUT_S = 10
+MIGRATION = re.compile(r'\b\d{4}-[a-z][a-z0-9-]*')
+HEADING = re.compile(r'^ {0,3}(#{1,6})\s+(.*?)[\s#]*$')
+FENCE = re.compile(r'^\s*(?:```|~~~)')
+OPEN_PRS = re.compile(r'\bopen\s+(?:prs?|pull\s+requests?)\b', re.I)
+DONE = re.compile(r'^done(?:\s+today)?\s*[(\[:-]?\s*(\d{4}-\d{2}-\d{2})\s*[)\]]?\s*:?$', re.I)
+PR_LINE = re.compile(r'^(?:[-*+]\s+|\d+[.)]\s+|\|\s*)?[*_`\[(]*(?:PRs?\s*)?#\d', re.I)
+# Not the number in other/repo#12, which is another repo's.
+PR_NUMBER = re.compile(r'(?<![\w/#&])#(\d+)\b')
+UNFINISHED = re.compile(r'\[ \]|\bcontinue:', re.I)
+ENTRY = re.compile(r'^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)?[\[(*_`]*(\d{4})-(0[1-9]|1[0-2])-\d{2}(?!\d)')
+OWN_COPY = re.compile(r'^(?:before-|\d{4}-\d{2}-\d{2}(?:-\d+)?$)')
+
+
+class Problem(Exception):
+    pass
+
+
+class Usage(Exception):
+    pass
+
+
+def now():
+    given = os.environ.get('ORCH_MEMORY_NOW')
+
+    return datetime.datetime.fromisoformat(given) if given else datetime.datetime.now()
+
+
+def migrations_dir():
+    beside = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'migrations')
+
+    return os.environ.get('ORCH_MEMORY_MIGRATIONS') or os.path.normpath(beside)
+
+
+def available():
+    names = [name[:-3] for name in os.listdir(migrations_dir()) if name.endswith('.md')]
+
+    return sorted(name for name in names if MIGRATION.fullmatch(name))
+
+
+class Folder:
+    """One project's .ai/orchestrator/."""
+
+    def __init__(self, root):
+        self.root = root
+        self.path = os.path.join(root, '.ai', 'orchestrator')
+        self.archive = self.at('archive')
+        self.list = self.at('migrations')
+
+    def at(self, *parts):
+        return os.path.join(self.path, *parts)
+
+    def is_inside(self, path):
+        return (os.path.realpath(path) + os.sep).startswith(os.path.realpath(self.path) + os.sep)
+
+    def is_empty(self):
+        return not any(name != 'migrations' and not name.startswith('.') for name in os.listdir(self.path))
+
+    def listed(self):
+        if not os.path.isfile(self.list):
+            return []
+
+        return [found.group() for found in map(MIGRATION.search, read(self.list).splitlines()) if found]
+
+    def newer(self):
+        known = available()
+
+        return [name for name in self.listed() if name not in known]
+
+    def open(self):
+        done = self.listed()
+
+        return [name for name in available() if name not in done]
+
+
+def read(path):
+    # Bytes that are no UTF-8, and the line ends, are written back as they were.
+    with open(path, encoding='utf-8', errors='surrogateescape', newline='') as file:
+        return file.read()
+
+
+def write(path, text, was=None):
+    """Replaces a file in one step, and only when it still has the text it was read with (`was`; None: there was no file)."""
+    target = os.path.realpath(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+
+    if (read(target) if os.path.exists(target) else None) != was:
+        raise Problem(f'{path} was changed meanwhile')
+
+    beside = f'{target}.orch-new'
+
+    with open(beside, 'w', encoding='utf-8', errors='surrogateescape', newline='') as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+
+    if was is not None:
+        shutil.copymode(target, beside)
+
+    os.replace(beside, target)
+
+
+def lines_of(text):
+    return re.findall(r'[^\n]*\n|[^\n]+', text)
+
+
+def is_code(lines):
+    """For each line, whether it is in a fenced code block. A file with a fence that is never closed has none."""
+    inside, marks = False, []
+
+    for line in lines:
+        fence = bool(FENCE.match(line))
+        marks.append(inside or fence)
+        inside = inside != fence
+
+    return [False] * len(lines) if inside else marks
+
+
+# --- the copies ---
+
+
+def copy_tree(source, target, names):
+    """Copies `names` of `source`, whatever they are, but no pipes, sockets and large files; those last are named in NOT-COPIED.txt."""
+    large = []
+
+    def skipped(folder, entries):
+        out = []
+
+        for name in entries:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+
+            if stat.S_ISREG(info.st_mode) and info.st_size > LARGE:
+                large.append(f'{os.path.relpath(path, source)} ({info.st_size // (1024 * 1024)} MB)')
+                out.append(name)
+            elif not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                out.append(name)
+
+        return out
+
+    os.makedirs(target)
+
+    for name in sorted(set(names) - set(skipped(source, names))):
+        path = os.path.join(source, name)
+
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.copytree(path, os.path.join(target, name), symlinks=True, ignore=skipped)
+        else:
+            shutil.copy2(path, os.path.join(target, name), follow_symlinks=False)
+
+    if large:
+        write(os.path.join(target, 'NOT-COPIED.txt'), '\n'.join(sorted(large)) + '\n')
+
+
+def same_tree(one, other):
+    """Whether two folders hold the same files with the same bytes, links and all."""
+
+    def contents(top):
+        found = {}
+
+        for place, folders, names in os.walk(top):
+            for name in folders + names:
+                path = os.path.join(place, name)
+                found[os.path.relpath(path, top)] = os.readlink(path) if os.path.islink(path) else 'folder' if os.path.isdir(path) else None
+
+        return found
+
+    here = contents(one)
+
+    return here == contents(other) and all(
+        kind is not None or filecmp.cmp(os.path.join(one, name), os.path.join(other, name), shallow=False) for name, kind in here.items()
+    )
+
+
+def save_copy(folder, name, names):
+    """A copy of `names` as archive/<name>/, or with a number behind it when that is there with other files; the last one when that is the same."""
+    first = os.path.join(folder.archive, name)
+    fresh = os.path.join(folder.archive, '.copying')
+
+    if not folder.is_inside(folder.archive):
+        raise Problem(f'{folder.archive} is a link to another place')
+
+    try:
+        # What a copy that broke off left: this script's own.
+        shutil.rmtree(fresh, ignore_errors=True)
+        copy_tree(folder.path, fresh, names)
+    except (OSError, shutil.Error) as error:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise Problem(f'the copy could not be made: {error}') from error
+
+    last, target, number = None, first, 1
+
+    while os.path.lexists(target):
+        last, number = target, number + 1
+        target = f'{first}-{number}'
+
+    if last is not None and same_tree(fresh, last):
+        shutil.rmtree(fresh)
+
+        return last
+
+    os.rename(fresh, target)
+
+    return target
+
+
+def copy_for_migration(folder, name):
+    save_copy(folder, f'before-{name}', [entry for entry in os.listdir(folder.path) if entry != 'archive'])
+
+    # The first copy has the files from before the migration; a later one what a run that broke off left.
+    return os.path.join(folder.archive, f'before-{name}')
+
+
+# --- the tidy ---
+
+
+def open_prs(lines):
+    """The blocks of lines (start, end) in the "Open PRs" part that start with a PR."""
+    code = is_code(lines)
+    blocks, is_in = [], False
+    index = 0
+
+    while index < len(lines):
+        heading = None if code[index] else HEADING.match(lines[index])
+
+        if heading:
+            is_in = bool(OPEN_PRS.search(heading.group(2)))
+        elif is_in and not code[index] and PR_LINE.match(lines[index]):
+            end = index + 1
+
+            while end < len(lines) and (lines[end].strip() == '' or lines[end][0] in ' \t'):
+                end += 1
+
+            while lines[end - 1].strip() == '':
+                end -= 1
+
+            blocks.append((index, end))
+            index = end
+            continue
+
+        index += 1
+
+    return blocks
+
+
+def states_of(root, numbers):
+    """What GitHub says of each number: OPEN, MERGED or CLOSED for a PR, ISSUE, or nothing when it does not say. Asks for no text."""
+    asked = ' '.join(f'p{n}: issueOrPullRequest(number: {n}) {{ __typename ... on PullRequest {{ state }} }}' for n in numbers)
+    query = f'query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {asked} }} }}'
+
+    try:
+        run = subprocess.run(
+            ['gh', 'api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', f'query={query}'],
+            cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=GH_TIMEOUT_S,
+        )
+        # A number that is nothing there fails the call, and the others are still answered.
+        found = json.loads(run.stdout)['data']['repository'] or {}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return {}
+
+    return {int(key[1:]): item.get('state', 'ISSUE') for key, item in found.items() if item}
+
+
+def has_worktree(root, text):
+    agents = [os.path.join(root, '.claude/worktrees', name) for name in re.findall(r'\bagent-[\w-]+', text)]
+    paths = [os.path.join(root, os.path.expanduser(name)) for name in re.findall(r'[\w~./-]*/[\w./-]+', text)]
+
+    # A worktree has a file `.git`, where a checkout of its own has a folder.
+    return any(os.path.isdir(place) for place in agents) or any(os.path.isfile(os.path.join(place, '.git')) for place in paths)
+
+
+def finished_prs(root, lines):
+    """The blocks of "Open PRs" whose every PR is merged or closed, with the PR each starts with."""
+    blocks = [(start, end, [int(n) for n in PR_NUMBER.findall(''.join(lines[start:end]))]) for start, end in open_prs(lines)]
+    numbers = sorted({n for _, _, named in blocks for n in named})
+
+    if not numbers:
+        return []
+
+    states = states_of(root, numbers)
+
+    def is_finished(start, end, named):
+        text = ''.join(lines[start:end])
+
+        return (
+            states.get(named[0]) in ('MERGED', 'CLOSED')
+            and all(states.get(n) in ('MERGED', 'CLOSED', 'ISSUE') for n in named)
+            and not UNFINISHED.search(text)
+            and not has_worktree(root, text)
+        )
+
+    return [(start, end, named[0]) for start, end, named in blocks if named and is_finished(start, end, named)]
+
+
+def old_done(lines, today):
+    """The "Done (<date>)" parts of an earlier day. One with a deeper heading below it is left: how far it goes is not sure."""
+    code = is_code(lines)
+    headings = [(index, HEADING.match(line)) for index, line in enumerate(lines) if not code[index] and HEADING.match(line)]
+    parts = []
+
+    for at, (start, heading) in enumerate(headings):
+        named = DONE.match(heading.group(2).strip())
+        following = headings[at + 1] if at + 1 < len(headings) else None
+        end = following[0] if following else len(lines)
+
+        if (
+            named
+            and named.group(1) < today
+            and not (following and len(following[1].group(1)) > len(heading.group(1)))
+            and not UNFINISHED.search(''.join(lines[start:end]))
+        ):
+            parts.append((start, end, named.group(1)))
+
+    return parts
+
+
+def add_to(path, title, text):
+    """Adds text to a file in the archive, unless it is there already: then a run that broke off had written it."""
+    was = read(path) if os.path.exists(path) else None
+
+    if was is not None and text in was:
+        return
+
+    before = f'# {title}\n\n' if was is None else was if was.endswith('\n') else f'{was}\n'
+    write(path, before + (text if text.endswith('\n') else f'{text}\n'), was)
+
+
+def own_file(folder, name):
+    """The text of a file of the folder; None when it is not there, or a link to a place outside it."""
+    path = folder.at(name)
+
+    return read(path) if os.path.isfile(path) and folder.is_inside(path) and folder.is_inside(folder.archive) else None
+
+
+def tidy_state(folder, today):
+    text = own_file(folder, 'state.md')
+
+    if text is None:
+        return []
+
+    lines = lines_of(text)
+    prs, done = finished_prs(folder.root, lines), old_done(lines, today)
+
+    if not prs and not done:
+        return []
+
+    out = sorted([(start, end) for start, end, _ in prs + done])
+    taken = ''.join(''.join(lines[start:end]).rstrip() + '\n' for start, end in out)
+    gone = {index for start, end in out for index in range(start, end)}
+    name = f'archive/state-{today[:7]}.md'
+    add_to(folder.at(name), f'Taken out of state.md in {today[:7]}', f'{taken}\n')
+    write(folder.at('state.md'), ''.join(line for index, line in enumerate(lines) if index not in gone), text)
+    numbers = ', '.join(f'#{number}' for _, _, number in prs)
+
+    return ([f'{numbers} (merged or closed) from Open PRs in state.md to {name}'] if prs else []) + [
+        f'"Done ({date})" from state.md to {name}' for _, _, date in done
+    ]
+
+
+def tidy_log(folder, today):
+    text = own_file(folder, 'log.md')
+
+    if text is None:
+        return []
+
+    lines = lines_of(text)
+    kept, months = [], {}
+    # The month of the entry a line belongs to; None for lines that no entry can claim: the top, and what follows an undated heading.
+    month, level = None, 0
+
+    for line, inside in zip(lines, is_code(lines)):
+        entry = None if inside else ENTRY.match(line)
+        heading = None if inside else HEADING.match(line)
+
+        if entry:
+            month, level = f'{entry.group(1)}-{entry.group(2)}', len(heading.group(1)) if heading else 7
+            months.setdefault(month, []).append([])
+        elif heading and len(heading.group(1)) <= level:
+            month = None
+
+        if month is None or month >= today[:7]:
+            kept.append(line)
+        else:
+            months[month][-1].append(line)
+
+    old = [(month, entries) for month, entries in sorted(months.items()) if month < today[:7]]
+
+    if not old:
+        return []
+
+    for month, entries in old:
+        add_to(folder.at(f'archive/log-{month}.md'), f'Log of {month}', ''.join(line for entry in entries for line in entry))
+
+    write(folder.at('log.md'), ''.join(kept), text)
+
+    return [f'{len(entries)} log {"entry" if len(entries) == 1 else "entries"} of {month} to archive/log-{month}.md' for month, entries in old]
+
+
+def free_path(path):
+    stem, extension = os.path.splitext(path)
+    number = 1
+
+    while os.path.lexists(path):
+        number += 1
+        path = f'{stem}-{number}{extension}'
+
+    return path
+
+
+def tidy_files(folder, source, target, one, more):
+    """Moves the files below `source` that nobody touched for 30 days. A move counts as a touch, so also the day it was answered."""
+    top, count = folder.at(source), 0
+    before = now().timestamp() - KEEP_DAYS * 86400
+
+    if not os.path.isdir(top) or not folder.is_inside(top) or not folder.is_inside(folder.archive):
+        return []
+
+    for place, _, names in os.walk(top):
+        for name in sorted(names):
+            path = os.path.join(place, name)
+            info = os.lstat(path)
+
+            if not name.startswith('.') and stat.S_ISREG(info.st_mode) and max(info.st_mtime, info.st_ctime) < before:
+                to = os.path.join(folder.at(target), os.path.relpath(path, top))
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                os.rename(path, free_path(to))
+                count += 1
+
+    return [f'{count} {one if count == 1 else more} to {target}/'] if count else []
+
+
+def tidy(folder):
+    today = now().date().isoformat()
+    steps = [
+        lambda: tidy_state(folder, today),
+        lambda: tidy_log(folder, today),
+        lambda: tidy_files(folder, 'questions/answered', 'archive/questions', 'answered question', 'answered questions'),
+        lambda: tidy_files(folder, 'plans/done', 'archive/plans', 'file of a finished plan', 'files of finished plans'),
+    ]
+    moved = []
+
+    for step in steps:
+        try:
+            moved += step()
+        except (OSError, Problem) as error:
+            print(f'orch-memory: left as it is: {error}', file=sys.stderr)
+
+    print(''.join(f'moved {what}\n' for what in moved), end='')
+    log = own_file(folder, 'log.md')
+
+    if moved and (log is not None or not os.path.lexists(folder.at('log.md'))):
+        text = log or '# Log\n\n'
+        added = ''.join(f'- {today}: orch-memory moved {what}\n' for what in moved)
+        write(folder.at('log.md'), f'{text}{"" if text.endswith(chr(10)) else chr(10)}{added}', log)
+
+
+# --- the commands ---
+
+
+def refuse_newer(folder):
+    if folder.newer():
+        raise Problem(f'this project was used with a newer version of the orch mod ({", ".join(folder.newer())}): update the mod first')
+
+
+def start(folder):
+    if folder.is_empty():
+        return
+
+    if folder.newer():
+        print('\n'.join(f'newer {name}' for name in folder.newer()))
+
+        return
+
+    names = folder.open()
+
+    if not names:
+        tidy(folder)
+
+        return
+
+    try:
+        copied = copy_for_migration(folder, names[0])
+    except Problem as error:
+        print(f'problem {error}')
+        sys.exit(1)
+
+    print('\n'.join([f'copy {copied}'] + [f'open {os.path.join(migrations_dir(), name)}.md' for name in names]))
+
+
+def check_turn(folder, name):
+    refuse_newer(folder)
+
+    if name not in available():
+        raise Problem(f'there is no migration {name}')
+
+    if name in folder.open() and name != folder.open()[0]:
+        raise Problem(f'{folder.open()[0]} comes first')
+
+
+def begin(folder, name):
+    check_turn(folder, name)
+
+    if name not in folder.open():
+        raise Problem(f'{name} is done here already')
+
+    copied = copy_for_migration(folder, name)
+    script = os.path.join(migrations_dir(), f'{name}.sh')
+
+    if os.path.exists(script):
+        run = subprocess.run(['bash', script, folder.path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(run.stdout.decode('utf-8', 'replace'), end='')
+
+        if run.returncode != 0:
+            raise Problem(f'the script of {name} failed; the files as they were are in {copied}')
+
+    print(f'copy {copied}\nread {os.path.join(migrations_dir(), name)}.md')
+
+
+def done(folder, name):
+    check_turn(folder, name)
+
+    if name not in folder.open():
+        print(f'{name} is in the list already')
+
+        return
+
+    if os.path.lexists(folder.list) and not os.path.isfile(folder.list):
+        raise Problem(f'{folder.list} is no file: move it to archive/older/ first')
+
+    was = read(folder.list) if os.path.exists(folder.list) else None
+    before = was or ''
+    write(folder.list, f'{before}{chr(10) if before and not before.endswith(chr(10)) else ""}{name} {now().date().isoformat()}\n', was)
+    print(f'{name} is done')
+
+
+def new(folder):
+    if os.path.isdir(folder.path) and not folder.is_empty():
+        raise Problem(f'{folder.path} has files already')
+
+    for name in ('tests', 'questions'):
+        os.makedirs(folder.at(name), exist_ok=True)
+
+    files = {
+        '.gitignore': '*\n',
+        'index.md': '# Orchestrator memory\n\nThe files are those of "Memory" in the orch rules. Below: one line per file in decisions/, and per file that is none of those.\n',
+        'state.md': '',
+        'migrations': ''.join(f'{name} {now().date().isoformat()}\n' for name in available()),
+    }
+
+    for name, text in files.items():
+        if not os.path.lexists(folder.at(name)):
+            write(folder.at(name), text)
+
+    print(f'made {folder.path}')
+
+
+def copy(folder):
+    refuse_newer(folder)
+    names = [name for name in os.listdir(folder.path) if name == 'decisions' or (name.endswith('.md') and name != 'log.md')]
+    print(f'copy {save_copy(folder, now().date().isoformat(), names)}')
+
+
+def plain(line):
+    """A line as `missing` compares it: without its list mark, bold marks and extra spaces."""
+    return ' '.join(re.sub(r'^\s*(?:[-*+>]\s+|\d+[.)]\s+)*', '', line).replace('**', '').split())
+
+
+def files_below(top, is_left_out=lambda path: False):
+    for place, folders, names in os.walk(top):
+        folders[:] = sorted(name for name in folders if not is_left_out(os.path.join(place, name)))
+
+        for name in sorted(names):
+            path = os.path.join(place, name)
+
+            if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) <= LARGE:
+                yield path
+
+
+def missing(folder, copied):
+    def is_copy(path):
+        return os.path.dirname(path) == folder.archive and bool(OWN_COPY.match(os.path.basename(path)))
+
+    def bytes_of(path):
+        with open(path, 'rb') as file:
+            return file.read()
+
+    if not os.path.isdir(copied):
+        raise Problem(f'there is no copy {copied}')
+
+    contents = {bytes_of(path) for path in files_below(folder.path, is_copy)}
+    texts = [content.decode('utf-8', 'surrogateescape') for content in contents if b'\0' not in content]
+    lines = {plain(line) for text in texts for line in text.split('\n')}
+    everything = '\n'.join(sorted(lines))
+
+    for path in files_below(copied):
+        name = os.path.relpath(path, copied)
+        content = bytes_of(path)
+
+        if content in contents or name in ('NOT-COPIED.txt', 'migrations'):
+            continue
+
+        if re.search(rb'[\0-\x08]', content):
+            print(f'{name}: the whole file')
+            continue
+
+        for number, line in enumerate(content.decode('utf-8', 'surrogateescape').split('\n'), 1):
+            wanted = plain(line)
+
+            # A short line can stand in another by chance.
+            if wanted and not HEADING.match(line) and wanted not in lines and (len(wanted) < 12 or wanted not in everything):
+                print(f'{name}:{number}: {line.strip()[:300]}'.encode('utf-8', 'replace').decode())
+
+
+def main():
+    arguments = sys.argv[1:]
+
+    if arguments in (['-h'], ['--help']):
+        print(USAGE)
+
+        return
+
+    commands = {'start': (start, 0), 'tidy': (tidy, 0), 'copy': (copy, 0), 'new': (new, 0), 'begin': (begin, 1), 'done': (done, 1), 'missing': (missing, 1)}
+    command, count = commands.get(arguments[0] if arguments else '', (None, 0))
+
+    if command is None or len(arguments) != count + 2 or not os.path.isabs(arguments[-1]):
+        raise Usage
+
+    folder = Folder(os.path.normpath(arguments[-1]))
+
+    if command is new:
+        new(folder)
+
+        return
+
+    if not os.path.isdir(folder.path):
+        if command is start:
+            return
+
+        raise Problem(f'there is no {folder.path}')
+
+    # One at a time: two sessions can start in the same project. The lock ends with this process.
+    lock = os.open(folder.path, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+
+    if command is tidy:
+        refuse_newer(folder)
+
+        if folder.open() and not folder.is_empty():
+            raise Problem(f'not tidied, as migrations are open: {", ".join(folder.open())}')
+
+    command(folder, *arguments[1:-1])
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Usage:
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+    except (Problem, OSError) as error:
+        print(f'orch-memory: {error}', file=sys.stderr)
+        sys.exit(1)

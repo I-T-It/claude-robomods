@@ -343,7 +343,7 @@ export function parseQuestions(stateMd: string): string[] {
   return listUnder(stateMd, /question/i)
 }
 
-/** The parked items in `.ai/orchestrator/state.md`: the items under the first heading that says "saved for later". */
+/** The parked items in a file: the items under the first heading that says "saved for later". */
 export function parseSavedForLater(stateMd: string): string[] {
   return listUnder(stateMd, /saved\s+for\s+later/i)
 }
@@ -375,6 +375,16 @@ const NEXT_HEADING = /^#{1,6}\s+next\b/i
  */
 export function parseUpNext(stateMd: string): string[] {
   return listUnder(stateMd, headingLine(stateMd, UP_NEXT_HEADING) === undefined ? NEXT_HEADING : UP_NEXT_HEADING)
+}
+
+/**
+ * What comes next and what is parked: the "Up next" and "Saved for later" items of `.ai/orchestrator/next.md`, then those of a
+ * `state.md` that (still) has them there. An item in both is listed once.
+ */
+export function parseQueue({ nextMd, stateMd }: { nextMd: string; stateMd: string }): Pick<Snapshot, 'savedForLater'> & { upNext: string[] } {
+  const listed = (parse: (text: string) => string[]): string[] => [...new Set([...parse(nextMd), ...parse(stateMd)])]
+
+  return { upNext: listed(parseUpNext), savedForLater: listed(parseSavedForLater) }
 }
 
 /** The steps only the user can take, with no deadline: the items under the first heading that says "only you". */

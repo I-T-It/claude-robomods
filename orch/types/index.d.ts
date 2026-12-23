@@ -180,7 +180,7 @@ export type Snapshot = {
   /** The `id` of the test whose PRs are on the test checkout (`liveTestOf`); null when there is none. */
   liveTest?: string | null
   savedForLater: string[]
-  /** What still has to be done for the whole project but cannot start yet, from `state.md`'s "Up next" heading (else the older "Next"), in the order written; a snapshot taken before a reload may lack it until the next refresh. */
+  /** What still has to be done for the whole project but cannot start yet, from the "Up next" heading of `next.md` (or of a `state.md` that still has it, or the older "Next"), in the order written; a snapshot taken before a reload may lack it until the next refresh. */
   upNext?: string[]
   /** The steps only the user can take, with no deadline, from `state.md`'s "Only you" heading; a snapshot taken before a reload may lack it until the next refresh. */
   onlyYou?: string[]

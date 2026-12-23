@@ -11,6 +11,42 @@ export const MAX_NEWS_TEXT = 200
 /** Why an item is urgent; the user then also reads it in chat and gets a notification. */
 export const URGENT = ['damage', 'security', 'stopped'] as const
 
+/** The tool the orchestrator reports news with; the model sees it as `mcp__orch__news`. It says when not to use it, as its rules are what tells the user where to read the news. */
+export const NEWS_TOOL = {
+  name: 'news',
+  description:
+    'Orchestrator mode, for the orchestrator only: reports what is new for the user, for `/orch briefing` and the Orchestrator panel. Use it only when the ' +
+    "orchestrator rules you were given say so: the user does not see the news in chat, so without those rules tell them in chat. A newer item about the same thing " +
+    'replaces the older one, so each text has to make sense by itself.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        minItems: 1,
+        items: {
+          type: 'object',
+          properties: {
+            about: { type: 'string', description: 'What it is about, by the name the user knows it by: `#12`, `q204`, the title of a test.' },
+            text: { type: 'string', description: `What happened, in plain words on one line, at most ${MAX_NEWS_TEXT} characters.` },
+            urgent: {
+              type: 'string',
+              enum: [...URGENT],
+              description: 'Only when the user has to know at once: damage or lost work (damage), a security problem (security), or all work stopped (stopped).',
+            },
+          },
+          required: ['about', 'text'],
+        },
+      },
+    },
+    required: ['items'],
+  },
+} as const
+
+/** What the model reads after reporting `count` items; `isShown` is whether the panel is on screen. */
+export const newsNotedText = (count: number, isShown: boolean): string =>
+  `Noted: ${count} ${count === 1 ? 'item' : 'items'}.${isShown ? '' : ' The Orchestrator panel is not on screen: add "`/orch panel` opens it" to what you tell the user.'}`
+
 type Report = Omit<NewsItem, 'at'>
 
 const lineOf = (value: unknown): string => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '')

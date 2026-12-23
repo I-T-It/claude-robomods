@@ -23,7 +23,7 @@ export const BUTTON_TOOL = {
       id: { type: 'string', description: 'A short name, 1 to 40 of a-z, 0-9 and -. Saving the same id again replaces the button.' },
       label: { type: 'string', description: 'The text on the button, up to 24 characters.' },
       about: { type: 'string', description: 'One sentence on what a press does.' },
-      case: { type: 'string', description: "The start of the case's text, such as `Case 2`; empty for a button that belongs to no case." },
+      case: { type: 'string', description: "The start of the case's text, such as `c2`; empty for a button that belongs to no case." },
       on: { type: 'string', description: 'The bash script a press runs, from the repo root with `bash -euo pipefail`. For a switch, the script that turns it on.' },
       off: { type: 'string', description: 'Only for a switch: the script that turns it off.' },
       effect: {

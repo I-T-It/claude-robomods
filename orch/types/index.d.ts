@@ -167,6 +167,12 @@ export type Snapshot = {
   questions: string[]
   /** The open questions from the files in `.ai/orchestrator/questions/`, blocking first; a snapshot taken before a reload may lack it until the next refresh. */
   questionFiles?: Question[]
+  /** The user's tests from the files in `.ai/orchestrator/tests/`, by file name; a snapshot taken before a reload may lack them until the next refresh. */
+  tests?: LiveTest[]
+  /** The files there that are no test. */
+  brokenTests?: BrokenTest[]
+  /** The `id` of the test whose PRs are on the test checkout (`liveTestOf`); null when there is none. */
+  liveTest?: string | null
   savedForLater: string[]
   /** What still has to be done for the whole project but cannot start yet, from `state.md`'s "Up next" heading (else the older "Next"), in the order written; a snapshot taken before a reload may lack it until the next refresh. */
   upNext?: string[]
@@ -366,6 +372,18 @@ declare module 'claude-code' {
       /** What a press that ran nothing says, in the place of that button's status; null when there is nothing to say. */
       buttonNote: { id: string; text: string } | null
       buttonSeen: SeenButton | null
+      /** What the orchestrator reported with the news tool, by repo root; the store key `news:<root>` keeps it across sessions. A repo is not in it until it was read, and so it is with the next three. */
+      news: Record<string, News>
+      /** The folds of the panel, by repo root; the store key `folds:<root>` keeps them. */
+      folds: Record<string, Folds>
+      /** What the user collected for Send, by repo root; the store key `draft:<root>` keeps it. */
+      draft: Record<string, Draft>
+      /** The PRs whose test a Send that is still on its way accepts, by repo root, each as `<number>@<head>`. */
+      acceptsSending: Record<string, string[]>
+      /** The names of what the user was notified of (`markNotified`), by repo root, from when the mode was turned on; the store key `notified:<root>` keeps them. */
+      notified: Record<string, string[]>
+      /** Whether the last notification had no way out: this terminal has no channel for one, and `notify-send` is not there or failed. */
+      cannotNotify: boolean
       /** The load of the module that claimed the session last (its `session.start`); an older load that sees another id stops its timers. */
       loadId: string
     }

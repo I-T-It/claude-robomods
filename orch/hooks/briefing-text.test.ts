@@ -244,6 +244,7 @@ Type in chat: c19 ok, or c19 problem: and what you saw`)
   test('nothing to test, and a PR on the checkout without cases', () => {
     const none = { tests: [], broken: [], live: undefined, checkout: null, pullRequests: PRS }
 
+    expect(testCasesText({ ...none, oldCases: '- #22: search\n  - Case 1: type a word' })).toBe('- [#22](https://example.test/22): search  \n  - Case 1: type a word')
     expect(testCasesText(none)).toBe('Nothing to test now.')
     expect(testCasesText({ ...none, checkout: { branch: null, head: headOf('d'), isOnMain: false, pullRequest: PRS[1] ?? null } })).toBe('[#22](https://example.test/22) Search: no cases written yet')
   })

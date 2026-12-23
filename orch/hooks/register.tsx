@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, ProcessRunResult, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Stop, TestButton, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, Draft, LiveTest, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Snapshot, Stop, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -16,6 +16,21 @@ import {
   withCarried,
 } from './accepted'
 import type { AcceptKind } from './accepted'
+import {
+  changeDraft,
+  changeNews,
+  draftIn,
+  liveTestIn,
+  loadKept,
+  markPresent,
+  newsIn,
+  notifyUser,
+  openPullRequestsOf,
+  readBriefingFiles,
+  settleKept,
+  sourcesOf,
+} from './briefing-actions'
+import { briefingText, forYou, questionsText, testCasesText } from './briefing-text'
 import { buttonLabel, isCaseNamed, lastLineOf, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff, timeOf } from './buttons'
 import { buttonsToShow, CHECKOUT_MOVED, keptOutputOf, labelWidthOf, paddedLabel, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
 import {
@@ -51,8 +66,11 @@ import {
   STOP_PROMPT,
   stopContextOf,
 } from './context'
+import { acceptOf, briefingPrompt, consentOf, endSending, reactionKey, settled, startSending, unsentOf } from './draft'
+import type { TestAccept } from './draft'
 import { APPROVE_BLOCK, approvesTestRun, checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
 import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
+import { addNews, NEWS_TOOL, newsNotedText, recentNews, reportedNews } from './news'
 import {
   acceptedMarker,
   acceptedPathOf,
@@ -78,11 +96,7 @@ import {
   blocksOf,
   nextQuestionId,
   optionParts,
-  orderQuestions,
-  parseQuestionFile,
   previousQuestionId,
-  questionFileNames,
-  questionsDirOf,
   sentStill,
   shownQuestion,
   unsentQuestions,
@@ -139,6 +153,7 @@ import {
   splitPullRequests,
   stackBasesOf,
   taskLineOf,
+  testingNowText,
   testingPullRequest,
   testingSummary,
   withChangedAt,
@@ -167,6 +182,7 @@ const againSeenAt = atom({ plugin: 'orch', key: 'againSeenAt' } as const, {})
 const carried = atom({ plugin: 'orch', key: 'carried' } as const, {})
 const questionPicks = atom({ plugin: 'orch', key: 'questionPicks' } as const, {})
 const questionsSent = atom({ plugin: 'orch', key: 'questionsSent' } as const, {})
+const acceptsSending = atom({ plugin: 'orch', key: 'acceptsSending' } as const, {})
 const questionAt = atom({ plugin: 'orch', key: 'questionAt' } as const, null)
 const buttons = atom({ plugin: 'orch', key: 'buttons' } as const, {})
 const buttonNote = atom({ plugin: 'orch', key: 'buttonNote' } as const, null)
@@ -243,6 +259,9 @@ let pendingTimer: Timer | null = null
 /** Whether the panel was seen holding the keyboard since `pending` was set: then it losing it (Esc, a click elsewhere) closes the question. */
 let pendingSawFocus = false
 let isRefreshing = false
+/** Whether a press of Send in the panel is being put together, and how many of its prompts are on their way in this load. */
+let isSendStarting = false
+let sendsUnderWay = 0
 let isRefreshingAgents = false
 let lastRefreshAt = 0
 /**
@@ -296,16 +315,6 @@ async function readText($: EngineInterface, path: string): Promise<string> {
   } catch {
     return ''
   }
-}
-
-/** The open questions: each `.md` file in the repo's questions folder (one per sub-question in a file that has them), blocking first. No folder, or a file that cannot be read, is no question. */
-async function readQuestions($: EngineInterface, root: string): Promise<Question[]> {
-  const dir = questionsDirOf(root)
-  const entries = await $.fs.list(dir).catch(() => [])
-  const names = Array.isArray(entries) ? questionFileNames(entries) : []
-  const questions = await Promise.all(names.map(async name => parseQuestionFile(name.replace(/\.md$/, ''), await readText($, `${dir}/${name}`))))
-
-  return orderQuestions(questions.flat())
 }
 
 /**
@@ -539,6 +548,9 @@ async function refresh($: EngineInterface): Promise<void> {
           todo: [],
           questions: [],
           questionFiles: [],
+          tests: [],
+          brokenTests: [],
+          liveTest: null,
           savedForLater: [],
           upNext: [],
           onlyYou: [],
@@ -554,7 +566,7 @@ async function refresh($: EngineInterface): Promise<void> {
     }
 
     const errors: string[] = []
-    const [worktreeRun, prRun, stateMd, questionFiles] = await Promise.all([
+    const [worktreeRun, prRun, stateMd, files] = await Promise.all([
       $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: root }),
       $.process
         .run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json', PR_FIELDS], {
@@ -563,7 +575,7 @@ async function refresh($: EngineInterface): Promise<void> {
         })
         .catch(() => null),
       readText($, stateMdOf(root)),
-      readQuestions($, root),
+      readBriefingFiles($, root),
     ])
 
     if (prRun === null || prRun.exitCode !== 0) {
@@ -575,6 +587,7 @@ async function refresh($: EngineInterface): Promise<void> {
     const testGroups = parseTestGroups(stateMd)
     const testCheckout = await testCheckoutOf($, root, worktrees, pullRequests, testingPullRequest(stateMd), testGroups)
     const acceptAgain = parseAcceptAgain(stateMd)
+    const liveTest = await liveTestIn($, root, testCheckout, files.tests)
 
     // A newer load may have claimed the session while git and gh ran: what this one read is not drawn then.
     if (await isReplaced($)) {
@@ -583,7 +596,7 @@ async function refresh($: EngineInterface): Promise<void> {
 
     // A question the orchestrator moved to `answered/` is no longer sent: its file is gone.
     await update($, questionsSent, current => {
-      const kept = sentStill(current[root] ?? [], questionFiles)
+      const kept = sentStill(current[root] ?? [], files.questions)
 
       return kept.length === (current[root] ?? []).length ? current : { ...current, [root]: kept }
     })
@@ -606,7 +619,8 @@ async function refresh($: EngineInterface): Promise<void> {
       isWalkthrough ? await walkedMarks($) : undefined,
     )
 
-    await update($, snapshot, current =>
+    const before = await read($, snapshot)
+    const data = await update($, snapshot, current =>
       withChangedAt(current, {
         repoRoot: root,
         repoName: root.split('/').pop() ?? root,
@@ -618,7 +632,10 @@ async function refresh($: EngineInterface): Promise<void> {
         holds: parseHolds(stateMd),
         todo: parseToDo(stateMd),
         questions: parseQuestions(stateMd),
-        questionFiles,
+        questionFiles: files.questions,
+        tests: files.tests,
+        brokenTests: files.broken,
+        liveTest: liveTest?.id ?? null,
         savedForLater: parseSavedForLater(stateMd),
         upNext: parseUpNext(stateMd),
         onlyYou: parseOnlyYou(stateMd),
@@ -629,6 +646,11 @@ async function refresh($: EngineInterface): Promise<void> {
         errors,
       }),
     )
+
+    if (data !== null) {
+      await settleKept($, data, before, files, await read($, agents))
+    }
+
     lastRefreshAt = fetchedAt
     await showStatus($)
   } finally {
@@ -764,14 +786,31 @@ async function showStatus($: EngineInterface): Promise<void> {
 
   const running = await read($, agents)
   const data = await read($, snapshot)
-  // A ready PR an agent still works on is not there to check yet, and one whose Accept was pressed is checked.
-  const records = (await read($, accepts))[data?.repoRoot ?? ''] ?? []
-  const seenAgain = (await read($, againSeenAt))[data?.repoRoot ?? ''] ?? {}
-  const found = (await read($, carried))[data?.repoRoot ?? ''] ?? {}
-  const ready = splitPullRequests(data?.pullRequests ?? [], data?.worktrees ?? [], running).ready.filter(
-    pr => acceptedRecord(records, pr, 'review', seenAgain, found) === undefined,
-  ).length
+  const ready = data === null ? 0 : (await reviewsOf($, data)).length
+
   $.ui.status(`orch · ${running.length} running · ${ready} to check`)
+}
+
+/** The PRs that wait for the user's code review: a ready PR an agent still works on is not there to check yet, and one whose Accept was pressed is checked. */
+async function reviewsOf($: EngineInterface, { repoRoot: root, pullRequests, worktrees }: Snapshot): Promise<PullRequest[]> {
+  const records = (await read($, accepts))[root] ?? []
+  const seenAgain = (await read($, againSeenAt))[root] ?? {}
+  const found = (await read($, carried))[root] ?? {}
+
+  return splitPullRequests(pullRequests, worktrees, await read($, agents)).ready.filter(pr => acceptedRecord(records, pr, 'review', seenAgain, found) === undefined)
+}
+
+const headKey = ({ number, headRefOid }: Pick<PullRequest, 'number' | 'headRefOid'>): string => `${number}@${headRefOid}`
+
+/** The tests the user is done with, which Send accepts: the panel names them on its button and hands them to `sendBriefing`. One whose accept is on its way is not among them. */
+export async function testAcceptsOf($: EngineInterface, root: string, draft: Draft, tests: readonly LiveTest[], pullRequests: readonly PullRequest[]): Promise<TestAccept[]> {
+  const records = (await read($, accepts))[root] ?? []
+  const seenAgain = (await read($, againSeenAt))[root] ?? {}
+  const found = (await read($, carried))[root] ?? {}
+  const sending = (await read($, acceptsSending))[root] ?? []
+  const accepted = pullRequests.filter(pr => sending.includes(headKey(pr)) || acceptedRecord(records, pr, 'tested', seenAgain, found) !== undefined).map(pr => pr.number)
+
+  return tests.flatMap(test => acceptOf(draft, test, pullRequests, accepted) ?? [])
 }
 
 async function setStop($: EngineInterface, next: Stop | null): Promise<void> {
@@ -1720,7 +1759,7 @@ async function openQuestions($: EngineInterface, id: string): Promise<void> {
  * Clicking an option picks it and goes on to the next question, not round from the last; clicking the picked one again
  * takes the pick back and stays.
  */
-async function pickOption($: EngineInterface, id: string, letter: string): Promise<void> {
+export async function pickOption($: EngineInterface, id: string, letter: string): Promise<void> {
   const { root, open } = await unsentQuestionsOf($)
 
   await update($, questionPicks, current => ({ ...current, [root]: withPick(current[root] ?? {}, id, letter) }))
@@ -1783,12 +1822,234 @@ async function sendAnswers($: EngineInterface): Promise<void> {
   }
 }
 
+/**
+ * Send in the panel: everything the user collected, the answers of the Questions pane and the tests they are done with, in one
+ * prompt that counts as their own act (`consent`). A button returns this promise from its `onPress`: only a prompt sent before
+ * the press is over counts so. It does not wait for the prompt to go in, which is when the turn that runs now ends: until then
+ * the items are on "sending", and a second press sends nothing again.
+ *
+ * What changed since the user reacted to it is left out, and of `accepts`, the tests the button named, those that no longer
+ * hold. One it did not name is never sent.
+ */
+export async function sendBriefing($: EngineInterface, accepts: readonly TestAccept[]): Promise<void> {
+  const data = await read($, snapshot)
+
+  if (data === null || isSendStarting) {
+    return
+  }
+
+  isSendStarting = true
+
+  try {
+    const root = data.repoRoot
+    const files = await readBriefingFiles($, root)
+    const before = await draftIn($, root)
+    let draft = before
+
+    // Marked in the same step as it is settled, so that nothing collected meanwhile is marked without being sent.
+    await changeDraft($, root, current => {
+      // Whether a remark that went out was handled shows in the panel, at a refresh: here every line counts as there.
+      const lines = current.collected.flatMap(({ reaction }) => (reaction.kind === 'remark' ? [reaction.line] : []))
+
+      draft = settled(current, sourcesOf(data, files, lines))
+
+      return startSending(draft)
+    })
+
+    const tests = files.isRead.tests ? files.tests : (data.tests ?? [])
+    const pullRequests = openPullRequestsOf(data)
+    const holding = (await testAcceptsOf($, root, draft, tests, pullRequests)).map(accept => JSON.stringify(accept))
+    const sending = (await read($, acceptsSending))[root] ?? []
+    const named = accepts.filter(accept => !accept.pullRequests.every(pr => sending.includes(headKey(pr))))
+    const sentAccepts = named.filter(accept => holding.includes(JSON.stringify(accept)))
+    const leftOut = unsentOf(before).length - unsentOf(draft).length + named.length - sentAccepts.length
+    const { open } = await unsentQuestionsOf($)
+    const answers = answeredQuestions(open, (await read($, questionPicks))[root] ?? {}, questionTexts[root] ?? {})
+    const outgoing = { draft, tests, questions: files.isRead.questions ? files.questions : (data.questionFiles ?? []), answers, accepts: sentAccepts }
+    const [text, consent] = [briefingPrompt(outgoing), consentOf(outgoing)]
+
+    if (leftOut > 0) {
+      $.ui.toast(`orch: ${leftOut} ${leftOut === 1 ? 'item changed since your answer and was' : 'items changed since your answer and were'} left out`)
+    }
+
+    if (text === null || consent === null) {
+      return
+    }
+
+    const ids = answers.map(({ question }) => question.id)
+
+    await update($, questionsSent, current => ({ ...current, [root]: [...(current[root] ?? []), ...ids] }))
+    await update($, acceptsSending, current => ({ ...current, [root]: [...(current[root] ?? []), ...sentAccepts.flatMap(accept => accept.pullRequests.map(headKey))] }))
+    sendsUnderWay += 1
+    background(endSend($, root, $.prompt.submit({ text, asUser: true, consent }), { draft, accepts: sentAccepts, ids }))
+  } finally {
+    isSendStarting = false
+  }
+}
+
+/** The end of a Send: its items are on sent, with the accepts noted and the answers gone, or everything is collected again. */
+async function endSend($: EngineInterface, root: string, sending: Promise<{ drop?: string }>, { draft, accepts: tests, ids }: { draft: Draft; accepts: readonly TestAccept[]; ids: string[] }): Promise<void> {
+  const reactions = unsentOf(draft).map(item => item.reaction)
+
+  try {
+    const { drop } = await sending.catch(() => ({ drop: '' }))
+    const at = drop === undefined ? await $.clock.now() : null
+
+    await changeDraft($, root, current => endSending(current, at, reactions.map(reactionKey)))
+
+    if (drop !== undefined) {
+      await update($, questionsSent, current => ({ ...current, [root]: (current[root] ?? []).filter(id => !ids.includes(id)) }))
+      $.ui.toast(`orch: could not send it${drop === '' ? '' : ` (${drop})`}; everything is kept`)
+
+      return
+    }
+
+    questionTexts = { ...questionTexts, [root]: withoutIds(questionTexts[root] ?? {}, ids) }
+    await update($, questionPicks, current => ({ ...current, [root]: withoutIds(current[root] ?? {}, ids) }))
+
+    for (const pr of tests.flatMap(test => test.pullRequests)) {
+      await recordAccept($, root, pr, 'tested')
+    }
+
+    for (const reaction of reactions) {
+      if (reaction.kind === 'review') {
+        await recordAccept($, root, { number: reaction.pr, headRefOid: reaction.sha }, 'review')
+      }
+    }
+  } finally {
+    const done = tests.flatMap(test => test.pullRequests.map(headKey))
+
+    sendsUnderWay -= 1
+    await update($, acceptsSending, current => ({ ...current, [root]: (current[root] ?? []).filter(key => !done.includes(key)) }))
+  }
+}
+
+/** What the briefing keeps of this repo, from the store into the state. A Send this load did not start ended with the load or the session that did. */
+export async function loadBriefing($: EngineInterface): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    await loadKept($, root)
+
+    if (sendsUnderWay === 0) {
+      await changeDraft($, root, draft => endSending(draft, null))
+      await update($, acceptsSending, current => ({ ...current, [root]: [] }))
+    }
+  }
+}
+
+/**
+ * The news tool. The model can call it with no rule that says so, and the panel is not where the user reads then: it is refused
+ * unless the mode is on, and its own text says to go by the rules.
+ */
+async function takeNews($: EngineInterface, agentId: string | undefined, input: Readonly<Record<string, unknown>>): Promise<{ deny: string } | { result: string }> {
+  if (agentId !== undefined) {
+    return { deny: 'Only the orchestrator reports news to the user: put it in your report.' }
+  }
+
+  if (!(await isModeOn($))) {
+    return { deny: 'Orchestrator mode is off, so there is no panel for news: tell the user in chat.' }
+  }
+
+  const root = await repoRoot($)
+
+  if (root === null) {
+    return { deny: 'Not in a git repository, so there is no panel for news: tell the user in chat.' }
+  }
+
+  const { items, problems } = reportedNews(input)
+
+  if (problems.length > 0) {
+    return { deny: `Nothing was noted. ${problems.join('; ')}.` }
+  }
+
+  const now = await $.clock.now()
+
+  await changeNews($, root, news => addNews(news, items, now))
+
+  return { result: newsNotedText(items.length, (await $.ui.panes().catch(() => [])).some(pane => pane.id === PANE && pane.isShown)) }
+}
+
+/**
+ * What `/orch briefing`, `/orch questions` and `/orch testcases` print. The files are read now, the PRs are those of the last
+ * refresh. With the mode off nothing refreshes, so then that is done first.
+ */
+async function printed($: EngineInterface, what: 'briefing' | 'questions' | 'testcases'): Promise<string> {
+  const root = await repoRoot($)
+
+  if (root === null) {
+    return 'Not in a git repository, so there is nothing to print.'
+  }
+
+  if (!(await isModeOn($)) || (await read($, snapshot))?.repoRoot !== root) {
+    await loadAccepts($)
+    await refreshAgents($)
+    await refresh($)
+  }
+
+  const data = await read($, snapshot)
+  const files = await readBriefingFiles($, root)
+  const pullRequests = data === null ? [] : openPullRequestsOf(data)
+  // What went out with Send waits for the orchestrator, not for the user.
+  const reacted = (await draftIn($, root)).collected.flatMap(({ reaction, sent }) => (reaction.kind === 'approval' && sent !== null ? [reaction.question] : []))
+  const questions = unsentQuestions(files.questions, [...((await read($, questionsSent))[root] ?? []), ...reacted])
+
+  // Each text starts with a title of its own: the engine writes the name of the plugin in front of the first line.
+  if (what === 'questions') {
+    return `**Questions**\n\n${questionsText({ questions, pullRequests })}`
+  }
+
+  const stateMd = await readText($, stateMdOf(root))
+  const checkout = data?.testCheckout ?? null
+  const { tests, broken } = files
+  const testing = { tests, broken, live: await liveTestIn($, root, checkout, tests), checkout, pullRequests, oldCases: tests.length + broken.length === 0 ? testingNowText(stateMd) : '' }
+
+  if (what === 'testcases') {
+    return `**Test cases**\n\n${testCasesText(testing)}`
+  }
+
+  const now = await $.clock.now()
+
+  return briefingText({
+    ...testing,
+    repoName: root.split('/').pop() ?? root,
+    now,
+    errors: data?.errors ?? [],
+    news: recentNews(await newsIn($, root), now),
+    forYou: forYou({ questions, reviews: data === null ? [] : await reviewsOf($, data), pullRequests, todo: parseToDo(stateMd) }),
+    holds: parseHolds(stateMd),
+    counts: {
+      agents: (await read($, agents)).length,
+      upNext: parseUpNext(stateMd).length,
+      onlyYou: parseOnlyYou(stateMd).length,
+      savedForLater: parseSavedForLater(stateMd).length,
+    },
+  })
+}
+
+/** The end of a turn of the orchestrator: a notification of what came up in it. */
+async function notifyOfTurn($: EngineInterface): Promise<void> {
+  const root = await repoRoot($)
+
+  if (root !== null) {
+    await notifyUser($, root, `${PANE_TITLE}: ${root.split('/').pop() ?? root}`)
+  }
+}
+
 async function turnOn($: EngineInterface): Promise<void> {
+  const wasOn = await isModeOn($)
+  const root = await repoRoot($)
+
   await update($, isOn, () => true)
   await setStop($, null)
   startTimers($)
   await $.ui.open({ id: PANE, title: PANE_TITLE })
+  await loadBriefing($)
   await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadUpNextFolded($), loadAccepts($), loadButtons($)])
+
+  if (!wasOn && root !== null) {
+    await markPresent($, root)
+  }
 }
 
 async function turnOff($: EngineInterface): Promise<void> {
@@ -2387,12 +2648,14 @@ export const register: Register = on => {
     await update($, loadId, () => LOAD_ID).catch(() => undefined)
     await $.command.register({
       name: 'orch',
-      description: 'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh',
-      argumentHint: '[off|stop [now]|continue|agents <N|edge>|panel|plan [path]|refresh]',
+      description:
+        'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh; /orch briefing, /orch questions and /orch testcases print how things stand',
+      argumentHint: '[off|stop [now]|continue|agents <N|edge>|panel|plan [path]|refresh|briefing|questions|testcases]',
     })
     await $.tool.register(PLAN_TOOL)
     await $.tool.register(BUTTON_TOOL)
     await $.tool.register(SAFE_TO_QUIT_TOOL)
+    await $.tool.register(NEWS_TOOL)
 
     // A reload drops the timer of a plan pane that stayed open, and a view it kept can be from before plans had versions.
     if ((await $.ui.panes().catch(() => [])).some(pane => pane.id === PLAN_PANE)) {
@@ -2414,6 +2677,7 @@ export const register: Register = on => {
       void loadUpNextFolded($)
       void loadAccepts($)
       void loadButtons($)
+      background(loadBriefing($))
     }
 
     return next(e)
@@ -2440,6 +2704,12 @@ export const register: Register = on => {
         text: 'Orchestrator mode off.',
         context: ['The orch mod turned orchestrator mode off. Work normally again; the orch:* agents are gone.'],
       }
+    }
+
+    // For the user alone: the text goes in no request to the model, and no turn starts. During a turn the command waits until it
+    // ends, as a command does that is not registered `immediate`: one answered in a turn has its text in that turn's requests.
+    if (arg === 'briefing' || arg === 'questions' || arg === 'testcases') {
+      return { text: await printed($, arg), isTextDisplayOnly: true }
     }
 
     if (arg === 'panel' || arg === 'refresh') {
@@ -2512,7 +2782,7 @@ export const register: Register = on => {
 
     if (arg !== '' && arg !== 'on') {
       return {
-        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan or /orch refresh.`,
+        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan, /orch refresh, /orch briefing, /orch questions or /orch testcases.`,
       }
     }
 
@@ -2748,6 +3018,8 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('tool.call', { tool: 'mcp__orch__news' }, async ($, e) => takeNews($, e.agentId, e as unknown as Record<string, unknown>))
+
   // The orchestrator opens a feature plan in the Plan pane with this tool.
   on('tool.call', { tool: 'mcp__orch__open_plan' }, async ($, e) => {
     const path = (e as unknown as { path?: unknown }).path
@@ -2839,6 +3111,10 @@ export const register: Register = on => {
       await followPlan($).catch(() => undefined)
       isInTurn = false
       turnVersion = null
+
+      if (await isModeOn($)) {
+        background(notifyOfTurn($))
+      }
     }
 
     if (e.agentId === undefined && (await isModeOn($)) && (await $.clock.now()) - lastRefreshAt > TURN_REFRESH_GAP_MS) {

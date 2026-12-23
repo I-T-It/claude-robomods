@@ -79,6 +79,44 @@ export type TestFeature = { text: string; isChanged: boolean; cases: TestCase[] 
  */
 export type TestGroup = { title: string; pullRequests: { number: number; sha: string }[]; features: TestFeature[] }
 
+/**
+ * What the user's test of a case came to, from its `result` line: `todo` without one, `retest` when a fix touched it, `problem`
+ * while what they saw is being fixed. `on` is the date as written, empty when there is none.
+ */
+export type CaseResult = { kind: 'todo' } | { kind: 'accepted'; on: string } | { kind: 'retest'; why: string } | { kind: 'problem'; on: string; text: string }
+
+/**
+ * A case of a test file, a `## c19 <title>` section. `start` is where it starts and `data` what it needs. `steps` and `see`
+ * (what follows `See:`) keep their line breaks as written, for `blocksOf`.
+ */
+export type LiveTestCase = {
+  id: string
+  title: string
+  pr: number | null
+  start: string | null
+  data: string | null
+  result: CaseResult
+  steps: string
+  see: string
+}
+
+/**
+ * A test the user does by hand, from a file in `.ai/orchestrator/tests/`: `id` is the file name without `.md`, `pullRequests`
+ * each PR with the head to test, `round` goes up when there is something to test again, and `waits` says why it cannot be tested yet.
+ */
+export type LiveTest = {
+  id: string
+  title: string
+  pullRequests: { number: number; sha: string }[]
+  round: number
+  waits: string | null
+  summary: string
+  cases: LiveTestCase[]
+}
+
+/** A file in the tests folder that is no test, with what it lacks. */
+export type BrokenTest = { id: string; missing: string[] }
+
 /** Everything the panel shows that comes from git, gh and state.md, read in one refresh. */
 export type Snapshot = {
   repoRoot: string

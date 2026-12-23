@@ -16,7 +16,7 @@ export function questionFileNames(entries: readonly Pick<FsEntry, 'name' | 'kind
 const unquoted = (value: string): string => value.trim().replace(/^(["'])(.*)\1$/, '$2')
 
 /** The `key: value` lines between the `---` lines that open a file, and the rest. A file that does not open with `---` and close it has none. */
-function splitFrontmatter(text: string): { fields: Map<string, string>; body: string } {
+export function splitFrontmatter(text: string): { fields: Map<string, string>; body: string } {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
   const end = lines[0]?.trim() === '---' ? lines.findIndex((line, index) => index > 0 && line.trim() === '---') : -1
 
@@ -38,7 +38,7 @@ function splitFrontmatter(text: string): { fields: Map<string, string>; body: st
 }
 
 /** A PR or issue number from `588` or `#588`; anything else is no number. */
-function numberOf(value: string | undefined): number | null {
+export function numberOf(value: string | undefined): number | null {
   const found = /^#?(\d+)$/.exec(value?.trim() ?? '')
 
   return found?.[1] === undefined ? null : Number(found[1])
@@ -217,7 +217,7 @@ export function parseQuestionFile(id: string, text: string): Question[] {
 }
 
 /** Two ids in natural order: `q9` before `q10`. */
-function compareIds(a: string, b: string): number {
+export function compareIds(a: string, b: string): number {
   const left = a.split(/(\d+)/)
   const right = b.split(/(\d+)/)
 

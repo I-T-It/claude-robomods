@@ -730,6 +730,24 @@ test('an unknown /orch argument lists stop, stop now, continue and agents', asyn
   expect(answer).toContain('/orch agents <N|edge>')
 })
 
+test('/orch on is in the description and the argument hint of the command, and in the answer to an unknown argument', async ($, on) => {
+  host(on)
+  let registered: { description: string; argumentHint?: string } | undefined
+  on('command.register', (_$, e) => {
+    registered = e as never
+
+    return { value: { command: 'orch' } }
+  })
+  on('tool.register', () => ({ value: undefined }) as never)
+  on('ui.panes', () => ({ value: [] }) as never)
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  expect(registered?.description).toContain('/orch or /orch on turns it on')
+  expect(registered?.argumentHint).toContain('[on|off|')
+  expect((await $.command.run(orch('halt'))).text).toContain('Use /orch, /orch on, /orch off,')
+})
+
 test('the panel shows the PR under test, running agents, PRs in progress, ready for code review and to test, worktrees, questions and saved items', async ($, on) => {
   host(on)
   await $.command.run(orch(''))

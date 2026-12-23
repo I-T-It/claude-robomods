@@ -2747,8 +2747,8 @@ export const register: Register = on => {
     await $.command.register({
       name: 'orch',
       description:
-        'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch tidy, /orch panel, /orch plan [path], /orch refresh; /orch briefing, /orch questions and /orch testcases print how things stand',
-      argumentHint: '[off|stop [now]|continue|agents <N|edge>|tidy|panel|plan [path]|refresh|briefing|questions|testcases]',
+        'Orchestrator mode: /orch or /orch on turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch tidy, /orch panel, /orch plan [path], /orch refresh; /orch briefing, /orch questions and /orch testcases print how things stand',
+      argumentHint: '[on|off|stop [now]|continue|agents <N|edge>|tidy|panel|plan [path]|refresh|briefing|questions|testcases]',
     })
     await $.tool.register(PLAN_TOOL)
     await $.tool.register(BUTTON_TOOL)
@@ -2893,7 +2893,7 @@ export const register: Register = on => {
 
     if (arg !== '' && arg !== 'on') {
       return {
-        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch tidy, /orch panel, /orch plan, /orch refresh, /orch briefing, /orch questions or /orch testcases.`,
+        text: `Unknown argument "${arg}". Use /orch, /orch on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch tidy, /orch panel, /orch plan, /orch refresh, /orch briefing, /orch questions or /orch testcases.`,
       }
     }
 

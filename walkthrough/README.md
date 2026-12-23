@@ -65,7 +65,8 @@ they made. Other notes write a new one.
 Everything also has a button. Ask and flag need a text field, so they do not work in the phone app.
 
 By itself the mod only notes the commit a session starts on and which files Claude edits, for `session`. When a tour
-is ready and an IDE is connected, it opens the tour there too.
+is ready and an IDE is connected, it opens the tour there too. With Claude Code's `/ide`, that document moves along
+to each stop as you walk.
 
 ## What you see
 
@@ -116,6 +117,8 @@ Look closer
 
 `Look closer` lists what the guide suspects could be wrong. It is not checked, so treat it as a question to yourself.
 
+Changed lines that no step shows appear below the steps, under `Other changes at this stop`, so they are not lost.
+
 ### The end of a pull request
 
 ```text
@@ -154,7 +157,8 @@ with that field and `Done`.
 ## Settings, data and cost
 
 Both settings are per repository. The GitHub comment is off until you turn it on. The audience is empty until you set
-it, and tours are then written for a developer who knows the language. Notes typed with the command win over it.
+it, and tours are then written for a developer who knows the language. Notes typed with the command win over it. A
+tour that is already written keeps the audience it was written with.
 
 | Where | What |
 | --- | --- |

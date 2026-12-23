@@ -30,7 +30,7 @@
 ## Check
 
 - `<mod>/bin/orch-memory missing <copy> <root>` prints every line that is nowhere any more in the same words. Go through all of it: each is a double, replaced, finished, or said shorter by you. Put back any other.
-- Every PR number and every heading of `<copy>/state.md` that is no longer in `state.md` belongs to something finished: `grep -oE '#[0-9]+' <file> | sort -u` for both.
+- Every number (PR or issue) of `<copy>/state.md` and `<copy>/next.md` that is in none of `state.md`, `next.md`, `notes.md` and `tests/` now, and every heading that is gone, belongs to something finished: `grep -oE '#[0-9]+' <file> | sort -u` for both sides. A number that is still open goes back, also one that was only named as "before" or "after".
 - Every file that `index.md` names is there, and every file in `decisions/` is in it.
 
 ## Report

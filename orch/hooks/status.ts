@@ -192,6 +192,16 @@ export function testingPullRequest(stateMd: string): number | null {
   return named?.[1] === undefined ? null : Number(named[1])
 }
 
+/** The whole "testing now" section of `state.md` as written, for a project whose cases are not in test files yet; empty without one. */
+export function testingNowText(stateMd: string): string {
+  const lines = stateMd.split('\n')
+  const start = sectionStart(lines, TESTING_NOW)
+  const section = start === -1 ? [] : lines.slice(start + 1)
+  const end = section.findIndex(line => /^#{1,6}\s/.test(line) && !GROUP_HEADING.test(line))
+
+  return (end === -1 ? section : section.slice(0, end)).join('\n').trim()
+}
+
 /** A line's text without a `(changed)` mark at its end, and whether it had one. */
 function changedOf(text: string): { text: string; isChanged: boolean } {
   const unmarked = text.replace(/\s*\(changed\)\s*$/i, '')

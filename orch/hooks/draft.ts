@@ -153,8 +153,11 @@ export function settled(draft: Draft, sources: Sources): Draft {
 /** Send was pressed: what was not sent is on its way. */
 export const startSending = (draft: Draft): Draft => ({ ...draft, collected: draft.collected.map(item => (item.sent === null ? { ...item, sent: 'sending' } : item)) })
 
-/** The prompt went out `at`, or failed (null), which keeps everything. */
-export const endSending = (draft: Draft, at: number | null): Draft => ({ ...draft, collected: draft.collected.map(item => (item.sent === 'sending' ? { ...item, sent: at } : item)) })
+/** The prompt went out `at`, or failed (null), which keeps everything. `keys` are the items it had, as another one can be on its way; left out, all that are. */
+export const endSending = (draft: Draft, at: number | null, keys?: readonly string[]): Draft => ({
+  ...draft,
+  collected: draft.collected.map(item => (item.sent === 'sending' && (keys === undefined || keys.includes(reactionKey(item.reaction))) ? { ...item, sent: at } : item)),
+})
 
 /** Send again, on an item that stays on sent: it goes along with the next Send. */
 export const sendAgain = (draft: Draft, key: string): Draft => ({

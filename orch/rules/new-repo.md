@@ -4,6 +4,8 @@ Part of the orch rules (`orch.md`).
 
 **The memory folder.** If `.ai/orchestrator/` does not exist, create it before the first dispatch, with an empty `tests/` folder for the user's tests and three files: `index.md`, an empty `state.md`, and a `.gitignore` containing a single `*`. That last one lives inside the folder, so the folder ignores itself and the repo's own `.gitignore` stays untouched.
 
+**Code review.** Ask the user once whether they review code in this repo. If not, add the line `Code review by the user: no`, exactly so, to `<repo root>/.claude/orch-project.md`: the panel then shows no PR for them to review.
+
 **The executor rules file.** Every repo gets one local file, `<repo root>/.claude/orch-executor.md`, kept out of git through `.git/info/exclude` unless the team wants it committed. If it is missing, create it before the second executor in that repo. It holds:
 - the setup and teardown commands;
 - test isolation;

@@ -231,7 +231,7 @@ The panel reads the first seven headings, so keep them exactly in this form. Eac
 
 Above every heading stand a usage-cap pause line and the line `Agents: <N>` or `Agents: edge`, when there is one (`pacing.md`).
 
-**To do.** Only the user's own actions, each starting with the verb, and only what the panel does not list by itself. So never a line to answer open questions, to test a PR or group, or to review or walk through a PR. Never yours or an agent's, and nothing that waits: no "once X", "after Y" or "when Z is done". Such an item stays under in flight or up next, and goes on the list in the turn it can be done. Rewrite the section in the turn an item comes, goes or starts to wait, and empty it when nothing is left.
+**To do.** Only the user's own actions, each starting with the verb, and only what the panel does not list by itself. So never a line to answer open questions, to test a PR or group, or to review or walk through a PR. With the line `Code review by the user: no` in the repo's `.claude/orch-project.md`, a PR without UI merges after the independent review and green required checks, and no walk or review goes on `## To do`. Never yours or an agent's, and nothing that waits: no "once X", "after Y" or "when Z is done". Such an item stays under in flight or up next, and goes on the list in the turn it can be done. Rewrite the section in the turn an item comes, goes or starts to wait, and empty it when nothing is left.
 
 **Questions.** Every question the user can answer is one file in `<repo>/.ai/orchestrator/questions/`, written in the turn it comes up, not a `state.md` line.
 

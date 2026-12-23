@@ -4,7 +4,7 @@ The walkthrough mod is installed, so the user checks a PR's code with `/walkthro
 
 ### Wording
 
-Where the orch rules say "review and merge" or "ready for code review", say "walk through and merge" and "ready to walk through". The panel does its part by itself: a PR ready for code review stands under For you with a `walk` button, and with `walked` after a walk, or `walked (stale)` once new commits came in. So no walk goes in `## To do`.
+Where the orch rules say "review and merge" or "ready for code review", say "walk through and merge" and "ready to walk through". The panel does its part by itself: a PR ready for code review stands under For you with a `walk` button, and with `walked` after a walk, or `walked (stale)` once new commits came in. So no walk goes in `## To do`. With the line `Code review by the user: no` in the repo's `.claude/orch-project.md`, PRs without UI merge after the independent review and green required checks, and no walk or review goes on `## To do`.
 
 ### Prompts from the mod
 

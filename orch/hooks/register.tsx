@@ -138,6 +138,8 @@ import {
   parseUpNext,
   parseWorktrees,
   PR_FIELDS,
+  CHECKS_FIELD,
+  isCodeReviewOff,
   pullRequestOfCheckout,
   pullRequestOfMergeCheckout,
   pullRequestsTestedTogether,
@@ -296,6 +298,7 @@ async function repoRoot($: EngineInterface): Promise<string | null> {
 }
 
 const stateMdOf = (root: string | null): string => `${root ?? ''}/.ai/orchestrator/state.md`
+const projectMdOf = (root: string): string => `${root}/.claude/orch-project.md`
 
 async function readText($: EngineInterface, path: string): Promise<string> {
   try {
@@ -554,10 +557,12 @@ async function refresh($: EngineInterface): Promise<void> {
     }
 
     const errors: string[] = []
+    const isReviewOff = isCodeReviewOff(await readText($, projectMdOf(root)))
+    const fields = isReviewOff ? `${PR_FIELDS},${CHECKS_FIELD}` : PR_FIELDS
     const [worktreeRun, prRun, stateMd, files] = await Promise.all([
       $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: root }),
       $.process
-        .run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json', PR_FIELDS], {
+        .run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json', fields], {
           cwd: root,
           timeoutMs: GH_TIMEOUT_MS,
         })
@@ -620,6 +625,7 @@ async function refresh($: EngineInterface): Promise<void> {
         testGroups,
         pullRequests,
         worktrees: worktrees.slice(1),
+        isCodeReviewOff: isReviewOff,
         holds: parseHolds(stateMd),
         todo: parseToDo(stateMd),
         questions: parseQuestions(stateMd),
@@ -800,7 +806,7 @@ export async function waitingIn($: EngineInterface, data: Snapshot): Promise<(Fo
   const wentOut = (key: string): boolean => (collectedOn(draft, key)?.sent ?? null) !== null
   const toReview = await reviewsOf($, data)
   // A review that went out is recorded as accepted; it stays here as sent, like the rest, until its PR is merged.
-  const reviews = data.pullRequests.filter(pr => toReview.includes(pr) || (!pr.isDraft && wentOut(`review/${pr.number}`)))
+  const reviews = data.isCodeReviewOff === true ? [] : data.pullRequests.filter(pr => toReview.includes(pr) || (!pr.isDraft && wentOut(`review/${pr.number}`)))
   const items = forYou({ questions: data.questionFiles ?? [], reviews, pullRequests: openPullRequestsOf(data), todo: [...data.questions, ...data.todo] })
 
   return items.map(item => ({
@@ -815,7 +821,11 @@ export async function waitingIn($: EngineInterface, data: Snapshot): Promise<(Fo
 }
 
 /** The PRs that wait for the user's code review: a ready PR an agent still works on is not there to check yet, and one whose Accept was pressed is checked. */
-async function reviewsOf($: EngineInterface, { repoRoot: root, pullRequests, worktrees }: Snapshot): Promise<PullRequest[]> {
+async function reviewsOf($: EngineInterface, { repoRoot: root, pullRequests, worktrees, isCodeReviewOff: isReviewOff }: Snapshot): Promise<PullRequest[]> {
+  if (isReviewOff === true) {
+    return []
+  }
+
   const records = (await read($, accepts))[root] ?? []
   const seenAgain = (await read($, againSeenAt))[root] ?? {}
   const found = (await read($, carried))[root] ?? {}

@@ -16,6 +16,47 @@ import type {
 
 /** The fields `gh pr list --json` is asked for; `parsePullRequests` reads them. */
 export const PR_FIELDS = 'number,title,url,isDraft,headRefName,baseRefName,headRefOid,reviewDecision'
+/** Asked for on top of `PR_FIELDS` where the user reviews no code: there a ready PR waits for its checks. */
+export const CHECKS_FIELD = 'statusCheckRollup'
+
+/** Whether `.claude/orch-project.md` says that the user reviews no code, with the one line the rules name. */
+export const isCodeReviewOff = (projectMd: string): boolean => projectMd.split('\n').some(line => line.trimEnd() === 'Code review by the user: no')
+
+const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'CANCELLED']
+const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED']
+
+/** How the checks of a PR stand, from `statusCheckRollup`. Of each check only its newest run counts, as in `gh pr checks`. */
+export function checksOf(rollup: readonly unknown[]): NonNullable<PullRequest['checks']> {
+  const newest = new Map<string, Record<string, unknown>>()
+
+  for (const check of rollup.filter(isObject)) {
+    const name = JSON.stringify([check.name ?? check.context, check.workflowName])
+
+    if (String(check.startedAt ?? '') >= String(newest.get(name)?.startedAt ?? '')) {
+      newest.set(name, check)
+    }
+  }
+
+  // A check run has a conclusion once it is completed, a commit status only a state.
+  const outcomes = [...newest.values()].map(check => String(check.conclusion || check.state || ''))
+
+  return outcomes.some(outcome => FAILED.includes(outcome)) ? 'failed' : outcomes.every(outcome => PASSED.includes(outcome)) ? 'passed' : 'running'
+}
+
+/** What a ready PR waits for where the user reviews no code: its hold, the PR below it, its checks, or nothing but the merge. */
+export function mergeWaitsFor(pr: PullRequest, pullRequests: readonly PullRequest[], isHeld: boolean): string {
+  const below = pullRequests.find(other => other.headRefName === pr.baseRefName)
+
+  if (isHeld) {
+    return 'on hold'
+  }
+
+  if (below !== undefined) {
+    return `waits for #${below.number}`
+  }
+
+  return pr.checks === 'failed' ? 'checks failed' : pr.checks === 'running' ? 'checks running' : 'merges by itself'
+}
 
 /** The refs that count as `main` for the test checkout; `MAIN_REFS_FORMAT` makes `git for-each-ref` print `<name> <sha>` per ref. */
 export const MAIN_REFS = [
@@ -86,6 +127,7 @@ export function parsePullRequests(json: string): PullRequest[] {
         baseRefName: String(pr.baseRefName ?? ''),
         headRefOid: String(pr.headRefOid ?? ''),
         reviewDecision: String(pr.reviewDecision ?? ''),
+        ...(Array.isArray(pr.statusCheckRollup) ? { checks: checksOf(pr.statusCheckRollup) } : {}),
       }))
       .sort((a, b) => a.number - b.number)
   } catch {

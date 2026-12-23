@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
+  checksOf,
+  isCodeReviewOff,
+  mergeWaitsFor,
   WAKE_GRACE_MS,
   agentCountOf,
   backgroundOutputsOf,
@@ -698,6 +701,54 @@ const ALL_HEADINGS = [
   '## Only you',
   '- Set the repo topics',
 ].join('\n')
+
+describe('where the user reviews no code', () => {
+  test('the one line in orch-project.md says so, and only that exact line', () => {
+    expect(isCodeReviewOff('# Project\n\nCode review by the user: no\n')).toBe(true)
+    expect(isCodeReviewOff('Code review by the user: no\r\n')).toBe(true)
+
+    for (const other of ['', 'Code review by the user: yes', '- Code review by the user: no', 'Code review by the user: no, for now', 'code review by the user: no']) {
+      expect(isCodeReviewOff(other), other).toBe(false)
+    }
+  })
+
+  test('of each check only its newest run counts, and one that was cancelled has failed, as for orch-merge', () => {
+    const run = (name: string, status: string, conclusion: string, startedAt = '2026-12-23T10:00:00Z') => ({ __typename: 'CheckRun', name, workflowName: 'CI', status, conclusion, startedAt })
+    const context = (state: string) => ({ __typename: 'StatusContext', context: 'deploy', state })
+
+    expect(checksOf([])).toBe('passed')
+    expect(checksOf([run('a', 'COMPLETED', 'SUCCESS'), run('b', 'COMPLETED', 'SKIPPED'), run('c', 'COMPLETED', 'NEUTRAL'), context('SUCCESS')])).toBe('passed')
+    expect(checksOf([run('a', 'QUEUED', '')])).toBe('running')
+    expect(checksOf([context('PENDING')])).toBe('running')
+    expect(checksOf([run('a', 'IN_PROGRESS', ''), run('b', 'COMPLETED', 'FAILURE')])).toBe('failed')
+    expect(checksOf([run('a', 'COMPLETED', 'CANCELLED')])).toBe('failed')
+    expect(checksOf([context('ERROR')])).toBe('failed')
+    expect(checksOf([run('a', 'COMPLETED', 'CANCELLED'), run('a', 'COMPLETED', 'SUCCESS', '2026-12-23T11:00:00Z')])).toBe('passed')
+    expect(checksOf([run('a', 'COMPLETED', 'SUCCESS', '2026-12-23T11:00:00Z'), run('a', 'COMPLETED', 'FAILURE')])).toBe('passed')
+  })
+
+  test('the checks of a PR are there only when gh was asked for them', () => {
+    const [plain] = parsePullRequests(JSON.stringify([{ number: 1 }]))
+    const [checked] = parsePullRequests(JSON.stringify([{ number: 1, statusCheckRollup: [] }]))
+
+    expect('checks' in (plain ?? {})).toBe(false)
+    expect(checked?.checks).toBe('passed')
+  })
+
+  test('a ready PR waits for the merge alone, or first for its hold, the PR below it or its checks', () => {
+    const [below, above] = parsePullRequests(JSON.stringify([
+      { number: 1, headRefName: 'one', baseRefName: 'main', statusCheckRollup: [] },
+      { number: 2, headRefName: 'two', baseRefName: 'one', statusCheckRollup: [{ status: 'IN_PROGRESS' }] },
+    ]))
+    const open = [below!, above!]
+
+    expect(mergeWaitsFor(below!, open, false)).toBe('merges by itself')
+    expect(mergeWaitsFor(above!, open, false)).toBe('waits for #1')
+    expect(mergeWaitsFor(above!, [above!], false)).toBe('checks running')
+    expect(mergeWaitsFor({ ...below!, checks: 'failed' }, open, false)).toBe('checks failed')
+    expect(mergeWaitsFor(above!, open, true)).toBe('on hold')
+  })
+})
 
 describe('up next and only you parsers', () => {
   test('up next is the items under an Up next heading, in the order written, whatever their bullets', () => {

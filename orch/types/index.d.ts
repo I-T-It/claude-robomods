@@ -8,6 +8,8 @@ export type PullRequest = {
   baseRefName: string
   headRefOid: string
   reviewDecision: string
+  /** How its checks stand; asked for only where the user reviews no code. */
+  checks?: 'passed' | 'running' | 'failed'
 }
 
 /** A PR the orchestrator holds back, from `state.md`'s Hold heading: the merge waits for something, `reason` says what. */
@@ -161,6 +163,8 @@ export type Snapshot = {
   testGroups?: TestGroup[]
   pullRequests: PullRequest[]
   worktrees: Worktree[]
+  /** The repo's `orch-project.md` says that the user reviews no code, so no PR waits for them to. */
+  isCodeReviewOff?: boolean
   /** The PRs held back, from `state.md`'s "Hold" heading, in the order written; empty when it has none. */
   holds: Hold[]
   /** The user's own actions in the order to do them, from `state.md`'s "To do" heading; empty when it has none. */

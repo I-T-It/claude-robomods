@@ -358,7 +358,8 @@ export function sourcesOf(data: Snapshot, { questions, tests, broken, isRead }: 
   return {
     tests: isRead.tests ? { tests, broken } : null,
     questions: isRead.questions ? questions : null,
-    pullRequests: data.errors.length > 0 ? null : openPullRequestsOf(data),
+    // With no code review by the user, no accept of one is left to send.
+    pullRequests: data.isCodeReviewOff === true ? [] : data.errors.length > 0 ? null : openPullRequestsOf(data),
     lines,
   }
 }

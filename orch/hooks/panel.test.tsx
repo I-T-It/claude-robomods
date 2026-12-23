@@ -36,12 +36,23 @@ const STATE_MD = ['## To do', '1. Look at #30 on a small screen', '', '## Up nex
 
 const file = (kind: 'tests' | 'questions', name: string): string => `${DIR}/${kind}/${name}.md`
 
+const PROJECT = `${ROOT}/.claude/orch-project.md`
+const NO_REVIEW = '# This project\n\nCode review by the user: no\n'
+const ready = (number: number, title: string, extra: object = {}) => ({ ...pr(number, title, 'f'.repeat(40), false), ...extra })
+const checks = (status: string, conclusion = '') => ({ statusCheckRollup: [{ __typename: 'CheckRun', name: 'CI', status, conclusion }] })
+
 type Host = {
   clock: ReturnType<typeof mock.clock>
   files: Record<string, string>
   stored: Record<string, any>
   prompts: string[]
   statuses: (string | undefined)[]
+  /** The open PRs `gh` lists, and the `--json` fields it was asked for. */
+  prs: object[]
+  ghFields: string[]
+  /** The slash commands there are, and the worktrees besides the root, as `git worktree list --porcelain` prints them. */
+  commands: string[]
+  worktrees: string
   /** The commits on the test checkout that are not on main, newest first; its head is the first. */
   commits: string[]
 }
@@ -54,6 +65,10 @@ function host(on: On, extra: Partial<Host> = {}): Host {
     stored: {},
     prompts: [],
     statuses: [],
+    prs: PRS,
+    ghFields: [],
+    commands: [],
+    worktrees: '',
     commits: [HEAD_22, HEAD_21],
     ...extra,
   }
@@ -79,7 +94,7 @@ function host(on: On, extra: Partial<Host> = {}): Host {
 
     return { value: undefined }
   })
-  on('command.list', () => ({ value: [] }))
+  on('command.list', () => ({ value: state.commands.map(name => ({ name })) }) as never)
   on('session.cwd', () => ({ value: ROOT }))
   on('env.get', () => ({ value: '/home/u' }) as never)
   on('agent.list', () => ({ value: [{ id: 'a1', type: 'orch:worker', description: 'build the search', status: 'running' }] }) as never)
@@ -113,12 +128,16 @@ function host(on: On, extra: Partial<Host> = {}): Host {
     const command = [...e.argv].join(' ')
     const done = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
+    if (e.argv[0] === 'gh') {
+      state.ghFields.push(command.split('--json ')[1] ?? '')
+    }
+
     return e.argv[0] === 'gh'
-      ? done(JSON.stringify(PRS))
+      ? done(JSON.stringify(state.prs))
       : command.includes('--git-common-dir')
         ? done(`${ROOT}/.git\n`)
         : command.includes('worktree')
-          ? done(`worktree ${ROOT}\nHEAD ${state.commits[0]}\ndetached\n`)
+          ? done(`worktree ${ROOT}\nHEAD ${state.commits[0]}\ndetached\n${state.worktrees}`)
           : command.includes('rev-list --ignore-missing')
             ? done(`${state.commits.join('\n')}\n`)
             : command.includes('for-each-ref')
@@ -440,6 +459,110 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       expect((await itemLines(ui, 'LIVE TESTING', 'c1')).slice(0, 3)).toEqual(['▾ c1 Title of c1 (again) [ OK ] [ Problem ]', 'Changed since your answer, which was dropped.', 'test again: fixed again'])
       expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
+      await ui.unmount()
+    })
+  })
+
+  describe(`${surface}: where the user reviews no code`, () => {
+    const workOpen = { [`folds:${ROOT}`]: { work: false } }
+
+    test('a ready PR waits under Work and not under For you, and a UI test keeps its buttons', async ($, on) => {
+      const state = host(on, { stored: workOpen, commands: ['walkthrough'] })
+      state.files[PROJECT] = NO_REVIEW
+      const ui = await panel($, state, surface)
+
+      expect(await titlesOf(ui)).toContain('▾ FOR YOU (3)')
+      expect((await under(ui, 'FOR YOU')).join(' ')).not.toContain('Faster search')
+      expect(state.statuses.at(-1)).toContain('3 for you')
+      expect((await $.command.run({ command: 'orch', args: 'briefing' } as never)).text).not.toContain('code review')
+
+      const work = await under(ui, 'WORK')
+      expect(work.slice(work.indexOf('To merge (1)'), work.indexOf('To merge (1)') + 2)).toEqual(['To merge (1)', '▸ #30 Faster search merges by itself'])
+
+      await ui.press({ key: 'fold-work/#30' })
+      await ui.press({ key: 'fold-work/#40' })
+      const keys = await keysOf(ui)
+
+      expect(keys.filter(key => /^(accept-review|accept-marked|walk)-30$/.test(key))).toEqual([])
+      expect(keys).toEqual(expect.arrayContaining(['test-40', 'accept-test-40', 'walk-40']))
+      await ui.unmount()
+    })
+
+    test('each ready PR says what it waits for: a hold, the PR below it, its checks or nothing', async ($, on) => {
+      const state = host(on, {
+        stored: workOpen,
+        prs: [
+          ready(31, 'Slow', checks('IN_PROGRESS')),
+          ready(32, 'Broken', checks('COMPLETED', 'FAILURE')),
+          ready(33, 'Green', checks('COMPLETED', 'SUCCESS')),
+          ready(34, 'On top', { baseRefName: 'b33' }),
+          ready(35, 'Parked'),
+        ],
+      })
+      state.files[PROJECT] = NO_REVIEW
+      state.files[`${DIR}/state.md`] = `${STATE_MD}\n\n## Hold\n- #35: waiting on the server`
+      const ui = await panel($, state, surface)
+
+      expect((await under(ui, 'WORK')).filter(line => /^▸ #3\d /.test(line))).toEqual([
+        '▸ #31 Slow checks running',
+        '▸ #32 Broken checks failed',
+        '▸ #33 Green merges by itself',
+        '▸ #34 On top waits for #33',
+        '▸ #35 Parked on hold',
+      ])
+      expect(state.ghFields.join(' ')).toContain('statusCheckRollup')
+      await ui.unmount()
+    })
+
+    test('a ready PR an agent works on has no walk', async ($, on) => {
+      const state = host(on, { stored: workOpen, commands: ['walkthrough'], worktrees: `\nworktree ${ROOT}/.claude/worktrees/agent-a1\nHEAD ${HEAD_30}\nbranch refs/heads/b30\n` })
+      state.files[PROJECT] = NO_REVIEW
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'fold-work/#30' })
+
+      expect(await under(ui, 'WORK')).toContain('In progress (1)')
+      expect(await keysOf(ui)).toEqual(expect.arrayContaining(['status-30', 'stop-30']))
+      expect(await keysOf(ui)).not.toContain('walk-30')
+      await ui.unmount()
+    })
+
+    test('the next refresh reads the line: a sent accept of a code review goes from For you too', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'accept-review-30' })
+      await send(ui, state)
+      expect(state.ghFields.join(' ')).not.toContain('statusCheckRollup')
+
+      state.files[PROJECT] = NO_REVIEW
+      await state.clock.advance(60_000)
+
+      expect((await under(ui, 'FOR YOU')).join(' ')).not.toContain('Ready for code review')
+      expect(await titlesOf(ui)).toContain('▾ FOR YOU (3)')
+      await ui.unmount()
+    })
+
+    test('an accept collected before the line was there is not sent', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'accept-review-30' })
+      expect(await sendLine(ui)).toBe('1 answer ready [ Send ]')
+
+      state.files[PROJECT] = NO_REVIEW
+      await state.clock.advance(60_000)
+
+      expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
+      await ui.unmount()
+    })
+
+    test('any other line leaves the review rows as they are', async ($, on) => {
+      const state = host(on)
+      state.files[PROJECT] = 'Write `Code review by the user: no` here to leave the reviews out.'
+      const ui = await panel($, state, surface)
+
+      expect(await keysOf(ui)).toContain('accept-review-30')
       await ui.unmount()
     })
   })

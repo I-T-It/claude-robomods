@@ -57,7 +57,7 @@ import {
   waitingIn,
   walkedMarks,
 } from './register'
-import { agentCountOf, changedLabel, groupOnCheckout, pullRequestFor, splitPullRequests, taskLineOf } from './status'
+import { agentCountOf, changedLabel, groupOnCheckout, mergeWaitsFor, pullRequestFor, splitPullRequests, taskLineOf } from './status'
 import { walkedLabelOf } from './walked'
 
 const isOn = atom({ plugin: 'orch', key: 'isOn' } as const, false)
@@ -935,14 +935,24 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
       ],
     )
   }
-  const prRow = (pr: PullRequest, kind: AcceptKind, ...right: (Part | null)[]) =>
-    item({ section: 'work', name: `#${pr.number}`, right, indent: 2 }, `#${pr.number} ${pr.title}${testingNumber === pr.number ? ' ◀ testing' : ''}`, () => [
+  // Where the user reviews no code, a ready PR has nothing of theirs to accept or to walk.
+  const isReviewOff = data.isCodeReviewOff === true
+  const prRow = (pr: PullRequest, kind: AcceptKind, ...right: (Part | null)[]) => {
+    const isMergeOnly = isReviewOff && !pr.isDraft
+
+    return item({ section: 'work', name: `#${pr.number}`, right, indent: 2 }, `#${pr.number} ${pr.title}${testingNumber === pr.number ? ' ◀ testing' : ''}`, () => [
       prLine(pr),
       holdLine(pr),
-      acceptAgainLine(pr, kind),
+      isMergeOnly ? null : acceptAgainLine(pr, kind),
       remarkLine(`#${pr.number}`, pr.title),
-      line(walkButton(pr), remark(`#${pr.number}`, pr.title)),
+      line(isMergeOnly ? null : walkButton(pr), remark(`#${pr.number}`, pr.title)),
     ])
+  }
+  const mergeRow = (pr: PullRequest) => {
+    const waitsFor = mergeWaitsFor(pr, openPrs, holds.has(pr.number))
+
+    return prRow(pr, 'review', note(waitsFor, waitsFor === 'on hold' || waitsFor === 'checks failed' ? 'warning' : undefined))
+  }
   // Stop is a warning, and the first press only asks: "Confirm stop" for a few seconds.
   const stopButton = (pr: PullRequest): Part => {
     const isArmed = waiting?.kind === 'stop' && waiting.pr === pr.number
@@ -988,7 +998,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   const toTestAlone = toTest.filter(pr => !covered.has(pr.number))
   const waitingAlone = waitingDrafts.filter(pr => !covered.has(pr.number))
   // A ready PR whose code review was accepted waits for its merge, not for the user.
-  const reviewed = ready.filter(pr => recordOf(pr, 'review') !== undefined)
+  const reviewed = isReviewOff ? [] : ready.filter(pr => recordOf(pr, 'review') !== undefined)
   const counted = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`
   const workSection = section('work', 'WORK', `${counted(running.length, 'agent')}, ${counted(prs.length, 'PR')}`, () => [
     ...group('Running', running.map(agentRow), agentCountOf(running.length, data.agentLimit ?? null)),
@@ -997,6 +1007,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
       inProgress.map(pr => prRow(pr, pr.isDraft ? 'tested' : 'review', sendButton(`status-${pr.number}`, 'Status', pr.number, statusPrompt(pr.number)), stopButton(pr))),
     ),
     ...group('Accepted', reviewed.map(pr => prRow(pr, 'review', acceptedNote(pr, 'review')))),
+    ...group('To merge', isReviewOff ? ready.map(mergeRow) : []),
     ...group(
       'To test',
       [

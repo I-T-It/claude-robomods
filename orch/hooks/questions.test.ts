@@ -454,3 +454,27 @@ describe('the blocks of a question text', () => {
     expect(blocksOf('a\n\n```\n```\nb')).toEqual([paragraph('a'), paragraph('b', true)])
   })
 })
+
+describe('where a fence starts and ends', () => {
+  const paragraph = (text: string, isApart = false) => ({ text, isPreformatted: false, isApart })
+  const written = (text: string, isApart = false) => ({ text, isPreformatted: true, isApart })
+
+  test('a line that starts with inline code in three backticks opens no fence, a fence of tildes may name one', () => {
+    expect(blocksOf('```foo``` is the command.\nRun it **now**.')).toEqual([paragraph('```foo``` is the command.\nRun it now.')])
+    expect(blocksOf('````a`\nx')).toEqual([paragraph('````a`\nx')])
+    expect(blocksOf('~~~ a ` mark\nx\n~~~')).toEqual([written('x')])
+  })
+
+  test('a fence left open in the shared text ends with it, so each part has its own text after it', () => {
+    const [first, second] = parseQuestionFile('q1', ['Shared:', '````', '[ OK ]', '', '## 1. One', 'First **part**.', '- a) x', '## 2. Two', '- a) y'].join('\n'))
+
+    expect(blocksOf(first?.explanation ?? '')).toEqual([paragraph('Shared:'), written('[ OK ]'), paragraph('First part.', true)])
+    expect(blocksOf(second?.explanation ?? '')).toEqual([paragraph('Shared:'), written('[ OK ]')])
+  })
+
+  test('three backticks inside an indented block of the shared text are part of it, and nothing is closed after it', () => {
+    const [only] = parseQuestionFile('q1', ['See:', '', '    a', '    ```', '', '## 1. One', 'Text'].join('\n'))
+
+    expect(blocksOf(only?.explanation ?? '')).toEqual([paragraph('See:'), written('    a\n    ```', true), paragraph('Text', true)])
+  })
+})

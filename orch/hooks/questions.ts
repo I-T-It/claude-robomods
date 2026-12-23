@@ -104,7 +104,8 @@ export function parseQuestion(id: string, text: string): Question | null {
 /** A piece of a question's text as the pane draws it: a paragraph, or a block drawn as written. `isApart`: a blank line comes before it. */
 export type TextBlock = { text: string; isPreformatted: boolean; isApart: boolean }
 
-const FENCE = /^[ \t]*(`{3,}|~{3,})/
+// A backtick fence has no backtick later on its line: that is inline code.
+const FENCE = /^[ \t]*(`{3,}(?=[^`]*$)|~{3,})/
 const INDENTED = /^(?: {4}|\t)/
 
 /**
@@ -112,10 +113,14 @@ const INDENTED = /^(?: {4}|\t)/
  * fenced block (without its fences), and lines indented by four spaces or a tab after a blank line or at the start, are
  * drawn as written. Blank lines outside those blocks only set the pieces apart, however many there are.
  */
-export function blocksOf(text: string): TextBlock[] {
+export const blocksOf = (text: string): TextBlock[] => scanText(text).blocks
+
+/** `blocksOf`, and the mark of a fence that `text` leaves open (null: none). */
+function scanText(text: string): { blocks: TextBlock[]; openFence: string | null } {
   const lines = text.split('\n')
   const blocks: TextBlock[] = []
   let isApart = false
+  let openFence: string | null = null
 
   const push = (part: string, isPreformatted: boolean): void => {
     const last = blocks.at(-1)
@@ -144,6 +149,7 @@ export function blocksOf(text: string): TextBlock[] {
       const inside = lines.slice(index + 1, end === -1 ? lines.length : end)
 
       push(inside.join('\n'), true)
+      openFence = end === -1 ? fence : null
       index = end === -1 ? lines.length : end
     } else if (line.trim() === '') {
       isApart = true
@@ -161,7 +167,7 @@ export function blocksOf(text: string): TextBlock[] {
     }
   }
 
-  return blocks
+  return { blocks, openFence }
 }
 
 /** An option's text for the pane: `head` goes on its button; from the first block drawn as written, which a button cannot hold, `rest` goes below it. */
@@ -191,7 +197,10 @@ export function parseQuestionFile(id: string, text: string): Question[] {
     return question === null ? [] : [question]
   }
 
-  const shared = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
+  const above = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
+  const { openFence } = scanText(above)
+  // A fence left open above the first section ends there, not in a section's own text.
+  const shared = openFence === null ? above : `${above}\n${openFence}`
 
   return starts.map((start, index) => {
     const [, number, label] = SECTION.exec(lines[start] ?? '') ?? []

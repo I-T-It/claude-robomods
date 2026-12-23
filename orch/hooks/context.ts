@@ -22,9 +22,17 @@ export function compactionReminderOf(root: string, hasWalkthrough: boolean): str
   return `orch mod: orchestrator mode is still on. Read the rules again from ${files} (<mod> is ${root}), then .ai/orchestrator/index.md and state.md, before the next action.`
 }
 
-/** The `/orch stop` context: where the steps are, so the model runs them and starts nothing new. */
-export function stopContextOf(root: string): string {
-  return `The user ran /orch stop. <mod> is ${root}. Follow "Stopping and continuing", "/orch stop", in ${root}/rules/orch.md: tell every running agent to push what is green and stop, delete the edge check-in and resume crons that state.md lists, write state.md as a full handover, then tell the user it is safe to quit. Dispatch nothing new.`
+/**
+ * The `/orch stop` and `/orch stop now` context: where the steps are and what becomes of the running agents, so the
+ * model runs them and starts nothing new.
+ */
+export function stopContextOf(root: string, isNow: boolean): string {
+  const command = isNow ? '/orch stop now' : '/orch stop'
+  const agents = isNow
+    ? `TaskStop every running agent and every background watch this session started (orch-merge, orch-watch, gh pr checks --watch and the like), without waiting for a reply, end the apps and test servers those agents started with ${root}/bin/orch-app stop and nothing else, name what it leaves running in state.md, record from git and gh what is pushed and what is unpushed in which worktree`
+    : 'let every running agent finish the job it started and wait for its report, however long it takes'
+
+  return `The user ran ${command}. <mod> is ${root}. Follow "Stopping and continuing", "/orch stop", in ${root}/rules/orch.md: ${agents}, delete the edge check-in and resume crons that state.md lists, write state.md as a full handover, keep every worktree with unpushed work and name it to the user, then call the tool safe_to_quit (mcp__orch__safe_to_quit) and tell them it is safe to quit. Dispatch nothing new.`
 }
 
 /** The `/orch continue` context: where the steps are. With the mode just turned on, the rules come before it. */
@@ -46,10 +54,11 @@ export function agentsContextOf(root: string, limit: number | 'edge'): string {
 }
 
 /**
- * The prompts that start the turn for `/orch`, `/orch stop`, `/orch continue` and `/orch agents`: a command's answer
- * records its context but starts no turn, so without one the steps waited for the user's next message.
+ * The prompts that start the turn for `/orch`, `/orch stop`, `/orch stop now`, `/orch continue` and `/orch agents`: a
+ * command's answer records its context but starts no turn, so without one the steps waited for the user's next message.
  */
 export const ON_PROMPT = 'Orchestrator mode is on: load the memory, run the sweep, then announce it.'
-export const STOP_PROMPT = 'Stop the orchestrator work: run the /orch stop steps now.'
+export const STOP_PROMPT = 'Stop the orchestrator work: run the /orch stop steps.'
+export const STOP_NOW_PROMPT = 'Stop the orchestrator work: run the /orch stop now steps.'
 export const CONTINUE_PROMPT = 'Pick the orchestrator work up: run the /orch continue steps now.'
 export const AGENTS_PROMPT = 'The agent count changed: record it and act on it now.'

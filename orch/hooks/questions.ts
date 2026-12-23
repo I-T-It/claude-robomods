@@ -45,7 +45,7 @@ function numberOf(value: string | undefined): number | null {
 }
 
 const OPTION_LINE = /^\s{0,3}[-*+]\s+([a-z])\)\s+(\S.*)$/i
-const RECOMMENDED = /\s*\(recommended\)/gi
+const RECOMMENDED = /[ \t]*\(recommended\)/gi
 
 /** An option line's text with its `(recommended)` marks and bold marks taken out. */
 function optionOf(letter: string, line: string): QuestionOption {
@@ -60,7 +60,8 @@ function optionOf(letter: string, line: string): QuestionOption {
  * One question file: `text` is the file, `id` its name without `.md`. The frontmatter has `label` (the id when missing),
  * `pr`, `issue`, `hint` and `blocking: true`. The body is the explanation, then the options, one per line as `- a) text`;
  * an option may say `(recommended)`, and so may several. A line after an option that is no option goes on that option's
- * text. A file with nothing in it is no question (null); one with no options is a question for free text only.
+ * text. Both texts keep their line breaks and indentation, for `blocksOf`. A file with nothing in it is no question (null);
+ * one with no options is a question for free text only.
  */
 export function parseQuestion(id: string, text: string): Question | null {
   if (text.trim() === '') {
@@ -71,16 +72,16 @@ export function parseQuestion(id: string, text: string): Question | null {
   const explanation: string[] = []
   const rawOptions: { letter: string; text: string }[] = []
 
-  for (const line of body.split('\n')) {
+  for (const line of body.split('\n').map(each => each.trimEnd())) {
     const option = OPTION_LINE.exec(line)
     const last = rawOptions.at(-1)
 
     if (option?.[1] !== undefined && option[2] !== undefined) {
       rawOptions.push({ letter: option[1], text: option[2] })
     } else if (last === undefined) {
-      explanation.push(line.trim())
-    } else if (line.trim() !== '') {
-      last.text += ` ${line.trim()}`
+      explanation.push(line)
+    } else {
+      last.text += `\n${line}`
     }
   }
 
@@ -94,14 +95,88 @@ export function parseQuestion(id: string, text: string): Question | null {
     issue: numberOf(fields.get('issue')),
     hint: hint === undefined || hint === '' ? null : hint,
     isBlocking: /^(?:true|yes)$/i.test(fields.get('blocking')?.trim() ?? ''),
-    explanation: explanation
-      .join('\n')
-      .split(/\n{2,}/)
-      .map(paragraph => paragraph.replace(/\*\*/g, '').replace(/\s*\n\s*/g, ' ').trim())
-      .filter(paragraph => paragraph !== '')
-      .join('\n\n'),
+    // Not `trim`: the first line may be a sketch's, and keeps its indent.
+    explanation: explanation.join('\n').replace(/^\n+|\n+$/g, ''),
     options: rawOptions.map(option => optionOf(option.letter, option.text)),
   }
+}
+
+/** A piece of a question's text as the pane draws it: a paragraph, or a block drawn as written. `isApart`: a blank line comes before it. */
+export type TextBlock = { text: string; isPreformatted: boolean; isApart: boolean }
+
+// A backtick fence has no backtick later on its line: that is inline code.
+const FENCE = /^[ \t]*(`{3,}(?=[^`]*$)|~{3,})/
+const INDENTED = /^(?: {4}|\t)/
+
+/**
+ * A question's text in the pieces the pane draws. A paragraph keeps its lines and their spaces, without bold marks. A
+ * fenced block (without its fences), and lines indented by four spaces or a tab after a blank line or at the start, are
+ * drawn as written. Blank lines outside those blocks only set the pieces apart, however many there are.
+ */
+export const blocksOf = (text: string): TextBlock[] => scanText(text).blocks
+
+/** `blocksOf`, and the mark of a fence that `text` leaves open (null: none). */
+function scanText(text: string): { blocks: TextBlock[]; openFence: string | null } {
+  const lines = text.split('\n')
+  const blocks: TextBlock[] = []
+  let isApart = false
+  let openFence: string | null = null
+
+  const push = (part: string, isPreformatted: boolean): void => {
+    const last = blocks.at(-1)
+
+    // An empty fenced block is nothing, and the blank line before it still counts.
+    if (part === '') {
+      return
+    }
+
+    if (!isPreformatted && !isApart && last?.isPreformatted === false) {
+      last.text += `\n${part}`
+    } else {
+      blocks.push({ text: part, isPreformatted, isApart })
+    }
+
+    isApart = false
+  }
+
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? ''
+    const fence = FENCE.exec(line)?.[1]
+
+    if (fence !== undefined) {
+      const closing = new RegExp(`^[ \\t]*${fence[0]}{${fence.length},}[ \\t]*$`)
+      const end = lines.findIndex((each, at) => at > index && closing.test(each))
+      const inside = lines.slice(index + 1, end === -1 ? lines.length : end)
+
+      push(inside.join('\n'), true)
+      openFence = end === -1 ? fence : null
+      index = end === -1 ? lines.length : end
+    } else if (line.trim() === '') {
+      isApart = true
+    } else if (INDENTED.test(line) && (isApart || index === 0)) {
+      let end = index
+
+      for (let at = index + 1; at < lines.length && (lines[at]?.trim() === '' || INDENTED.test(lines[at] ?? '')); at++) {
+        end = lines[at]?.trim() === '' ? end : at
+      }
+
+      push(lines.slice(index, end + 1).join('\n'), true)
+      index = end
+    } else {
+      push(line.replace(/\*\*/g, ''), false)
+    }
+  }
+
+  return { blocks, openFence }
+}
+
+/** An option's text for the pane: `head` goes on its button; from the first block drawn as written, which a button cannot hold, `rest` goes below it. */
+export function optionParts(text: string): { head: string; rest: TextBlock[] } {
+  const blocks = blocksOf(text)
+  const first = blocks.findIndex(block => block.isPreformatted)
+  const cut = first === -1 ? blocks.length : first
+
+  return { head: blocks.slice(0, cut).map(block => block.text).join('\n\n'), rest: blocks.slice(cut) }
 }
 
 /** A sub-question's heading in a question file: `## 1. <label>` (any level, `1.` or `1)`). */
@@ -122,7 +197,10 @@ export function parseQuestionFile(id: string, text: string): Question[] {
     return question === null ? [] : [question]
   }
 
-  const shared = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
+  const above = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
+  const { openFence } = scanText(above)
+  // A fence left open above the first section ends there, not in a section's own text.
+  const shared = openFence === null ? above : `${above}\n${openFence}`
 
   return starts.map((start, index) => {
     const [, number, label] = SECTION.exec(lines[start] ?? '') ?? []
@@ -230,7 +308,8 @@ export function answersPrompt(answered: readonly { question: Question; answer: Q
     const lines = [`${question.id} (${question.label})`]
 
     if (answer.option !== null) {
-      lines.push(`Picked: ${picked === undefined ? answer.option : `${answer.option}) ${picked.text}`}`)
+      // An option's lines are one line in the prompt.
+      lines.push(`Picked: ${picked === undefined ? answer.option : `${answer.option}) ${picked.text.replace(/\s*\n\s*/g, ' ')}`}`)
     }
 
     if (answer.text.trim() !== '') {

@@ -21,7 +21,7 @@ When the brief says to take over a PR (its own agent can't be resumed), it names
 1. Try `EnterWorktree` with `path` set to `<wt>`. If it works, you are in the worktree: work as usual.
 2. If it is refused, for whatever reason (one session was told "cwd is the repo root"), don't retry and don't look for another way in. Work in `<wt>` without entering it, by absolute paths:
    - Read, Edit and Write with absolute paths under `<wt>`.
-   - Every git command is `git -C <wt> ...`, never bare: your directory is the repo root, the user's test checkout. Start with `git -C <wt> pull --ff-only origin <branch>`, since a merger may have pushed since.
+   - Every git command is `git -C <wt> ...`, never bare: your directory is the repo root, the user's test checkout. Start with `git -C <wt> pull --ff-only origin <branch>`, since a merger may have pushed since (skip it for a branch origin does not have).
    - A build or test command that must run in the worktree is one Bash command, `cd <wt> && <command>`: the shell does not stay there for the next call.
    - The gate: `${CLAUDE_PLUGIN_ROOT}/bin/orch-gate <n> --head "$(git -C <wt> rev-parse HEAD)"`. Without `--head` it checks HEAD of the root instead of your commits, and can say `gate clean` for commits it never looked at.
    - Push with `git -C <wt> push origin HEAD:<branch>`.
@@ -63,6 +63,10 @@ The session scratchpad directory is shared by every agent. Give temp files a nam
 ## Temp space
 
 Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or `target/` on a tmpfs (often `/tmp`): that is RAM, and a long `TMPDIR` breaks socket tests (path too long).
+
+## Apps and servers
+
+Start an app or server that has to outlive its command with `${CLAUDE_PLUGIN_ROOT}/bin/orch-app start <command> [<arg>...]`, from your worktree (`bash -c '<line>'` for a shell line), with no `setsid`, `nohup` or `&` of its own. It runs it detached, prints its PID and log file, and records it as an agent's: `/orch stop now` can end only what is recorded. End it before you report: `orch-app stop <pid>`. An app with a window or a terminal in it that is not its own, such as an editor opened from a link, stays whole: name it in your report. A window is its own when the program is in your worktree or is the start command itself. Test servers with a start and stop command in the repo's rules go through those.
 
 ## Root stays clean
 

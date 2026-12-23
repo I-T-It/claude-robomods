@@ -20,6 +20,7 @@ A song that is already playing can be replaced by loading a new one. Today the o
 
 - `label` is the short text shown collapsed (the file name when missing). `pr`, `issue`, `hint` (what the free-text field says before the user types) and `blocking: true` (it holds up an agent or a wave) are optional.
 - The body is a short explanation in plain words, then one option per line as `- a) ...`. Write the explanation before the options; a line after an option goes on that option.
+- The pane shows the text as written: a line break stays one (so write each paragraph on one line), a blank line starts a new paragraph, and a list stays one item per line, in the explanation and under an option. Put a sketch in a block: indented by four spaces after a blank line, or between ``` fences. A block keeps its spaces and is not wrapped; a line wider than the pane is cut, so keep a sketch within 60 columns.
 - Mark the option you recommend with `(recommended)`; mark more than one when it is a design choice where the difference doesn't matter. No options means a question for the free-text field alone.
 
 **Parts.** A question with parts that each need their own answer stays one file, with one numbered section per part. Each section is a question of its own in the panel, with its own options and answer: id `<file id>#<n>`, label `<label>: <section label>`, and the text above the first section as the explanation of every part. The frontmatter is the file's, for every part:

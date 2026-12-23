@@ -32,7 +32,7 @@ export type QuestionOption = { letter: string; text: string; isRecommended: bool
 /**
  * An open question, read from a file in `.ai/orchestrator/questions/`: `id` is the file name without `.md`, `label` the
  * short text shown collapsed, `hint` what the free-text field says to type, `isBlocking` that it holds up an agent or a
- * wave. `explanation` is the body before the first option, as plain paragraphs split by a blank line.
+ * wave. `explanation` is the body before the first option, with its line breaks and indentation as written; so is an option's text.
  */
 export type Question = {
   id: string
@@ -249,6 +249,16 @@ export type ButtonSet = { opener: string; buttons: SavedButton[]; closed: Closed
 /** The button the "see" pane shows, and what `orch-test-run show` answered for its test folder: null while that runs. */
 export type SeenButton = { root: string; id: string; howTo: string | null }
 
+/**
+ * The last `/orch stop` or `/orch stop now` (`isNow`) of this session, run `at` (milliseconds), until work is picked up again.
+ * `lastChange` is when an agent or background task last started or ended since, and which: a handover written before that is
+ * outdated. `isSafe` is that the status line says it is safe to quit.
+ */
+export type Stop = { isNow: boolean; at: number; handover: Handover | null; lastChange: { at: number; what: string } | null; isSafe: boolean }
+
+/** `state.md` as the model handed it over with `safe_to_quit`, and when it was written (milliseconds). */
+export type Handover = { text: string; writtenAt: number }
+
 declare module 'claude-code' {
   interface PluginState {
     orch: {
@@ -263,6 +273,10 @@ declare module 'claude-code' {
       /** Whether the Plan panel asks if the plan is to be accepted with comments or feedback not sent. */
       planAsksAccept: boolean
       pending: PendingButton | null
+      /** Null when no stop ran, and once work was picked up again. */
+      stop: Stop | null
+      /** The ids of the background tasks that ran when the main session's last turn ended, or that it started since; not the agents' own. */
+      backgroundTasks: string[]
       agentHomes: Record<string, AgentHome>
       /** Whether the Up next list is folded, by repo root; the store key `upNextFolded:<root>` keeps it across sessions. */
       upNextFolded: Record<string, boolean>

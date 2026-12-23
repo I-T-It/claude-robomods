@@ -803,3 +803,66 @@ test('a file with sub-questions lists each in the panel, and Send gives each its
   await ui.unmount()
   await panel.unmount()
 })
+
+/** A real question file, cut down: a sketch in an indented block, then a numbered part with options. */
+const SKETCH = [
+  '    NEW since 13:42 (3)                      [ Seen ]',
+  '      14:09  #754 passed its review',
+  '      13:55  #722 test failed twice, being looked into',
+  '    LIVE TESTING  #724 messages in the Deck window       [ Open ]',
+  '    FOR YOU (3)',
+  '      Approve: merge the new stop commands  [ Yes ] [ No ]',
+  '    > Work: 3 agents, 7 PRs     > Up next (59)     > Later',
+].join('\n')
+const BRIEFING = ['---', 'label: Briefing', '---', 'The brainstorm on your idea.', 'Cases keep fixed names.', '', 'A sketch of the panel:', '', SKETCH, '', '## 1. Where it lives', '- a) In the panel', '- b) In a pane'].join('\n')
+
+const LOOK = [
+  '---',
+  'label: Look',
+  '---',
+  'Which one?',
+  '',
+  'Rules:',
+  '- short',
+  '- plain',
+  '1. first',
+  '2. second',
+  '',
+  '- a) Like this:',
+  '  ```',
+  '  [ OK ]   [ Problem ]',
+  '  ```',
+  '  and nothing else',
+  '- b) Not at all (recommended)',
+  '  as today',
+].join('\n')
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: a sketch is drawn as written, cut and not wrapped, and the text around it keeps its line breaks`, async ($, on) => {
+    host(on, { 'q206-orch-briefing.md': BRIEFING })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    expect((await ui.findAll({ type: 'Code' })).map(code => code.props)).toEqual([{ source: SKETCH, wrap: 'truncate-end' }])
+    expect(await paneTexts(ui)).toContain('The brainstorm on your idea.\nCases keep fixed names.')
+    expect(await paneTexts(ui)).toContain('A sketch of the panel:')
+    await ui.unmount()
+  })
+
+  test(`${surface}: lists stay one item per line, and a block under an option is drawn below its button`, async ($, on) => {
+    const state = host(on, { 'q1-look.md': LOOK })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    expect(await paneTexts(ui)).toContain('Rules:\n- short\n- plain\n1. first\n2. second')
+    expect(await optionLines(ui)).toEqual(['○ a) Like this:', '○ b) Not at all\n  as today recommended'])
+    expect((await ui.findAll({ type: 'Code' })).map(code => code.props.source)).toEqual(['  [ OK ]   [ Problem ]'])
+    expect(await paneTexts(ui)).toContain('  and nothing else')
+    await ui.press({ key: 'option-q1-look-0' })
+    await ui.press({ key: 'send-answers' })
+    expect(state.prompts.map(prompt => prompt.text)).toEqual(['Questions: my answers to 1 open question.\n\nq1-look (Look)\nPicked: a) Like this: ``` [ OK ]   [ Problem ] ``` and nothing else'])
+    await ui.unmount()
+  })
+}

@@ -19,7 +19,7 @@ The usual shape is a **PR pipeline**: every issue or feature becomes its own dra
 | A PR is accepted or about to merge, an `orch-merge` exits, a PR merged, an accepted head moved, or a PR opens on another PR's branch | `merging.md` |
 | You write a question file, the user answers one, or a prompt starts `Questions:` | `questions.md` |
 | The user asks for the status ("status", "what am I doing", "where are we") | `status-report.md` |
-| The context is nearly full, or the user runs `/orch stop` or `/orch continue` | `handover.md` |
+| The context is nearly full, or the user runs `/orch stop`, `/orch stop now` or `/orch continue` | `handover.md` |
 | The user runs `/orch agents`, the usage is within 5 points of a cap they set, you are about to dispatch while `state.md` has a pause line or an `Agents:` line, a check-in or resume cron fires, or, under `Agents: edge`, the user asks for a pause, the user returns, or an agent reports and nothing is left to dispatch | `pacing.md` |
 | The repo has no `.ai/orchestrator/`, no `.claude/orch-executor.md` or no worktree setup command | `new-repo.md` |
 
@@ -272,7 +272,7 @@ After a compaction, re-read `index.md`, `state.md`, the repo's `.claude/orch-pro
 
 ## Stopping and continuing
 
-`/orch stop` and `/orch continue` bracket a quit: the first leaves a full handover in `state.md` and the agents' work pushed, the second picks the work up again in a new session. Neither is `/orch off`. The mod hands you a note when the user runs either. The steps are in `<mod>/rules/handover.md`, "/orch stop" and "/orch continue".
+`/orch stop` (or `/orch stop now`, which ends the agents and every background watch at once) and `/orch continue` bracket a quit: the first leaves a full handover in `state.md`, the second picks the work up again in a new session. A complete stop shows `It's safe to quit` on the status line, through the tool `safe_to_quit`. Neither is `/orch off`. The mod hands you a note when the user runs any of them. The steps are in `<mod>/rules/handover.md`, "/orch stop" and "/orch continue".
 
 ## Usage cap
 

@@ -332,14 +332,57 @@ test('/orch stop hands the model the stop steps and leaves the mode on; with the
 
   const stopped = await $.command.run(orch('stop'))
 
-  expect(stopped.text).toContain('safe to quit')
+  expect(stopped.text).toContain('finish their jobs')
+  expect(stopped.text).toContain("It's safe to quit")
   expect(stopped.context).toHaveLength(1)
-  expect(stopped.context?.[0]).toContain('/orch stop')
+  expect(stopped.context?.[0]).toContain('The user ran /orch stop.')
   expect(stopped.context?.[0]).toContain('/rules/orch.md')
-  expect(stopped.context?.[0]).toContain('push what is green')
+  expect(stopped.context?.[0]).toContain('finish the job it started')
+  expect(stopped.context?.[0]).not.toContain('TaskStop')
   expect(stopped.context?.[0]).toContain('full handover')
   expect(stopped.context?.[0]).toContain('safe to quit')
   expect((await $.agent.offer(offer('orch:worker'))).isOffered).toBe(true)
+})
+
+test('/orch stop now, in any case and spacing, hands the model the immediate stop steps and leaves the mode on', async ($, on) => {
+  host(on)
+
+  const idle = await $.command.run(orch('stop now'))
+
+  expect(idle.text).toContain('nothing to stop')
+  expect(idle.context).toBeUndefined()
+
+  await $.command.run(orch(''))
+
+  for (const args of ['stop now', ' Stop   NOW ']) {
+    const stopped = await $.command.run(orch(args))
+
+    expect(stopped.text).toContain('Stopping now')
+    expect(stopped.text).toContain("It's safe to quit")
+    expect(stopped.context).toHaveLength(1)
+    expect(stopped.context?.[0]).toContain('The user ran /orch stop now.')
+    expect(stopped.context?.[0]).toContain('TaskStop every running agent')
+  }
+
+  expect((await $.agent.offer(offer('orch:worker'))).isOffered).toBe(true)
+})
+
+test('a word after stop other than now is an unknown argument and starts no turn', async ($, on) => {
+  const prompts: { text: string; asUser: boolean }[] = []
+  const clock = host(on, { prompts })
+
+  await $.command.run(orch(''))
+  await clock.advance(1)
+
+  for (const args of ['stop later', 'stop now please', 'stopnow']) {
+    const answer = await $.command.run(orch(args))
+    await clock.advance(1)
+
+    expect(answer.text).toContain(`Unknown argument "${args}"`)
+    expect(answer.context).toBeUndefined()
+  }
+
+  expect(prompts).toHaveLength(1)
 })
 
 test('/orch continue turns the mode on with the rules and the continue steps; with the mode already on it adds the steps alone', async ($, on) => {
@@ -363,7 +406,7 @@ test('/orch continue turns the mode on with the rules and the continue steps; wi
   expect((await $.agent.offer(offer('orch:worker'))).isOffered).toBe(true)
 })
 
-test('/orch, /orch stop and /orch continue start a turn that runs their steps; off, panel and a stop with the mode off start none', async ($, on) => {
+test('/orch, /orch stop, /orch stop now and /orch continue start a turn that runs their steps; off, panel and a stop with the mode off start none', async ($, on) => {
   const prompts: { text: string; asUser: boolean }[] = []
   const clock = host(on, { prompts })
   const run = async (args: string) => {
@@ -372,6 +415,7 @@ test('/orch, /orch stop and /orch continue start a turn that runs their steps; o
   }
 
   await run('stop')
+  await run('stop now')
 
   expect(prompts).toEqual([])
 
@@ -381,13 +425,17 @@ test('/orch, /orch stop and /orch continue start a turn that runs their steps; o
 
   await run('panel')
   await run('stop')
+  await run('stop now')
 
-  expect(prompts.slice(1)).toEqual([{ text: 'Stop the orchestrator work: run the /orch stop steps now.', asUser: true }])
+  expect(prompts.slice(1)).toEqual([
+    { text: 'Stop the orchestrator work: run the /orch stop steps.', asUser: true },
+    { text: 'Stop the orchestrator work: run the /orch stop now steps.', asUser: true },
+  ])
 
   await run('off')
   await run('continue')
 
-  expect(prompts.slice(2)).toEqual([{ text: 'Pick the orchestrator work up: run the /orch continue steps now.', asUser: true }])
+  expect(prompts.slice(3)).toEqual([{ text: 'Pick the orchestrator work up: run the /orch continue steps now.', asUser: true }])
 })
 
 test('/orch agents sets a count or edge, hands the model its note and starts a turn; with the mode off it does nothing', async ($, on) => {
@@ -487,13 +535,13 @@ test('a turn that cannot be started leaves the command answer and its context, a
   expect(toasts).toEqual(['orch: could not start a turn for /orch continue; send any message to go on'])
 })
 
-test('an unknown /orch argument lists stop, continue and agents', async ($, on) => {
+test('an unknown /orch argument lists stop, stop now, continue and agents', async ($, on) => {
   host(on)
 
   const answer = (await $.command.run(orch('halt'))).text
 
   expect(answer).toContain('Unknown argument "halt"')
-  expect(answer).toContain('/orch stop')
+  expect(answer).toContain('/orch stop [now]')
   expect(answer).toContain('/orch continue')
   expect(answer).toContain('/orch agents <N|edge>')
 })

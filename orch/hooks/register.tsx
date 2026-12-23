@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, ProcessRunResult, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, TestButton, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Stop, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptedText,
@@ -47,6 +47,7 @@ import {
   continueContextOf,
   ON_PROMPT,
   rulesContextOf,
+  STOP_NOW_PROMPT,
   STOP_PROMPT,
   stopContextOf,
 } from './context'
@@ -74,7 +75,9 @@ import { offerOf, piecesOf, shortOf, spotOf } from './plan-comments'
 import {
   answeredQuestions,
   answersPrompt,
+  blocksOf,
   nextQuestionId,
+  optionParts,
   orderQuestions,
   parseQuestionFile,
   previousQuestionId,
@@ -85,6 +88,7 @@ import {
   unsentQuestions,
   withoutIds,
   withPick,
+  type TextBlock,
 } from './questions'
 import {
   acceptGroupPrompt,
@@ -139,6 +143,8 @@ import {
   testingSummary,
   withChangedAt,
 } from './status'
+import { isOutdated, notifiedTaskOf, notSafeText, SAFE_TO_QUIT, SAFE_TO_QUIT_NOTED, SAFE_TO_QUIT_TOOL, stopBlockersOf } from './stop'
+import type { RunningTask } from './stop'
 import { isTypedToOrchAgent, sendOrHold, TYPED_TO_AGENT_WARNING } from './typed'
 import type { HeldMessages } from './typed'
 import { hasCommand, walkedHeadsOf, walkedLabelOf } from './walked'
@@ -152,6 +158,8 @@ const planNotes = atom({ plugin: 'orch', key: 'planNotes' } as const, {})
 const planOffer = atom({ plugin: 'orch', key: 'planOffer' } as const, null)
 const planAsksAccept = atom({ plugin: 'orch', key: 'planAsksAccept' } as const, false)
 const pending = atom({ plugin: 'orch', key: 'pending' } as const, null)
+const stop = atom({ plugin: 'orch', key: 'stop' } as const, null)
+const backgroundTasks = atom({ plugin: 'orch', key: 'backgroundTasks' } as const, [])
 const agentHomes = atom({ plugin: 'orch', key: 'agentHomes' } as const, {})
 const upNextFolded = atom({ plugin: 'orch', key: 'upNextFolded' } as const, {})
 const accepts = atom({ plugin: 'orch', key: 'accepts' } as const, {})
@@ -224,6 +232,12 @@ let isInTurn = false
 let turnVersion: { path: string; version: number } | null = null
 /** The label of the test button whose press is under way in this load: one at a time. */
 let pressUnderWay: string | null = null
+/** Whether the model called `safe_to_quit` in the turn that runs: only then does what still runs send it back. */
+let isSafeAsked = false
+/** The agents that were started, also those the host no longer lists. */
+const startedAgents = new Set<string>()
+/** The background tasks the agents started: they end with their agent, without a word of their own. */
+const agentTasks = new Set<string>()
 /** Runs out the button the panel waits on a second answer from (`pending`). */
 let pendingTimer: Timer | null = null
 /** Whether the panel was seen holding the keyboard since `pending` was set: then it losing it (Esc, a click elsewhere) closes the question. */
@@ -273,6 +287,8 @@ async function repoRoot($: EngineInterface): Promise<string | null> {
 
   return result.exitCode === 0 ? repoRootOf(result.stdout) : null
 }
+
+const stateMdOf = (root: string | null): string => `${root ?? ''}/.ai/orchestrator/state.md`
 
 async function readText($: EngineInterface, path: string): Promise<string> {
   try {
@@ -546,7 +562,7 @@ async function refresh($: EngineInterface): Promise<void> {
           timeoutMs: GH_TIMEOUT_MS,
         })
         .catch(() => null),
-      readText($, `${root}/.ai/orchestrator/state.md`),
+      readText($, stateMdOf(root)),
       readQuestions($, root),
     ])
 
@@ -632,26 +648,8 @@ async function refreshAgents($: EngineInterface): Promise<void> {
   isRefreshingAgents = true
 
   try {
-    const listed = await $.agent.list()
     const now = await $.clock.now()
-    const live = listed.filter(agent => LIVE.has(agent.status))
-    const waiting = new Set(live.filter(agent => agent.status === 'waiting').map(agent => agent.id))
-
-    for (const id of waitChecks.keys()) {
-      if (!waiting.has(id)) {
-        waitChecks.delete(id)
-      }
-    }
-
-    const list = await Promise.all(
-      live.map(async agent => ({
-        id: agent.id,
-        type: agent.type,
-        description: agent.description,
-        status: agent.status,
-        ...(waiting.has(agent.id) && (await waitOverOf($, agent.id, listed, now)) ? { isWaitOver: true } : {}),
-      })),
-    )
+    const list = await liveAgents($, now)
     const before = await read($, agents)
 
     if (JSON.stringify(before) !== JSON.stringify(list)) {
@@ -659,9 +657,36 @@ async function refreshAgents($: EngineInterface): Promise<void> {
       await update($, snapshot, current => (current === null ? current : { ...current, changedAt: now }))
       await showStatus($)
     }
+
+    if ((await read($, stop))?.isSafe === true && (await stopBlockers($, list, [])).length > 0) {
+      await endHandover($)
+    }
   } finally {
     isRefreshingAgents = false
   }
+}
+
+/** The agents at work as the host lists them now, each with whether its wait is over. */
+async function liveAgents($: EngineInterface, now: number): Promise<RunningAgent[]> {
+  const listed = await $.agent.list()
+  const live = listed.filter(agent => LIVE.has(agent.status))
+  const waiting = new Set(live.filter(agent => agent.status === 'waiting').map(agent => agent.id))
+
+  for (const id of waitChecks.keys()) {
+    if (!waiting.has(id)) {
+      waitChecks.delete(id)
+    }
+  }
+
+  return await Promise.all(
+    live.map(async agent => ({
+      id: agent.id,
+      type: agent.type,
+      description: agent.description,
+      status: agent.status,
+      ...(waiting.has(agent.id) && (await waitOverOf($, agent.id, listed, now)) ? { isWaitOver: true } : {}),
+    })),
+  )
 }
 
 /**
@@ -730,6 +755,12 @@ async function showStatus($: EngineInterface): Promise<void> {
     return
   }
 
+  if ((await read($, stop))?.isSafe === true) {
+    $.ui.status(SAFE_TO_QUIT)
+
+    return
+  }
+
   const running = await read($, agents)
   const data = await read($, snapshot)
   // A ready PR an agent still works on is not there to check yet, and one whose Accept was pressed is checked.
@@ -740,6 +771,129 @@ async function showStatus($: EngineInterface): Promise<void> {
     pr => acceptedRecord(records, pr, 'review', seenAgain, found) === undefined,
   ).length
   $.ui.status(`orch · ${running.length} running · ${ready} to check`)
+}
+
+async function setStop($: EngineInterface, next: Stop | null): Promise<void> {
+  await update($, stop, () => next)
+  await showStatus($)
+}
+
+/** Changes the stop as it is now, if there is one: other hooks change it while this one waits. */
+async function changeStop($: EngineInterface, change: (current: Stop) => Stop): Promise<void> {
+  await update($, stop, current => (current === null ? null : change(current)))
+  await showStatus($)
+}
+
+/** An agent or background task started or ended: a handover written before that is outdated, and the status line stops saying it is safe to quit. */
+async function noteChange($: EngineInterface, what: string): Promise<void> {
+  const lastChange = { at: await $.clock.now(), what }
+
+  await changeStop($, current => ({ ...current, lastChange, isSafe: false }))
+}
+
+/** Whether a loop is that of an agent. The engine runs loops of its own under such an id too, as for compaction and memory. */
+async function isAgent($: EngineInterface, agentId: string): Promise<boolean> {
+  return startedAgents.has(agentId) || (await $.agent.list()).some(agent => agent.id === agentId)
+}
+
+/** A background task the main session started. An agent's own go with the agent, whose end counts. */
+async function noteTaskStart($: EngineInterface, taskId: string | undefined, agentId: string | undefined): Promise<void> {
+  if (taskId === undefined) {
+    return
+  }
+
+  if (agentId !== undefined) {
+    agentTasks.add(taskId)
+
+    return
+  }
+
+  await update($, backgroundTasks, ids => [...ids, taskId])
+  await noteChange($, `task ${taskId} started`)
+}
+
+async function noteTaskEnd($: EngineInterface, taskId: string, how: string): Promise<void> {
+  await update($, backgroundTasks, ids => ids.filter(id => id !== taskId))
+  await noteChange($, `task ${taskId} ${how}`)
+}
+
+/** What keeps the stop that has a handover from being complete now (`stopBlockersOf`); empty when there is none. */
+async function stopBlockers($: EngineInterface, running: RunningAgent[], tasks: readonly RunningTask[]): Promise<string[]> {
+  const stateMd = await readText($, stateMdOf(await repoRoot($)))
+  const { isNow = false, handover = null, lastChange = null } = (await read($, stop)) ?? {}
+
+  return handover === null ? [] : stopBlockersOf({ isNow, handover }, { stateMd, lastChange, agents: running, tasks })
+}
+
+/** The handover no longer holds: the status line stops saying it is safe to quit, until the model calls `safe_to_quit` again. */
+async function endHandover($: EngineInterface): Promise<void> {
+  await changeStop($, current => ({ ...current, handover: null, isSafe: false }))
+}
+
+/**
+ * The tool `safe_to_quit`: takes `state.md` as the stop's handover, once it was written after the stop. The end of the turn
+ * settles whether it is safe (`settleStop`), as only then the engine lists what still runs in the background.
+ */
+async function takeHandover($: EngineInterface): Promise<{ deny: string } | { result: string }> {
+  const current = await read($, stop)
+
+  if (current === null) {
+    return { deny: 'No /orch stop ran since work was last picked up, so there is no stop to complete.' }
+  }
+
+  const path = stateMdOf(await repoRoot($))
+  const written = await $.fs.stat(path).catch(() => null)
+
+  if (written === null || written.mtimeMs < current.at) {
+    return { deny: `${path} was not written since the stop: write it as a full handover first, then call this again.` }
+  }
+
+  const handover = { text: await readText($, path), writtenAt: Math.floor(written.mtimeMs) }
+
+  if (isOutdated(handover, current.lastChange)) {
+    return { deny: `${path} was written before this: ${current.lastChange?.what}. Bring it up to date first, then call this again.` }
+  }
+
+  await changeStop($, now => ({ ...now, handover, isSafe: false }))
+  isSafeAsked = true
+
+  return { result: SAFE_TO_QUIT_NOTED }
+}
+
+/**
+ * The end of a turn of the main session: a stop whose handover holds, with nothing running that it does not name, is
+ * complete. The answer says what is left, for the model that called `safe_to_quit` in this turn too early; null otherwise.
+ */
+async function settleStop($: EngineInterface, tasks: readonly RunningTask[]): Promise<string | null> {
+  const wasAsked = isSafeAsked
+
+  isSafeAsked = false
+
+  const ids = tasks.filter(task => task.type !== 'subagent' && !agentTasks.has(task.id)).map(task => task.id)
+  const gone = (await read($, backgroundTasks)).filter(id => !ids.includes(id))
+
+  await update($, backgroundTasks, () => ids)
+
+  if (gone.length > 0) {
+    await noteChange($, `task ${gone.join(' and ')} ended`)
+  }
+
+  if (((await read($, stop))?.handover ?? null) === null) {
+    return null
+  }
+
+  const blockers = await stopBlockers($, await liveAgents($, await $.clock.now()), tasks)
+
+  if (blockers.length > 0) {
+    await endHandover($)
+
+    return wasAsked ? notSafeText(blockers) : null
+  }
+
+  // What started or ended while this looked is a change the handover does not know.
+  await changeStop($, now => ({ ...now, isSafe: now.handover !== null && !isOutdated(now.handover, now.lastChange) }))
+
+  return null
 }
 
 /** Starts work nobody awaits. Work that fails, as when the session ends or the load is unloaded under it, is dropped: the next run reads afresh. */
@@ -1626,6 +1780,7 @@ async function sendAnswers($: EngineInterface): Promise<void> {
 
 async function turnOn($: EngineInterface): Promise<void> {
   await update($, isOn, () => true)
+  await setStop($, null)
   startTimers($)
   await $.ui.open({ id: PANE, title: PANE_TITLE })
   await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadUpNextFolded($), loadAccepts($), loadButtons($)])
@@ -1633,6 +1788,7 @@ async function turnOn($: EngineInterface): Promise<void> {
 
 async function turnOff($: EngineInterface): Promise<void> {
   await update($, isOn, () => false)
+  await setStop($, null)
   stopTimers()
   await setPending($, null)
   await $.ui.close({ id: PANE })
@@ -1640,7 +1796,6 @@ async function turnOff($: EngineInterface): Promise<void> {
   await $.ui.close({ id: QUESTIONS_PANE })
   await $.ui.close({ id: SEE_PANE })
   stopPlanTimer()
-  $.ui.status(undefined)
 }
 
 /** `/orch plan [path]`: opens the named plan, or the one opened last in this repo (else its newest plan), in the Plan pane. */
@@ -2220,11 +2375,12 @@ export const register: Register = on => {
     await update($, loadId, () => LOAD_ID).catch(() => undefined)
     await $.command.register({
       name: 'orch',
-      description: 'Orchestrator mode: /orch turns it on, /orch off, /orch stop, /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh',
-      argumentHint: '[off|stop|continue|agents <N|edge>|panel|plan [path]|refresh]',
+      description: 'Orchestrator mode: /orch turns it on, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan [path], /orch refresh',
+      argumentHint: '[off|stop [now]|continue|agents <N|edge>|panel|plan [path]|refresh]',
     })
     await $.tool.register(PLAN_TOOL)
     await $.tool.register(BUTTON_TOOL)
+    await $.tool.register(SAFE_TO_QUIT_TOOL)
 
     // A reload drops the timer of a plan pane that stayed open, and a view it kept can be from before plans had versions.
     if ((await $.ui.panes().catch(() => [])).some(pane => pane.id === PLAN_PANE)) {
@@ -2285,17 +2441,25 @@ export const register: Register = on => {
       return { text: arg === 'panel' ? 'Panel opened.' : 'Panel refreshed.' }
     }
 
-    // Stopping leaves the mode on: the model does the work (agents told to push, state.md written) and says when to quit.
-    if (arg === 'stop') {
+    // Stopping leaves the mode on: the model does the work (agents awaited, or stopped with `now`; state.md written) and
+    // calls `safe_to_quit`, which puts it on the status line.
+    const stopArg = /^stop(\s+now)?$/.exec(arg)
+
+    if (stopArg !== null) {
       if (!(await isModeOn($))) {
         return { text: 'Orchestrator mode is off, so there is nothing to stop. /orch continue picks the saved work up.' }
       }
 
-      startCommandTurn($, '/orch stop', STOP_PROMPT)
+      const isNow = stopArg[1] !== undefined
+
+      await setStop($, { isNow, at: await $.clock.now(), handover: null, lastChange: null, isSafe: false })
+      startCommandTurn($, isNow ? '/orch stop now' : '/orch stop', isNow ? STOP_NOW_PROMPT : STOP_PROMPT)
 
       return {
-        text: 'Stopping: the agents push what is green, then state.md becomes a full handover. I say when it is safe to quit.',
-        context: [stopContextOf($.plugin.root)],
+        text: isNow
+          ? `Stopping now: the agents, merges and watchers are stopped as they are, and state.md records what is pushed and what is not. Then the status line shows "${SAFE_TO_QUIT}".`
+          : `Stopping: the agents finish their jobs, then state.md becomes a full handover. Then the status line shows "${SAFE_TO_QUIT}".`,
+        context: [stopContextOf($.plugin.root, isNow)],
       }
     }
 
@@ -2336,7 +2500,7 @@ export const register: Register = on => {
 
     if (arg !== '' && arg !== 'on') {
       return {
-        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop, /orch continue, /orch agents <N|edge>, /orch panel, /orch plan or /orch refresh.`,
+        text: `Unknown argument "${arg}". Use /orch, /orch off, /orch stop [now], /orch continue, /orch agents <N|edge>, /orch panel, /orch plan or /orch refresh.`,
       }
     }
 
@@ -2406,24 +2570,31 @@ export const register: Register = on => {
 
   // A message typed into an orch agent's transcript view resumes that agent, not the orchestrator: the first send
   // is held with a warning, and the same message sent again soon after goes through. A new agent is noted for the
-  // root-checkout guard: the directory it was given, or a worktree of its own.
+  // root-checkout guard: the directory it was given, or a worktree of its own. New or resumed, an agent at work does
+  // what the handover of a stop does not know.
   on('agent.spawn', async ($, e, next) => {
-    if (e.resume !== undefined) {
-      if (!isTypedToOrchAgent(e, next.origin)) {
-        return next(e)
-      }
-
+    if (e.resume !== undefined && isTypedToOrchAgent(e, next.origin)) {
       const sent = sendOrHold(heldMessages, e.resume.agentId, e.prompt, await $.clock.now())
 
       heldMessages = sent.held
 
-      return sent.isSent ? next(e) : { deny: TYPED_TO_AGENT_WARNING }
+      if (!sent.isSent) {
+        return { deny: TYPED_TO_AGENT_WARNING }
+      }
     }
 
     const isIsolated = worktreeCalls.delete(e.tool_use_id)
     const started = await next(e)
 
-    if (started.deny === undefined && started.agentId !== undefined) {
+    if (started.deny === undefined) {
+      if (started.agentId !== undefined) {
+        startedAgents.add(started.agentId)
+      }
+
+      await noteChange($, `agent "${e.description}" started`)
+    }
+
+    if (e.resume === undefined && started.deny === undefined && started.agentId !== undefined) {
       const parent = e.parentAgentId === undefined ? undefined : (await read($, agentHomes))[e.parentAgentId]
 
       await rememberAgentHome($, started.agentId, {
@@ -2488,7 +2659,11 @@ export const register: Register = on => {
       // A guard is a safety net, not a gate: the command goes on.
     }
 
-    return withContext(await next(e), warning)
+    const result = await next(e)
+
+    await noteTaskStart($, (result.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId, e.agentId)
+
+    return withContext(result, warning)
   })
 
   // The opener hands over the buttons of the test. The tool answers at `tool.run`, behind the permission check, so that
@@ -2574,14 +2749,79 @@ export const register: Register = on => {
     return opened.view.error === null ? { result: planOpenedText(path.trim(), opened, opened.view.isAccepted) } : { deny: opened.view.error }
   })
 
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const result = await next(e)
+
+    await noteTaskStart($, (result.result as { taskId?: string } | undefined)?.taskId, e.agentId)
+
+    return result
+  })
+
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.tool === 'TaskStop' && result.deny === undefined && result.isError !== true) {
+      await noteTaskEnd($, e.task_id ?? e.shell_id ?? 'of the session', 'was stopped')
+    }
+
+    return result
+  })
+
+  // The engine tells the model that an agent or a background task is done, possibly after it wrote state.md.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') {
+      await noteTaskEnd($, notifiedTaskOf(e.text) ?? 'of the session', 'reported')
+    }
+
+    return next(e)
+  })
+
+  // The orchestrator completes a stop with this tool; the end of the turn, below, puts "It's safe to quit" on the status line.
+  on('tool.call', { tool: 'mcp__orch__safe_to_quit' }, async ($, e) =>
+    e.agentId === undefined ? await takeHandover($) : { deny: 'Only the orchestrator completes a stop.' },
+  )
+
+  on('classic.Stop', async ($, e, next) => {
+    const result = await next(e)
+
+    // Another hook keeps the turn going: this is not its end.
+    if (result.block !== undefined) {
+      return result
+    }
+
+    const left = await settleStop($, e.background_tasks ?? [])
+
+    return left === null ? result : { ...result, block: left }
+  })
+
+  // A session that ends (/clear too) takes its stop along: the next one says nothing of an old handover.
+  on('session.end', async ($, e, next) => {
+    await setStop($, null).catch(() => undefined)
+
+    return next(e)
+  })
+
   on('turn.start', async ($, e, next) => {
     isInTurn = isInTurn || e.agentId === undefined
+
+    // Quitting would cut the turn short, and what it does may outdate the handover: its end looks again.
+    if (e.agentId === undefined) {
+      const current = await read($, stop)
+
+      if (current !== null && current.isSafe) {
+        await changeStop($, now => ({ ...now, isSafe: false }))
+      }
+    }
 
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+
+    if (e.agentId !== undefined && (await isAgent($, e.agentId))) {
+      await noteChange($, `agent ${e.agentId} finished`)
+    }
 
     if (e.agentId === undefined) {
       await followPlan($).catch(() => undefined)
@@ -2898,7 +3138,7 @@ export const register: Register = on => {
   // back, and Send sends only the questions that have an answer.
   on('ui.render', { component: 'Pane', requestId: QUESTIONS_PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
-    const { Box, Text, Button } = elements
+    const { Box, Text, Button, Code } = elements
     // A surface without text input (the phone app) can pick but not type.
     const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
 
@@ -2918,6 +3158,10 @@ export const register: Register = on => {
     const text = questionTexts[root]?.[question.id] ?? ''
     const answeredCount = answeredQuestions(open, picks, questionTexts[root] ?? {}).length
     const references = [question.pr === null ? null : `PR #${question.pr}`, question.issue === null ? null : `issue #${question.issue}`].filter(Boolean)
+    // A paragraph wraps; a block keeps its lines and spaces, each line cut at the pane's edge.
+    const piece = (block: TextBlock, isApart = block.isApart) => (
+      <Box marginTop={isApart ? 1 : 0}>{block.isPreformatted ? <Code source={block.text} wrap="truncate-end" /> : <Text wrap="wrap">{block.text}</Text>}</Box>
+    )
 
     return (
       <Box flexDirection="column">
@@ -2929,25 +3173,26 @@ export const register: Register = on => {
         <Text bold wrap="wrap">
           {question.label}
         </Text>
-        {question.explanation.split('\n\n').map(paragraph => (
-          <Box marginTop={1}>
-            <Text wrap="wrap">{paragraph}</Text>
-          </Box>
-        ))}
+        {blocksOf(question.explanation).map((block, at) => piece(block, at === 0 || block.isApart))}
         {question.options.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
-            {question.options.map((option, index) => (
-              <Button
-                key={`option-${question.id}-${index}`}
-                plain
-                onPress={() => void pickOption($, question.id, option.letter)}
-              >
-                <Text bold={picked === option.letter} wrap="wrap">
-                  {`${picked === option.letter ? '●' : '○'} ${option.letter}) ${option.text}`}
-                </Text>
-                {option.isRecommended && <Text color="success"> recommended</Text>}
-              </Button>
-            ))}
+            {question.options.flatMap((option, index) => {
+              const { head, rest } = optionParts(option.text)
+
+              return [
+                <Button
+                  key={`option-${question.id}-${index}`}
+                  plain
+                  onPress={() => void pickOption($, question.id, option.letter)}
+                >
+                  <Text bold={picked === option.letter} wrap="wrap">
+                    {`${picked === option.letter ? '●' : '○'} ${option.letter}) ${head}`}
+                  </Text>
+                  {option.isRecommended && <Text color="success"> recommended</Text>}
+                </Button>,
+                ...rest.map(block => piece(block)),
+              ]
+            })}
           </Box>
         )}
         <Box flexDirection="column" marginTop={1}>

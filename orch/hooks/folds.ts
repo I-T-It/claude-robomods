@@ -1,6 +1,6 @@
 /** Which sections and items of the panel are folded, as pure functions. */
 
-import type { Folds } from '../types'
+import type { Folds, NewsItem } from '../types'
 
 /** The sections of the panel: New, its Earlier list, Live testing, For you, Work, Agent candidates, Up next, Only you and Saved for later. */
 export type PanelSection = 'new' | 'earlier' | 'live' | 'you' | 'work' | 'candidates' | 'next' | 'only' | 'saved'
@@ -12,6 +12,10 @@ export const foldKey = (section: PanelSection, item?: string): string => (item =
 
 /** How a section and the items in it start. An accepted case is one line until the user opens it. */
 export const isFoldedAtFirst = (section: PanelSection, { isAccepted = false } = {}): boolean => isAccepted || !OPEN_AT_FIRST.includes(section)
+
+/** The names of a test and of a group of `state.md` among the items of Work. */
+export const testName = ({ id }: { id: string }): string => `test ${id}`
+export const groupName = ({ title }: { title: string }): string => `group ${title}`
 
 export const isFolded = (folds: Folds, key: string, atFirst: boolean): boolean => folds[key] ?? atFirst
 
@@ -31,6 +35,9 @@ export function toggleFold(folds: Folds, key: string, atFirst: boolean): Folds {
 export function keptFolds(folds: Folds, atFirst: Readonly<Record<string, boolean>>): Folds {
   return Object.fromEntries(Object.entries(folds).filter(([key, value]) => (key in atFirst ? atFirst[key] !== value : !key.includes('/'))))
 }
+
+/** The name of an item of the news. Newer news about the same thing is another item. */
+export const newsName = ({ about, at }: Pick<NewsItem, 'about' | 'at'>): string => `${about} ${at}`
 
 /** The folds in what the store held, without what is no fold. */
 export function foldsOf(value: unknown): Folds {

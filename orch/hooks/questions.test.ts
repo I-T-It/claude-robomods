@@ -15,6 +15,7 @@ import {
   previousQuestionId,
   questionFileNames,
   questionsDirOf,
+  sentAnswersOf,
   sentStill,
   shownQuestion,
   unsentQuestions,
@@ -493,6 +494,14 @@ describe('the blocks of a question text', () => {
     expect(blocksOf('````\n```\nx\n````')).toEqual([written('```\nx')])
     expect(blocksOf('~~~\nx\n\ny')).toEqual([written('x\n\ny')])
     expect(blocksOf('a\n\n```\n```\nb')).toEqual([paragraph('a'), paragraph('b', true)])
+  })
+})
+
+describe('the answers that went out', () => {
+  test('a session from before their times were kept has the names alone', () => {
+    expect(sentAnswersOf(['q1', 'q2'])).toEqual({ q1: 0, q2: 0 })
+    expect(sentAnswersOf({ q1: 'sending', q2: 5 })).toEqual({ q1: 'sending', q2: 5 })
+    expect(sentAnswersOf(undefined)).toEqual({})
   })
 })
 

@@ -136,16 +136,16 @@ for (const command of ['stop', 'stop now']) {
   test(`/orch ${command}: the status line says it is safe to quit once the handover is written and the turn ended with nothing running`, async ($, on) => {
     const state = host(on)
     await orch($, '')
-    expect(state.status).toBe('orch · 0 running · 0 to check')
+    expect(state.status).toBe('orch · 0 running · 0 for you · 0 new')
 
     await orch($, command)
     await startTurn($)
-    expect(state.status).toBe('orch · 0 running · 0 to check')
+    expect(state.status).toBe('orch · 0 running · 0 for you · 0 new')
 
     await write(state, '# handover')
     const answer = await safeToQuit($)
     expect(answer.deny).toBeUndefined()
-    expect(state.status).toBe('orch · 0 running · 0 to check')
+    expect(state.status).toBe('orch · 0 running · 0 for you · 0 new')
 
     expect((await endTurn($)).block).toBeUndefined()
     expect(state.status).toBe(SAFE)
@@ -457,7 +457,7 @@ test('between turns, a changed state.md or an agent the host lists takes it away
   await stopped($, state)
   state.agents = [AGENT]
   await state.clock.advance(5_000)
-  expect(state.status).toBe('orch · 1 running · 0 to check')
+  expect(state.status).toBe('orch · 1 running · 0 for you · 0 new')
 })
 
 for (const command of ['', 'continue', 'stop', 'stop now']) {
@@ -467,7 +467,7 @@ for (const command of ['', 'continue', 'stop', 'stop now']) {
     expect(state.status).toBe(SAFE)
 
     await orch($, command)
-    expect(state.status).toBe('orch · 0 running · 0 to check')
+    expect(state.status).toBe('orch · 0 running · 0 for you · 0 new')
     await startTurn($)
     await endTurn($)
     expect(state.status).not.toBe(SAFE)
@@ -484,7 +484,7 @@ test('after /orch off the line is empty, and the mode turned on again does not b
   await orch($, '')
   await startTurn($)
   await endTurn($)
-  expect(state.status).toBe('orch · 0 running · 0 to check')
+  expect(state.status).toBe('orch · 0 running · 0 for you · 0 new')
 })
 
 test('a session that ends (/clear, a resume of another one) takes the message with it, though state.md is the same handover', async ($, on) => {
@@ -505,5 +505,5 @@ test('a new session that finds an old handover shows nothing of it', async ($, o
   await orch($, '')
   await startTurn($)
   await endTurn($)
-  expect(state.status).toBe('orch · 0 running · 0 to check')
+  expect(state.status).toBe('orch · 0 running · 0 for you · 0 new')
 })

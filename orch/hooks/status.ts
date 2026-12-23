@@ -7,6 +7,7 @@ import type {
   RunningAgent,
   Snapshot,
   TaskLine,
+  TestCase,
   TestCheckout,
   TestFeature,
   TestGroup,
@@ -207,6 +208,24 @@ function changedOf(text: string): { text: string; isChanged: boolean } {
   const unmarked = text.replace(/\s*\(changed\)\s*$/i, '')
 
   return { text: unmarked, isChanged: unmarked !== text }
+}
+
+/**
+ * The cases of the test the "testing now" line is about, for a project that has them in `state.md`: the bullets nested under that
+ * line, one each, up to the next heading, so not those of a group.
+ */
+export function parseTestingCases(stateMd: string): TestCase[] {
+  const lines = stateMd.split('\n')
+  const start = sectionStart(lines, TESTING_NOW)
+  const section = start === -1 ? [] : lines.slice(start + 1)
+  const end = section.findIndex(line => /^#{1,6}\s/.test(line))
+  const items = (end === -1 ? section : section.slice(0, end)).flatMap(line => {
+    const item = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*\S)/.exec(line.replace(/\*\*/g, ''))
+
+    return item?.[2] === undefined ? [] : [{ depth: (item[1] ?? '').length, text: item[2] }]
+  })
+
+  return items.filter(item => item.depth > (items[0]?.depth ?? 0)).map(item => changedOf(item.text))
 }
 
 /**
@@ -617,7 +636,7 @@ export function changedLabel(ms: number): string {
     return 'changed just now'
   }
 
-  return minutes < 60 ? `changed ${minutes}m ago` : `changed ${Math.floor(minutes / 60)}h ago`
+  return `changed ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`} ago`
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null

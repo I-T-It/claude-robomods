@@ -8,7 +8,7 @@
  * written to get around it still can. It knows a small part of the shell and refuses everything else.
  */
 
-import type { ButtonEffect, ButtonRun, ButtonState, NotedRun, TestButton, TestFeature } from '../types'
+import type { ButtonEffect, ButtonRun, ButtonState, NotedRun, TestButton } from '../types'
 import { checkoutActionsOf, segmentsOf } from './guards'
 
 const SHELLS = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']
@@ -404,27 +404,28 @@ export function scriptRefusalsOf(script: string, limits: ScriptLimits): string[]
   return [...new Set(commands.flatMap(command => commandRefusalsOf(command, limits, listed)))]
 }
 
-/** Whether a case's text starts with `name`, up to the end of a word or number: "Case 2" is not the start of "Case 23" or "Case 2.1". */
+/**
+ * Whether a case's text starts with `name`, up to the end of a word or number: "Case 2" is not the start of "Case 23" or "Case 2.1".
+ * The `c2` of a test file and the `Case 2` of a line in `state.md` count as the same name.
+ */
 export function isCaseNamed(text: string, name: string): boolean {
-  const flat = (value: string): string => value.trim().replace(/\s+/g, ' ').toLowerCase()
+  const flat = (value: string): string => value.trim().replace(/\s+/g, ' ').toLowerCase().replace(/^case (?=\d)/, 'c')
   const start = flat(name).replace(/[^\p{L}\p{N}]+$/u, '')
 
   return start !== '' && flat(text).startsWith(start) && !/^[.-]?[\p{L}\p{N}]/u.test(flat(text).slice(start.length))
 }
 
 /**
- * Where each button goes: `cases[i][j]` are the buttons under case `j` of feature `i`, and `top` those without a case, with a
- * name no case has, or with one that more than one case has. Both are in the order saved.
+ * Where each button goes, given the texts of the cases (`c2 Closing a message`): `cases[i]` are the buttons under case `i`, and `top`
+ * those without a case, with a name no case has, or with one that more than one case has. Both are in the order saved.
  */
-export function placeButtons<B extends TestButton>(buttons: readonly B[], features: readonly TestFeature[]): { top: B[]; cases: B[][][] } {
+export function placeButtons<B extends TestButton>(buttons: readonly B[], texts: readonly string[]): { top: B[]; cases: B[][] } {
   const top: B[] = []
-  const cases = features.map(feature => feature.cases.map((): B[] => []))
-
-  const places = features.flatMap((feature, i) => feature.cases.map((item, j) => ({ text: item.text, buttons: cases[i]?.[j] ?? [] })))
+  const cases = texts.map((): B[] => [])
 
   for (const button of buttons) {
-    const fitting = places.filter(place => isCaseNamed(place.text, button.case))
-    const place = (fitting.length === 1 ? fitting[0]?.buttons : undefined) ?? top
+    const fitting = cases.filter((_, i) => isCaseNamed(texts[i] ?? '', button.case))
+    const place = (fitting.length === 1 ? fitting[0] : undefined) ?? top
 
     place.push(button)
   }

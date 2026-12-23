@@ -585,7 +585,7 @@ describe('Send', () => {
     expect(world.sent[0]?.text).toContain('Picked: a) Above the list')
     expect(world.sent[0]?.consent).toContain('The user pressed Send in the Orchestrator panel, with: Yes to q5: merge the stop commands into main')
     expect(marksOf(world)).toEqual(['sending', 'sending', 'sending'])
-    expect(world.get('questionsSent')[ROOT]).toEqual(['q4-total'])
+    expect(world.get('questionsSent')[ROOT]).toEqual({ 'q4-total': 'sending' })
     expect(world.get('accepts')).toBeUndefined()
 
     await sendBriefing(world.$, accepts)
@@ -597,6 +597,7 @@ describe('Send', () => {
     await settle()
 
     expect(marksOf(world)).toEqual([2_000, 2_000, 2_000])
+    expect(world.get('questionsSent')[ROOT]).toEqual({ 'q4-total': 2_000 })
     expect(world.get('accepts')[ROOT]).toEqual([
       { pr: 21, kind: 'tested', sha: HEAD_21.slice(0, 12), at: 2_000 },
       { pr: 22, kind: 'tested', sha: HEAD_22.slice(0, 12), at: 2_000 },
@@ -657,7 +658,7 @@ describe('Send', () => {
       await settle()
 
       expect(marksOf(world)).toEqual([null, null])
-      expect(world.get('questionsSent')[ROOT]).toEqual([])
+      expect(world.get('questionsSent')[ROOT]).toEqual({})
       expect(world.get('questionPicks')[ROOT]).toEqual({ 'q4-total': 'b' })
       expect(world.get('accepts')).toBeUndefined()
       expect(await acceptsShown(world, data)).toEqual(accepts)

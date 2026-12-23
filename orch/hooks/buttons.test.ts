@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import type { ButtonState, TestButton, TestFeature } from '../types'
+import type { ButtonState, TestButton } from '../types'
 import { buttonLabel, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff } from './buttons'
 
 const FOLDER = '/home/u/.cache/orch-opener/shop-12'
@@ -285,24 +285,30 @@ const button = (id: string, more: Partial<TestButton> = {}): TestButton => ({ id
 const switchButton = (id: string, effect: 'app' | 'data' | 'outside', more: Partial<TestButton> = {}): TestButton => button(id, { off: 'true', effect, ...more })
 
 describe('the case a button sits under', () => {
-  const feature = (text: string, cases: string[]): TestFeature => ({ text, isChanged: false, cases: cases.map(item => ({ text: item, isChanged: false })) })
-  const placed = (name: string, features: TestFeature[]) => {
-    const { top, cases } = placeButtons([button('b', { case: name })], features)
+  const placed = (name: string, cases: string[]) => {
+    const { top, cases: placed } = placeButtons([button('b', { case: name })], cases)
 
-    return top.length > 0 ? 'top' : cases.flatMap((row, i) => row.flatMap((buttons, j) => (buttons.length > 0 ? [`${i}.${j}`] : []))).join()
+    return top.length > 0 ? 'top' : placed.flatMap((buttons, i) => (buttons.length > 0 ? [cases[i]] : [])).join()
   }
-  const SHOP_CASES = [feature('#1: the basket', ['Case 1: an order', 'Case 23, a late payment: pay']), feature('#2: the mail', ['Case 2: a mail goes out', 'Case 2.1: it fails', 'Case 2b: twice', 'case  4 (slow): wait'])]
+  const SHOP_CASES = ['Case 1: an order', 'Case 23, a late payment: pay', 'Case 2: a mail goes out', 'Case 2.1: it fails', 'Case 2b: twice', 'case  4 (slow): wait']
 
   test('a name is the start of the text, up to the end of a word or number', () => {
-    expect(placed('Case 2', SHOP_CASES)).toBe('1.0')
-    expect(placed('Case 23', SHOP_CASES)).toBe('0.1')
-    expect(placed('Case 2.1', SHOP_CASES)).toBe('1.1')
-    expect(placed('Case 2b', SHOP_CASES)).toBe('1.2')
-    expect(placed('Case 23, a late payment', SHOP_CASES)).toBe('0.1')
-    expect(placed('Case 1:', SHOP_CASES)).toBe('0.0')
-    expect(placed(' CASE 4 ', SHOP_CASES)).toBe('1.3')
-    expect(placed('Case 2.', SHOP_CASES)).toBe('1.0')
-    expect(placed('Case 1: an order', SHOP_CASES)).toBe('0.0')
+    expect(placed('Case 2', SHOP_CASES)).toBe('Case 2: a mail goes out')
+    expect(placed('Case 23', SHOP_CASES)).toBe('Case 23, a late payment: pay')
+    expect(placed('Case 2.1', SHOP_CASES)).toBe('Case 2.1: it fails')
+    expect(placed('Case 2b', SHOP_CASES)).toBe('Case 2b: twice')
+    expect(placed('Case 23, a late payment', SHOP_CASES)).toBe('Case 23, a late payment: pay')
+    expect(placed('Case 1:', SHOP_CASES)).toBe('Case 1: an order')
+    expect(placed(' CASE 4 ', SHOP_CASES)).toBe('case  4 (slow): wait')
+    expect(placed('Case 2.', SHOP_CASES)).toBe('Case 2: a mail goes out')
+    expect(placed('Case 1: an order', SHOP_CASES)).toBe('Case 1: an order')
+  })
+
+  test('c2, the name of a case in a test file, and Case 2, as state.md has it, are the same case', () => {
+    const files = ['c1 An order', 'c2 A mail goes out', 'c23 A late payment']
+
+    expect(['c2', 'C2', 'c2 A mail', 'Case 2', 'c23'].map(name => placed(name, files))).toEqual(['c2 A mail goes out', 'c2 A mail goes out', 'c2 A mail goes out', 'c2 A mail goes out', 'c23 A late payment'])
+    expect(['c2', 'c23', 'c3'].map(name => placed(name, SHOP_CASES))).toEqual(['Case 2: a mail goes out', 'Case 23, a late payment: pay', 'top'])
   })
 
   test('without a name, a fitting case or a single fitting case the button goes to the top', () => {
@@ -310,7 +316,7 @@ describe('the case a button sits under', () => {
       expect(placed(name, SHOP_CASES), name).toBe('top')
     }
 
-    expect(placed('Case 1', [feature('a', ['Case 1: x']), feature('b', ['Case 1: y'])])).toBe('top')
+    expect(placed('Case 1', ['Case 1: x', 'Case 1: y'])).toBe('top')
     expect(placed('Case 1', [])).toBe('top')
   })
 
@@ -320,7 +326,7 @@ describe('the case a button sits under', () => {
     const ids = (some: TestButton[]) => some.map(one => one.id)
 
     expect(ids(top)).toEqual(['restart', 'refill'])
-    expect(cases.map(row => row.map(ids))).toEqual([[[], ['late', 'later']], [['mail'], [], [], []]])
+    expect(cases.map(ids)).toEqual([[], ['late', 'later'], ['mail'], [], [], []])
   })
 })
 

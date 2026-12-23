@@ -155,6 +155,8 @@ export type Snapshot = {
   testCheckout: TestCheckout | null
   /** The line under `state.md`'s "Testing now" heading: what the PR on the test checkout changes. */
   testingSummary: string | null
+  /** The cases nested under that line, for a project that has them there; none when the line is about another PR. A snapshot taken before a reload may lack them until the next refresh. */
+  testingCases?: TestCase[]
   /** The test groups under `state.md`'s "Testing now" heading, in the order written; a snapshot taken before a reload may lack it until the next refresh. */
   testGroups?: TestGroup[]
   pullRequests: PullRequest[]
@@ -255,12 +257,12 @@ export type PlanOffer = { quote: string; section: string; line: number; count: n
 export type PlanNotes = { comments: PlanComment[]; writing: (Omit<PlanComment, 'id' | 'text'> & { id: number | null }) | null }
 
 /**
- * The one PR button the panel waits on a second answer from: Stop asks to be pressed again (`stop`), Accept on a
- * Ready for code review row asks "Add mark?" (`mark`), Accept on a held PR shows the hold and asks "Accept anyway?"
- * first (`hold`). Those lapse on their own, so they are never left armed. Problem found on the testing line opens a text
- * field for what the user saw (`problem`): it waits for the text, and closes on Cancel, Esc or the focus leaving it.
+ * The one PR button the panel waits on a second answer from: Stop asks to be pressed again (`stop`), and the Accept of a
+ * manual test on a held PR shows the hold and asks "Accept anyway?" first (`hold`). Those lapse on their own, so they are never
+ * left armed. Problem found, for a test whose cases are in `state.md`, opens a text field for what the user saw (`problem`): it
+ * waits for the text, and closes on Cancel, Esc or the focus leaving it.
  */
-export type PendingButton = { kind: 'stop' | 'mark' | 'hold' | 'problem'; pr: number }
+export type PendingButton = { kind: 'stop' | 'hold' | 'problem'; pr: number }
 
 /**
  * Where a subagent runs, as the root-checkout guard learned when it started: `cwd` is the directory it was given
@@ -353,8 +355,6 @@ declare module 'claude-code' {
       /** The ids of the background tasks that ran when the main session's last turn ended, or that it started since; not the agents' own. */
       backgroundTasks: string[]
       agentHomes: Record<string, AgentHome>
-      /** Whether the Up next list is folded, by repo root; the store key `upNextFolded:<root>` keeps it across sessions. */
-      upNextFolded: Record<string, boolean>
       /** The Accepts the user pressed, by repo root; the store key `accepts:<root>` keeps them across sessions. */
       accepts: Record<string, Accept[]>
       /** When the panel first saw each PR's line under "Accept again", by repo root and PR number; a PR leaves it with its line. */
@@ -363,8 +363,11 @@ declare module 'claude-code' {
       carried: Record<string, Record<string, string>>
       /** The options picked in the Questions pane and not sent yet, by repo root, then question id to option letter; the free text is kept apart (see register.tsx). */
       questionPicks: Record<string, Record<string, string>>
-      /** The questions answered with Send, by repo root: the panel shows them as sent until the orchestrator moves their files to `answered/`. */
-      questionsSent: Record<string, string[]>
+      /**
+       * The questions whose answer went out, by repo root, with when that was, or `sending` until its prompt went in: the panel shows
+       * them so until the orchestrator moves their files to `answered/`. A session from before the times were kept has a list of ids.
+       */
+      questionsSent: Record<string, Record<string, number | 'sending'> | string[]>
       /** The id of the question the Questions pane shows; null before one was opened. */
       questionAt: string | null
       /** The buttons of the test the last opener prepared, by repo root; the store key `buttons:<root>` keeps them across sessions. */
@@ -378,6 +381,8 @@ declare module 'claude-code' {
       folds: Record<string, Folds>
       /** What the user collected for Send, by repo root; the store key `draft:<root>` keeps it. */
       draft: Record<string, Draft>
+      /** What the text field of the panel is about, by repo root: a case with a problem or a line to remark on, its words still empty. The words typed so far are kept apart (see register.tsx). */
+      writing: Record<string, Reaction | null>
       /** The PRs whose test a Send that is still on its way accepts, by repo root, each as `<number>@<head>`. */
       acceptsSending: Record<string, string[]>
       /** The names of what the user was notified of (`markNotified`), by repo root, from when the mode was turned on; the store key `notified:<root>` keeps them. */

@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { titlesOf, under } from './test-lines'
+
 const PANEL = {
   component: 'Pane',
   requestId: 'orch',
@@ -136,10 +138,12 @@ function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host
   return state
 }
 
-/** The panel's collapsed question lines: each Button that opens a question, by its key and label. */
-async function questionLines(ui: Pick<Mounted, 'findAll'>): Promise<{ key: string | undefined; text: string }[]> {
-  return (await ui.findAll({ type: 'Button' })).filter(button => button.key?.startsWith('question-')).map(button => ({ key: button.key, text: button.text }))
-}
+/** The questions the panel has an Answer button for, by the button's key. */
+const toAnswer = async (ui: Pick<Mounted, 'findAll'>): Promise<(string | undefined)[]> =>
+  (await ui.findAll({ type: 'Button' })).map(button => button.key).filter(key => key?.startsWith('question-'))
+
+/** The titles of the items under For you, each on a line of its own. */
+const titlesForYou = async (ui: Pick<Mounted, 'drawn'>): Promise<string[]> => (await under(ui, 'FOR YOU')).filter(line => /^[▾▸]/.test(line))
 
 /** The texts drawn in the Questions pane, in order. */
 async function paneTexts(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
@@ -152,22 +156,32 @@ async function optionLines(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: the panel lists each question collapsed, numbered by its label, blocking ones first, with nothing of the explanation or options`, async ($, on) => {
+  test(`${surface}: the panel lists each question by its number and label, blocking ones first, and folding one leaves nothing of the explanation or options`, async ($, on) => {
     host(on)
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANEL })
 
-    expect(await ui.find({ type: 'Text', text: /^Open questions \(3\)$/ })).toBeDefined()
-    expect(await questionLines(ui)).toEqual([
-      { key: 'question-q58-last-started', text: 'When does a song count as started' },
-      { key: 'question-q44-audio-host', text: 'Audio host select' },
-      { key: 'question-q57-deck-loading', text: 'Loading onto a playing deck' },
+    expect(await titlesOf(ui)).toContain('▾ FOR YOU (3)')
+    // Only the blocking one is marked.
+    expect(await titlesForYou(ui)).toEqual([
+      '▾ q58 When does a song count as started blocks work [ Answer ]',
+      '▾ q44 Audio host select [ Answer ]',
+      '▾ q57 Loading onto a playing deck [ Answer ]',
     ])
-    expect((await ui.findAll({ type: 'Text', text: /^ {2}\d+\. $/ })).map(item => item.text)).toEqual(['  1. ', '  2. ', '  3. '])
-    // Only the blocking one is marked; the explanation, the options and the file names are not drawn.
-    expect((await ui.findAll({ type: 'Text', text: /blocking/ })).length).toBe(1)
-    expect(await ui.find({ text: /deck sets|a\) |Keep playing|q57-deck-loading|answered/ })).toBeUndefined()
+    expect((await under(ui, 'FOR YOU')).slice(5, 8)).toEqual(['Where does the audio host setting live?', 'a) A small select in the main window', 'b) Strings only, no control (recommended)'])
+    expect(await toAnswer(ui)).toEqual(['question-q58-last-started', 'question-q44-audio-host', 'question-q57-deck-loading'])
+
+    for (const name of ['q58', 'q44', 'q57']) {
+      await ui.press({ key: `fold-you/${name}` })
+    }
+
+    expect(await under(ui, 'FOR YOU')).toEqual([
+      '▸ q58 When does a song count as started blocks work [ Answer ]',
+      '▸ q44 Audio host select [ Answer ]',
+      '▸ q57 Loading onto a playing deck [ Answer ]',
+    ])
+    expect(await ui.find({ text: /q57-deck-loading|answered/ })).toBeUndefined()
     await ui.unmount()
   })
 
@@ -219,31 +233,31 @@ test('the old ## Questions bullets of state.md still show as plain numbered line
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect(await ui.find({ type: 'Text', text: /^Open questions \(2\)$/ })).toBeDefined()
-  expect((await ui.findAll({ type: 'Text', text: /^ {2}\d\. / })).map(item => item.text)).toEqual(['  1. Merge #9 first?', '  2. Rename the panel?'])
-  expect(await questionLines(ui)).toEqual([])
+  expect(await titlesOf(ui)).toContain('▾ FOR YOU (2)')
+  expect(await titlesForYou(ui)).toEqual(['▾ 1. Merge #9 first? remark', '▾ 2. Rename the panel? remark'])
+  expect(await toAnswer(ui)).toEqual([])
   await ui.unmount()
 })
 
-test('bullets left in state.md show after the question files, numbered on from them', async ($, on) => {
+test('bullets left in state.md show after the question files, with numbers of their own', async ($, on) => {
   host(on, FILES, ['## Questions', '- Merge #9 first?'].join('\n'))
   await $.command.run(orch(''))
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect(await ui.find({ type: 'Text', text: /^Open questions \(4\)$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^ {2}4\. Merge #9 first\?$/ })).toBeDefined()
+  expect(await titlesOf(ui)).toContain('▾ FOR YOU (4)')
+  expect((await titlesForYou(ui)).at(-1)).toBe('▾ 1. Merge #9 first? remark')
   await ui.unmount()
 })
 
-test('without a questions folder or any bullet the panel says nothing is open', async ($, on) => {
+test('without a questions folder or any bullet the panel says nothing waits', async ($, on) => {
   host(on, {})
   await $.command.run(orch(''))
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect(await ui.find({ type: 'Text', text: /^Open questions \(0\)$/ })).toBeDefined()
-  expect(await questionLines(ui)).toEqual([])
+  expect(await titlesOf(ui)).toContain('▾ FOR YOU (0) nothing waits for you')
+  expect(await toAnswer(ui)).toEqual([])
   await ui.unmount()
 })
 
@@ -253,7 +267,7 @@ test('a file that is blank, not .md or in answered/ is no question', async ($, o
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect((await questionLines(ui)).map(line => line.key)).toEqual(['question-q1-real'])
+  expect(await toAnswer(ui)).toEqual(['question-q1-real'])
   await ui.unmount()
 })
 
@@ -291,7 +305,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     await panel.press({ key: 'question-q57-deck-loading' })
     expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Say what should happen to the song on air')
-    expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Changes or extra wishes:')
+    expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Changes or extra wishes')
     expect((await ui.find({ type: 'Input' }))?.props.value).toBe('')
 
     await panel.press({ key: 'question-q44-audio-host' })
@@ -567,10 +581,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await paneTexts(ui)).toContain('Question 1 of 2')
     expect(await paneTexts(ui)).toContain('Audio host select')
     expect(await paneTexts(ui)).toContain('nothing answered yet')
-    // The panel counts the two still to answer, and shows the sent one dim, as no button.
-    expect(await panel.find({ type: 'Text', text: /^Open questions \(2\)$/ })).toBeDefined()
-    expect((await questionLines(panel)).map(line => line.key)).toEqual(['question-q44-audio-host', 'question-q57-deck-loading'])
-    expect(await panel.find({ type: 'Text', text: /When does a song count as started \(sent\)/ })).toBeDefined()
+    // The panel counts the two still to answer, and the sent one stays, folded, with when it was sent.
+    expect(await titlesOf(panel)).toContain('▾ FOR YOU (2)')
+    expect(await toAnswer(panel)).toEqual(['question-q44-audio-host', 'question-q57-deck-loading'])
+    expect((await titlesForYou(panel))[0]).toMatch(/^▸ q58 When does a song count as started blocks work sent/)
     await ui.unmount()
     await panel.unmount()
   })
@@ -608,11 +622,11 @@ for (const surface of ['terminal', 'desktop'] as const) {
     state.isSubmitFailing = true
     await ui.press({ key: 'send-answers' })
 
-    expect(state.toasts).toEqual(['orch: could not send the answers'])
+    expect(state.toasts).toEqual(['orch: could not send it; everything is kept'])
     expect(state.open).toContain('orch-questions')
     expect(await paneTexts(ui)).toContain('1 answered')
-    expect(await panel.find({ type: 'Text', text: /^Open questions \(3\)$/ })).toBeDefined()
-    expect(await panel.find({ text: /\(sent\)/ })).toBeUndefined()
+    expect(await titlesOf(panel)).toContain('▾ FOR YOU (3)')
+    expect(await panel.find({ text: /^sent / })).toBeUndefined()
 
     state.isSubmitFailing = false
     await ui.press({ key: 'send-answers' })
@@ -642,16 +656,15 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     expect(state.prompts[0]?.text.startsWith('Questions: my answers to 3 open questions.')).toBe(true)
     expect(state.open).not.toContain('orch-questions')
-    expect(await panel.find({ type: 'Text', text: /^Open questions \(0\)$/ })).toBeDefined()
-    expect((await panel.findAll({ type: 'Text', text: /\(sent\)/ })).length).toBe(3)
+    expect(await titlesOf(panel)).toContain('▾ FOR YOU (0)')
+    expect((await panel.findAll({ type: 'Text', text: /^sent/ })).length).toBe(3)
 
     // The orchestrator moves the files to answered/: the next refresh finds the folder empty, and the sent marks go with the files.
     state.files = {}
     await $.command.run(orch('refresh'))
 
-    expect(await panel.find({ text: /\(sent\)/ })).toBeUndefined()
-    expect(await panel.find({ type: 'Text', text: /^Open questions \(0\)$/ })).toBeDefined()
-    expect(await panel.find({ type: 'Text', text: /^ {2}nothing$/ })).toBeDefined()
+    expect(await panel.find({ text: /^sent / })).toBeUndefined()
+    expect(await titlesOf(panel)).toContain('▾ FOR YOU (0) nothing waits for you')
     await ui.unmount()
     await panel.unmount()
   })
@@ -770,10 +783,7 @@ test('a file with sub-questions lists each in the panel, and Send gives each its
 
   const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect(await questionLines(panel)).toEqual([
-    { key: 'question-q79-dev-inspect#1', text: 'dev-inspect limits: Reply when a cap is hit' },
-    { key: 'question-q79-dev-inspect#2', text: 'dev-inspect limits: Stop stage' },
-  ])
+  expect(await titlesForYou(panel)).toEqual(['▾ q79#1 dev-inspect limits: Reply when a cap is hit [ Answer ]', '▾ q79#2 dev-inspect limits: Stop stage [ Answer ]'])
 
   await panel.press({ key: 'question-q79-dev-inspect#1' })
 

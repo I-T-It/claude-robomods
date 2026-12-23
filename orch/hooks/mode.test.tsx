@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { linesOf, titlesOf, under } from './test-lines'
+
 const PANE = {
   component: 'Pane',
   requestId: 'orch',
@@ -30,6 +32,22 @@ const STATE_MD = [
 const THEIR_PR = JSON.stringify([
   { number: 30, title: 'Their change', url: 'https://github.com/o/r/pull/30', isDraft: false, headRefName: 'theirs', baseRefName: 'main', headRefOid: 'dddd', reviewDecision: '' },
 ])
+
+/** The folds of a panel whose every section, PR, agent and group is open, as most tests look at what those hold. */
+const UNFOLDED = (pullRequests: string, agents: unknown[]): Record<string, boolean> =>
+  Object.fromEntries(
+    [
+      'work',
+      'candidates',
+      'next',
+      'only',
+      'saved',
+      ...(JSON.parse(pullRequests) as { number: number }[]).map(pr => `work/#${pr.number}`),
+      ...(agents as { id: string }[]).map(agent => `work/${agent.id}`),
+      'work/group Deck loading',
+      'work/group Search',
+    ].map(key => [key, false]),
+  )
 
 /**
  * What the host answers beneath the plugin: a repo whose root checkout is detached at `head`
@@ -78,7 +96,7 @@ function host(
     now?: number
     /** What `$.store` holds, by key, from an earlier session; the plugin's writes land in it too, so a test reads them back. */
     store?: Record<string, unknown>
-    /** Makes reading the Up next fold, or writing and deleting its fold or the accepts, throw in the store; the rest of the store works. */
+    /** Makes reading the folds, or writing and deleting them or the accepts, throw in the store; the rest of the store works. */
     brokenStore?: 'get' | 'set' | 'accepts'
     /** The repository root `git rev-parse` answers; default `/repo`. */
     root?: string
@@ -112,10 +130,11 @@ function host(
       return { value: { ...result.value, value: { ...old, overview } } } as never
     })
   }
-  // The store, in memory like `mock.store`, over a record the test can read; the panel's fold can be made to fail on its own.
+  // The store, in memory like `mock.store`, over a record the test can read; the panel's folds can be made to fail on their own.
   const stored = options.store ?? {}
+  stored[`folds:${options.root ?? '/repo'}`] ??= UNFOLDED(options.pullRequests ?? PRS, options.agents ?? [{ id: 'a1' }])
   const failsFold = (key: string, call: 'get' | 'set') =>
-    (key.startsWith('upNextFolded:') && options.brokenStore === call) || (key.startsWith('accepts:') && options.brokenStore === 'accepts' && call === 'set')
+    (key.startsWith('folds:') && options.brokenStore === call) || (key.startsWith('accepts:') && options.brokenStore === 'accepts' && call === 'set')
   on('store.get', (_$, e) => {
     if (failsFold(e.key, 'get')) {
       throw new Error('store unavailable')
@@ -552,43 +571,53 @@ test('the panel shows the PR under test, running agents, PRs in progress, ready 
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const testing = await ui.find({ type: 'Text', text: /You are testing/ })
 
-    expect(testing?.text).toContain('now, where a size toggle and a hidden colours switch have been added')
+    expect(await testingText(ui)).toContain('a size toggle and a hidden colours switch have been added')
     expect(await ui.find({ type: 'Text', text: /build the panel/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Fix the login/ })).toBeDefined()
     // #12 is checked out in the worktree of the running agent a1: in progress, not to test.
     expect(await ui.find({ type: 'Text', text: /^In progress \(1\)$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^To test \(0\)$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Open questions \(1\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^To test/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /FOR YOU \(2\)/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Merge #9 first\?/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Saved for later \(1\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /SAVED FOR LATER \(1\)/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Dark mode for the panel/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /detail that stays out/ })).toBeUndefined()
     await ui.unmount()
   }
 })
 
-/** The panel's PR rows by the group heading they sit under, in the order drawn; a heading's count is kept apart. */
-async function prGroups(ui: Pick<Mounted, 'findAll'>): Promise<Record<string, { count: number | null; titles: string[] }>> {
-  const headings = /^(To do|Running|In progress|Ready for code review|To test|Waiting|Worktrees|Open questions|Only you|Saved for later)(?: \((\d+)\))?$/
-  const groups: Record<string, { count: number | null; titles: string[] }> = {}
-  let current: string | null = null
+/** The PRs of the tests by number, as the panel names one that is ready for code review by its number alone. */
+const TITLE_OF: Record<string, string> = { 9: 'Fix the login', 12: 'Panel', 30: 'Their change' }
 
-  for (const item of await ui.findAll({ type: 'Text' })) {
-    const text = item.text ?? ''
-    const heading = text.match(headings)
+/** The panel's PR rows by the group of Work they sit in, with its count; the PRs ready for code review are those under For you. */
+async function prGroups(ui: Pick<Mounted, 'drawn'>): Promise<Record<string, { count: number; titles: string[] }>> {
+  const ready = (await under(ui, 'FOR YOU')).flatMap(line => {
+    const number = /^[▾▸] #(\d+) Ready for code review/.exec(line)?.[1]
+
+    return number === undefined ? [] : [TITLE_OF[number] ?? number]
+  })
+  const none = { count: 0, titles: [] as string[] }
+  const groups: Record<string, { count: number; titles: string[] }> = { 'In progress': none, 'Ready for code review': { count: ready.length, titles: ready }, 'To test': none }
+  let current = ''
+
+  for (const line of await under(ui, 'WORK')) {
+    const heading = /^(Running|In progress|Accepted|To test|Waiting|Worktrees) \((\d+)/.exec(line)
+    const title = /^[▾▸] #\d+ (.*?)(?: ◀ testing)?(?: \[| accepted at|$)/.exec(line)?.[1]
 
     if (heading !== null) {
-      current = heading[1] ?? null
-      groups[current ?? ''] = { count: heading[2] === undefined ? null : Number(heading[2]), titles: [] }
-    } else if (current !== null && /^ (Panel|Fix the login)/.test(text)) {
-      groups[current]?.titles.push(text.trim().replace(/ (✓|◀ testing)$/, ''))
+      current = heading[1] ?? ''
+      groups[current] = { count: Number(heading[2]), titles: [] }
+    } else if (title !== undefined) {
+      groups[current]?.titles.push(title)
     }
   }
 
   return groups
 }
+
+/** What stands under Live testing, on one line. */
+const testingText = async (ui: Pick<Mounted, 'drawn'>): Promise<string> => (await under(ui, 'LIVE TESTING')).join(' ')
 
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`${surface}: a draft PR whose branch is in a running agent's worktree is in progress, not to test`, async ($, on) => {
@@ -619,13 +648,13 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`${surface}: the In progress group sits between Running and the PRs ready for code review`, async ($, on) => {
+  test(`${surface}: Work has the agents first, then what they work on, and only the groups that hold something`, async ($, on) => {
     host(on)
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(Object.keys(await prGroups(ui))).toEqual(['Running', 'In progress', 'Ready for code review', 'To test', 'Worktrees', 'Open questions', 'Saved for later'])
+    expect((await under(ui, 'WORK')).filter(line => /^[A-Z][a-z ]+ \(/.test(line))).toEqual(['Running (1)', 'In progress (1)', 'Worktrees (1)'])
     await ui.unmount()
   })
 
@@ -777,7 +806,7 @@ for (const [why, overrides] of [
   })
 }
 
-test('the status line counts the PRs to check without the ones in progress', async ($, on) => {
+test('the status line counts what waits for the user, without the PRs in progress', async ($, on) => {
   const statuses: (string | undefined)[] = []
   const running = { id: 'a1', type: 'orch:worker', description: 'build the panel', status: 'running' }
   const options = { statuses, worktreeBranch: 'fix/x', agents: [running] }
@@ -785,18 +814,18 @@ test('the status line counts the PRs to check without the ones in progress', asy
 
   await $.command.run(orch(''))
 
-  // #9 is the only ready PR, and agent a1 is still working on it: nothing to check yet.
-  expect(statuses.at(-1)).toBe('orch · 1 running · 0 to check')
+  // #9 is the only ready PR, and agent a1 is still working on it: only the question waits.
+  expect(statuses.at(-1)).toBe('orch · 1 running · 1 for you · 0 new')
 
   options.agents = [{ ...running, status: 'completed' }]
   await clock.advance(5_000)
 
-  expect(statuses.at(-1)).toBe('orch · 0 running · 1 to check')
+  expect(statuses.at(-1)).toBe('orch · 0 running · 2 for you · 0 new')
 
   options.agents = [running]
   await clock.advance(5_000)
 
-  expect(statuses.at(-1)).toBe('orch · 1 running · 0 to check')
+  expect(statuses.at(-1)).toBe('orch · 1 running · 1 for you · 0 new')
 })
 
 test('the status line still counts a ready PR that no running agent works on, and a draft in progress is not counted either way', async ($, on) => {
@@ -806,11 +835,11 @@ test('the status line still counts a ready PR that no running agent works on, an
   host(on, { statuses })
   await $.command.run(orch(''))
 
-  expect(statuses.at(-1)).toBe('orch · 1 running · 1 to check')
+  expect(statuses.at(-1)).toBe('orch · 1 running · 2 for you · 0 new')
 })
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: the panel lists the to-do items numbered in the order written, above the rest, with PR numbers linked`, async ($, on) => {
+  test(`${surface}: the panel lists the to-do items numbered in the order written, after the PRs and the old questions, with PR numbers linked`, async ($, on) => {
     host(on, {
       stateMd: [
         STATE_MD,
@@ -823,37 +852,21 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const items = await ui.findAll({ type: 'Text', text: /^\s*\d+\. / })
-    const links = await ui.findAll({ type: 'Link' })
+    const links = await ui.findAll({ type: 'Link', text: /^#/ })
 
-    expect(await ui.find({ type: 'Text', text: /^To do$/ })).toBeDefined()
-    expect(items.map(item => item.text?.trim())).toEqual([
-      '1. Test #12 on the test checkout: click the size toggle',
-      '2. Review and merge #9, then #77',
-      '3. Answer question 1',
-      '1. Merge #9 first?',
+    expect((await under(ui, 'FOR YOU')).filter(line => /^▾ \d/.test(line))).toEqual([
+      '▾ 1. Merge #9 first? remark',
+      '▾ 2. Test #12 on the test checkout: click the size toggle remark',
+      '▾ 3. Review and merge #9, then #77 remark',
+      '▾ 4. Answer question 1 remark',
     ])
-    // The to-do links come first in the tree, ahead of the PR lists; #77 is no open PR and stays text.
-    const prNumbers = links.filter(link => String(link.props.label).startsWith('#')).slice(0, 2)
-
-    expect(prNumbers.map(link => [link.props.label, link.props.href])).toEqual([
+    // The first is that of the PR ready for code review; #77 is no open PR and stays text.
+    expect(links.slice(0, 4).map(link => [link.props.label, link.props.href])).toEqual([
+      ['#9', 'https://github.com/o/r/pull/9'],
+      ['#9', 'https://github.com/o/r/pull/9'],
       ['#12', 'https://github.com/o/r/pull/12'],
       ['#9', 'https://github.com/o/r/pull/9'],
     ])
-    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeDefined()
-    await ui.unmount()
-  })
-}
-
-for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: without a to-do list the panel shows no to-do title`, async ($, on) => {
-    host(on)
-    await $.command.run(orch(''))
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-
-    expect(await ui.find({ type: 'Text', text: /^To do/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeDefined()
     await ui.unmount()
   })
 }
@@ -886,7 +899,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
     expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on main/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeUndefined()
+    expect(await testingButtons(ui)).toEqual([])
     await ui.unmount()
   })
 }
@@ -897,10 +910,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const testing = await ui.find({ type: 'Text', text: /You are testing/ })
+    const testing = await testingText(ui)
 
-    expect(testing?.text).toContain('now: Their change')
-    expect(testing?.text).not.toContain('size toggle')
+    expect(testing).toContain('Their change')
+    expect(testing).not.toContain('size toggle')
     expect(await ui.find({ type: 'Link', text: 'PR #30' })).toBeDefined()
     await ui.unmount()
   })
@@ -919,11 +932,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const testing = await ui.find({ type: 'Text', text: /You are testing/ })
+    const testing = await testingText(ui)
 
-    expect(testing?.text).toContain('You are testing')
-    expect(testing?.text).toContain(', where the login form has been fixed')
-    expect(testing?.text).not.toContain('size toggle')
+    expect(testing).toContain('the login form has been fixed')
+    expect(testing).not.toContain('size toggle')
     expect(await ui.findAll({ type: 'Link', text: 'PR #9' })).toHaveLength(1)
     expect(await testingButtons(ui)).toEqual(['open-9:Open', 'accept-now-9:Accept', 'problem-9:Problem found'])
     expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
@@ -935,10 +947,9 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const testing = await ui.find({ type: 'Text', text: /You are testing/ })
 
     // STATE_MD names #12, the second parent: it wins over the first parent, #9.
-    expect(testing?.text).toContain(', where a size toggle and a hidden colours switch have been added')
+    expect(await testingText(ui)).toContain('a size toggle and a hidden colours switch have been added')
     expect(await testingButtons(ui)).toEqual(['open-12:Open', 'accept-now-12:Accept', 'problem-12:Problem found'])
     await ui.unmount()
   })
@@ -948,10 +959,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const testing = await ui.find({ type: 'Text', text: /You are testing/ })
+    const testing = await testingText(ui)
 
-    expect(testing?.text).toContain('now: Panel')
-    expect(testing?.text).not.toContain('left over')
+    expect(testing).toContain('Panel')
+    expect(testing).not.toContain('left over')
     expect(await testingButtons(ui)).toEqual(['open-12:Open', 'accept-now-12:Accept', 'problem-12:Problem found'])
     await ui.unmount()
   })
@@ -962,7 +973,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now: Their change')
+    expect(await testingText(ui)).toContain('Their change')
     expect(await ui.find({ type: 'Link', text: 'PR #30' })).toBeDefined()
     await ui.unmount()
   })
@@ -979,7 +990,6 @@ for (const surface of ['terminal', 'desktop'] as const) {
       const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
       expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(eeee\)/ })).toBeDefined()
-      expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeUndefined()
       expect(await testingButtons(ui)).toEqual([])
       await ui.unmount()
     })
@@ -1031,11 +1041,11 @@ for (const surface of ['terminal', 'desktop'] as const) {
     // Refreshes at 60s, 120s, ... read the same git, gh and state.md: the header counts on from the first read.
     await clock.advance(5 * 60_000)
 
-    expect((await header())?.text).toBe('repo · changed 5m ago')
+    expect((await header())?.text).toBe('repo · changed 5 min ago')
 
     await clock.advance(55 * 60_000)
 
-    expect((await header())?.text).toBe('repo · changed 1h ago')
+    expect((await header())?.text).toBe('repo · changed 1 h ago')
 
     options.stateMd = `${STATE_MD}\n- Another thing to decide`
     await clock.advance(60_000)
@@ -1055,7 +1065,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     await clock.advance(10 * 60_000)
 
-    expect((await ui.find({ type: 'Text', text: /^repo · / }))?.text).toBe('repo · changed 10m ago')
+    expect((await ui.find({ type: 'Text', text: /^repo · / }))?.text).toBe('repo · changed 10 min ago')
 
     options.agents = []
     await clock.advance(5_000)
@@ -1218,7 +1228,7 @@ test('a CLAUDE.md edited after a block was counted stops it counting, and /orch 
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANE })
 
-  expect(await ui.find({ type: 'Text', text: /Agent candidates \(1\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /AGENT CANDIDATES \(1\)/ })).toBeDefined()
   await ui.unmount()
 
   options.files = { '/repo/CLAUDE.md': BLOCK_A }
@@ -1226,7 +1236,7 @@ test('a CLAUDE.md edited after a block was counted stops it counting, and /orch 
 
   const after = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANE })
 
-  expect(await after.find({ type: 'Text', text: /Agent candidates/ })).toBeUndefined()
+  expect(await after.find({ type: 'Text', text: /AGENT CANDIDATES/ })).toBeUndefined()
   await after.unmount()
 })
 
@@ -1269,12 +1279,16 @@ test('a running agent shows its current task and place in its progress list unde
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await ui.find({ type: 'Text', text: /S1: repo init, scaffold, CI, dual deploy/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^\s+Writing tokens, app\.html, hooks$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^ 4\/12$/ })).toBeDefined()
     // S2 has no list, and main's list is no agent's line: neither adds a counter.
-    expect(await ui.find({ type: 'Text', text: /S2: another job/ })).toBeDefined()
-    expect(await ui.findAll({ type: 'Text', text: /\d+\/\d+/ })).toHaveLength(1)
+    expect((await under(ui, 'WORK')).slice(0, 7)).toEqual([
+      'Running (2)',
+      '▾ ● S1: repo init, scaffold, CI, dual deploy 4/12',
+      'orch:worker · Writing tokens, app.html, hooks',
+      'remark',
+      '▾ ● S2: another job',
+      'orch:worker',
+      'remark',
+    ])
     await ui.unmount()
   }
 })
@@ -1354,8 +1368,8 @@ test('with the walkthrough mod installed, each PR row shows walked or walked (st
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    // #12 is in progress (agent a1 works on it), drawn first, and was walked at an older head; #9 is ready for code review and walked at its head.
-    expect(await walkSigns(ui)).toEqual({ marks: ['walked (stale)', 'walked'], buttons: ['walk-12', 'walk-9'] })
+    // #9 is ready for code review and was walked at its head; #12 is in progress (agent a1 works on it), below it, and was walked at an older head.
+    expect(await walkSigns(ui)).toEqual({ marks: ['walked', 'walked (stale)'], buttons: ['walk-9', 'walk-12'] })
     expect(await ui.find({ type: 'Text', text: /Fix the login/ })).toBeDefined()
 
     await ui.press({ key: 'walk-9' })
@@ -1378,7 +1392,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await walkSigns(ui)).toEqual({ marks: ['walked', 'walked'], buttons: ['walk-12', 'walk-9'] })
+    expect(await walkSigns(ui)).toEqual({ marks: ['walked', 'walked'], buttons: ['walk-9', 'walk-12'] })
     await ui.unmount()
   })
 
@@ -1388,7 +1402,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await walkSigns(ui)).toEqual({ marks: ['walked (stale)', 'walked'], buttons: ['walk-12', 'walk-9'] })
+    expect(await walkSigns(ui)).toEqual({ marks: ['walked', 'walked (stale)'], buttons: ['walk-9', 'walk-12'] })
     await ui.unmount()
   })
 }
@@ -1400,7 +1414,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await walkSigns(ui)).toEqual({ marks: [], buttons: ['walk-12', 'walk-9'] })
+    expect(await walkSigns(ui)).toEqual({ marks: [], buttons: ['walk-9', 'walk-12'] })
     await ui.unmount()
   })
 }
@@ -1415,7 +1429,6 @@ test('while the walkthrough mod is not installed the panel has no walk button an
 
     expect(await walkSigns(ui)).toEqual({ marks: [], buttons: [] })
     expect((await ui.findAll({ type: 'Button' })).filter(item => item.key?.startsWith('walk-'))).toHaveLength(0)
-    expect(await ui.find({ type: 'Text', text: /Ready for code review \(1\)/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Fix the login/ })).toBeDefined()
     expect((await ui.findAll({ type: 'Text' })).filter(item => item.props.color === 'error')).toHaveLength(0)
     await ui.unmount()
@@ -1462,7 +1475,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-      expect(await walkSigns(ui)).toEqual({ marks: [], buttons: ['walk-12', 'walk-9'] })
+      expect(await walkSigns(ui)).toEqual({ marks: [], buttons: ['walk-9', 'walk-12'] })
       expect((await ui.findAll({ type: 'Text' })).filter(item => item.props.color === 'error')).toHaveLength(0)
       await ui.unmount()
     }
@@ -1483,7 +1496,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     options.commands = WITH_WALKTHROUGH
     await clock.advance(60_000)
 
-    expect((await walkSigns(ui)).buttons).toEqual(['walk-12', 'walk-9'])
+    expect((await walkSigns(ui)).buttons).toEqual(['walk-9', 'walk-12'])
 
     options.commands = ['orch', 'compact']
     await clock.advance(60_000)
@@ -1542,47 +1555,48 @@ const LONG_HEADS = withHeads({ 12: HEAD_12, 9: HEAD_9 })
 
 /** The pane as the person drew it into the keyboard: its buttons can be tabbed to and Esc hands the keyboard back. */
 const FOCUSED_PANE = { ...PANE, props: { ...PANE.props, isFocused: true } } as const
+const WIDE_PANE = { ...PANE, props: { ...PANE.props, isFocused: true, bodyColumns: 120 } } as const
 
 /** #12 (draft, the PR under test) is in progress while agent a1 works on it, #9 is ready for code review. */
 const BUTTONS_IN_PROGRESS = { pullRequests: LONG_HEADS, head: HEAD_12 }
 /** With no agent running #12 is to test, and still the PR under test. */
 const BUTTONS_TO_TEST = { ...BUTTONS_IN_PROGRESS, agents: [] }
 
+const HOLD_STATE_MD = ['## Testing now', '- #12: a size toggle and a hidden colours switch have been added', '## Hold', '- #9: waiting on #12 to be tested', '- #12: the migration PR is not merged'].join('\n')
+/** #12 to test, and held. */
+const HELD_TO_TEST = { ...BUTTONS_TO_TEST, stateMd: HOLD_STATE_MD }
+
 const REVIEW_9 = `PR #9: code review accepted at ${HEAD_9.slice(0, 12)}; merge it in merge order (only if its head is still ${HEAD_9.slice(0, 12)}).`
 const MARKED_9 = `PR #9: code review accepted at ${HEAD_9.slice(0, 12)}; post a comment marking it checked, then merge it in merge order (only if its head is still ${HEAD_9.slice(0, 12)}).`
+/** The prompt of Send with this as its only item. */
+const BRIEFED = (text: string) => `Briefing: my reactions to 1 item.\n\n${text}`
 const TESTED_12 = `PR #12: tested and works as intended at ${HEAD_12.slice(0, 12)}; mark it ready.`
 
 /** Each Button the panel draws, in document order, as `key:label`. */
 async function buttonsOf(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
-  return (await ui.findAll({ type: 'Button' })).map(item => `${item.key}:${item.props.label ?? item.text}`)
+  return (await ui.findAll({ type: 'Button' })).filter(item => !/^(?:fold-|remark\/|send$)/.test(item.key ?? '')).map(item => `${item.key}:${item.props.label ?? item.text}`)
 }
 
 /** The ring moving onto the element keyed `element` of the panel, as the person does with Tab, the arrows or a click. */
 const focusOn = ($: { ui: { focus: (input: never) => Promise<unknown> } }, element: string) =>
   $.ui.focus({ component: 'Pane', requestId: 'orch', element, origin: { kind: 'person' } } as never)
 
-/** The Box that holds the Button keyed `key` as a direct child: its button line. */
-async function lineOf(ui: Pick<Mounted, 'findAll'>, key: string) {
-  const holds = (child: unknown) => typeof child === 'object' && child !== null && (child as { props?: { key?: string } }).props?.key === key
-
-  return (await ui.findAll({ type: 'Box' })).find(box => box.children.some(holds))
-}
-
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: In progress rows get Status and Stop, Ready for code review rows Accept, and the line under test Accept and Problem found`, async ($, on) => {
+  test(`${surface}: In progress rows get Status and Stop, Ready for code review rows both accepts, and the test on the checkout Accept and Problem found`, async ($, on) => {
     host(on, BUTTONS_IN_PROGRESS)
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    // The panel reads top to bottom: the testing line, In progress (#12), Ready for code review (#9). No Accept on #12's row.
+    // The panel reads top to bottom: Live testing, Ready for code review (#9), In progress (#12). No Accept on #12's row.
     expect(await buttonsOf(ui)).toEqual([
       'open-12:Open',
       'accept-now-12:Accept',
       'problem-12:Problem found',
+      'accept-review-9:Accept',
+      'accept-marked-9:Accept with mark',
       'status-12:Status',
       'stop-12:Stop',
-      'accept-review-9:Accept',
     ])
     await ui.unmount()
   })
@@ -1598,6 +1612,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
       'accept-now-12:Accept',
       'problem-12:Problem found',
       'accept-review-9:Accept',
+      'accept-marked-9:Accept with mark',
       'test-12:Test this',
       'accept-test-12:Accept',
     ])
@@ -1606,42 +1621,17 @@ for (const surface of ['terminal', 'desktop'] as const) {
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: a PR's buttons sit side by side on an indented line of their own under the row, drawn as buttons`, async ($, on) => {
+  test(`${surface}: a PR's buttons sit side by side on the line of its title, drawn as buttons, and walk in the body`, async ($, on) => {
     host(on, { ...BUTTONS_IN_PROGRESS, walked: WALKED, commands: WITH_WALKTHROUGH })
     await $.command.run(orch(''))
 
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    // walk joins the other buttons of each row, on the same line.
-    const inProgress = await lineOf(ui, 'status-12')
-    const ready = await lineOf(ui, 'accept-review-9')
-    const testing = await lineOf(ui, 'accept-now-12')
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...WIDE_PANE })
+    const lines = await linesOf(ui)
 
-    for (const line of [inProgress, ready, testing]) {
-      expect(line).toBeDefined()
-      expect(line?.props.flexDirection).toBe('row')
-      expect(line?.props.flexWrap).toBe('wrap')
-      expect(line?.props.paddingLeft).toBe(4)
-      // Only buttons (and what asks about them): not the PR's title, its link or the testing sentence.
-      expect(line?.children.some(child => (child as { type?: string }).type === 'Link')).toBe(false)
-      expect(line?.text).not.toMatch(/Panel|Fix the login|You are testing/)
-    }
-
-    expect(await lineOf(ui, 'walk-12')).toEqual(inProgress)
-    expect(await lineOf(ui, 'stop-12')).toEqual(inProgress)
-    expect(await lineOf(ui, 'walk-9')).toEqual(ready)
-    expect(await lineOf(ui, 'problem-12')).toEqual(testing)
-    expect(inProgress).not.toEqual(ready)
-
-    // The testing sentence holds no button: they are under it.
-    const sentence = await ui.find({ type: 'Text', text: /You are testing/ })
-
-    expect(sentence?.children.some(child => (child as { type?: string }).type === 'Button')).toBe(false)
-
-    // Every button has chrome: none is `plain`, which draws a bare label.
-    const buttons = await ui.findAll({ type: 'Button' })
-
-    expect(buttons.length).toBeGreaterThan(0)
-    expect(buttons.filter(item => item.props.plain !== undefined)).toEqual([])
+    expect(lines).toContain('PR #12 [ Open ] [ Accept ] [ Problem found ]')
+    expect(lines).toContain('▾ #9 Ready for code review [ Accept ] [ Accept with mark ]')
+    expect(lines).toContain('▾ #12 Panel ◀ testing [ Status ] [ Stop ]')
+    expect(lines.filter(line => line === '[ walk ] remark')).toHaveLength(2)
     await ui.unmount()
   })
 
@@ -1659,7 +1649,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`${surface}: a PR with no known head gets no Accept, and the row no empty line`, async ($, on) => {
+  test(`${surface}: a PR with no known head gets no Accept`, async ($, on) => {
     // #12 has no head in the list, so it is not matched to the checkout either; #9 is ready with none.
     host(on, { pullRequests: withHeads({}), head: HEAD_12, agents: [] })
     await $.command.run(orch(''))
@@ -1667,22 +1657,21 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
     expect(await buttonsOf(ui)).toEqual(['test-12:Test this'])
-    expect((await ui.findAll({ type: 'Box' })).filter(box => box.props.paddingLeft === 4)).toHaveLength(1)
     await ui.unmount()
   })
 
-  test(`${surface}: with nothing under test the line has no Accept and no Problem found`, async ($, on) => {
+  test(`${surface}: with nothing under test there is no Accept and no Problem found for it`, async ($, on) => {
     host(on, { ...BUTTONS_IN_PROGRESS, head: 'ffff' })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
     expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeDefined()
-    expect(await buttonsOf(ui)).toEqual(['status-12:Status', 'stop-12:Stop', 'accept-review-9:Accept'])
+    expect(await buttonsOf(ui)).toEqual(['accept-review-9:Accept', 'accept-marked-9:Accept with mark', 'status-12:Status', 'stop-12:Stop'])
     await ui.unmount()
   })
 
-  test(`${surface}: with the walkthrough mod, walk comes first on each row's line`, async ($, on) => {
+  test(`${surface}: with the walkthrough mod, each row has walk under its other buttons`, async ($, on) => {
     host(on, { ...BUTTONS_TO_TEST, walked: WALKED, commands: WITH_WALKTHROUGH })
     await $.command.run(orch(''))
 
@@ -1692,11 +1681,12 @@ for (const surface of ['terminal', 'desktop'] as const) {
       'open-12:Open',
       'accept-now-12:Accept',
       'problem-12:Problem found',
-      'walk-9:walk',
       'accept-review-9:Accept',
-      'walk-12:walk',
+      'accept-marked-9:Accept with mark',
+      'walk-9:walk',
       'test-12:Test this',
       'accept-test-12:Accept',
+      'walk-12:walk',
     ])
     await ui.unmount()
   })
@@ -1740,6 +1730,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
       'accept-now-12:Accept',
       'problem-cancel-12:Cancel',
       'accept-review-9:Accept',
+      'accept-marked-9:Accept with mark',
       'test-12:Test this',
       'accept-test-12:Accept',
     ])
@@ -1932,53 +1923,37 @@ for (const surface of ['terminal', 'desktop'] as const) {
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: Accept on a Ready for code review row first asks "Add mark?"; No sends the plain accept`, async ($, on) => {
-    const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, prompts })
-    await $.command.run(orch(''))
+  for (const [label, key, other, text] of [
+    ['Accept', 'accept-review-9', 'accept-marked-9', REVIEW_9],
+    ['Accept with mark', 'accept-marked-9', 'accept-review-9', MARKED_9],
+  ] as const) {
+    test(`${surface}: ${label} on a Ready for code review row is collected, the last one pressed counts, and Send sends it`, async ($, on) => {
+      const prompts: { text: string; asUser: boolean }[] = []
+      const clock = host(on, { ...BUTTONS_IN_PROGRESS, prompts })
+      await $.command.run(orch(''))
+      await clock.advance(1)
+      prompts.length = 0
 
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
+      const ui = await $.ui.mount({ plugin: 'orch', surface, ...WIDE_PANE })
 
-    await ui.press({ key: 'accept-review-9' })
+      expect(await linesOf(ui)).toContain('nothing to send yet [ Send ]')
 
-    // Nothing is sent yet; the Accept button gives way to the question and its two answers, on the same line.
-    expect(prompts).toEqual([])
-    expect(await buttonsOf(ui)).toEqual([
-      'open-12:Open',
-      'accept-now-12:Accept',
-      'problem-12:Problem found',
-      'status-12:Status',
-      'stop-12:Stop',
-      'mark-yes-9:Yes',
-      'mark-no-9:No',
-    ])
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
-    expect(await lineOf(ui, 'mark-yes-9')).toEqual(await lineOf(ui, 'mark-no-9'))
-    expect((await lineOf(ui, 'mark-yes-9'))?.text).toContain('Add mark?')
+      await ui.press({ key: other })
+      await ui.press({ key })
 
-    await ui.press({ key: 'mark-no-9' })
+      expect(prompts).toEqual([])
+      expect(await linesOf(ui)).toContain('▾ #9 Ready for code review ✓ [ Accept ] [ Accept with mark ]')
+      expect(await linesOf(ui)).toContain('1 answer ready [ Send ]')
 
-    // Accepted: the button is gone for good (see the Accept tests below), the question with it.
-    expect(prompts).toEqual([{ text: REVIEW_9, asUser: true }])
-    expect(await buttonsOf(ui)).not.toContain('accept-review-9:Accept')
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
-    await ui.unmount()
-  })
+      await ui.press({ key: 'send' })
+      await clock.advance(1)
 
-  test(`${surface}: Yes sends the accept that also posts a comment marking the PR checked`, async ($, on) => {
-    const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, prompts })
-    await $.command.run(orch(''))
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
-
-    await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-yes-9' })
-
-    expect(prompts).toEqual([{ text: MARKED_9, asUser: true }])
-    expect(await buttonsOf(ui)).not.toContain('accept-review-9:Accept')
-    await ui.unmount()
-  })
+      expect(prompts).toEqual([{ text: BRIEFED(text), asUser: true }])
+      expect((await under(ui, 'FOR YOU'))[0]).toMatch(/^▸ #9 Ready for code review sent \d\d:\d\d$/)
+      expect(await linesOf(ui)).toContain('nothing to send yet [ Send ]')
+      await ui.unmount()
+    })
+  }
 
   test(`${surface}: the To test and testing-line Accept send at once, with no question`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
@@ -1990,13 +1965,13 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'accept-test-12' })
 
     expect(prompts).toEqual([{ text: TESTED_12, asUser: true }])
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
+    expect((await buttonsOf(ui)).filter(button => button.startsWith('hold-'))).toEqual([])
     await ui.unmount()
   })
 
-  test(`${surface}: the question lapses after 10 seconds and sends nothing`, async ($, on) => {
+  test(`${surface}: the question on a held PR lapses after 10 seconds and sends nothing`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    const clock = host(on, { ...BUTTONS_IN_PROGRESS, prompts })
+    const clock = host(on, { ...HELD_TO_TEST, prompts })
     await $.command.run(orch(''))
     // The prompt of the turn /orch starts is not the panel's.
     await clock.advance(1)
@@ -2004,96 +1979,95 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    await ui.press({ key: 'accept-review-9' })
+    await ui.press({ key: 'accept-test-12' })
     await clock.advance(9_000)
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
+    expect(await buttonsOf(ui)).toContain('hold-yes-12:Accept anyway')
 
     await clock.advance(1_500)
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
+    expect(await buttonsOf(ui)).not.toContain('hold-yes-12:Accept anyway')
+    expect(await buttonsOf(ui)).toContain('accept-test-12:Accept')
     expect(prompts).toEqual([])
     await ui.unmount()
   })
 
   test(`${surface}: Esc or a click outside the panel, which take the keyboard off it, close the question`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, prompts })
+    host(on, { ...HELD_TO_TEST, prompts })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    await ui.press({ key: 'accept-review-9' })
+    await ui.press({ key: 'accept-test-12' })
     // Still drawn while the panel holds the keyboard.
     await ui.redraw(FOCUSED_PANE.props as never)
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
+    expect(await buttonsOf(ui)).toContain('hold-yes-12:Accept anyway')
 
     await ui.redraw({ ...FOCUSED_PANE.props, isFocused: false } as never)
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
+    expect(await buttonsOf(ui)).not.toContain('hold-yes-12:Accept anyway')
+    expect(await buttonsOf(ui)).toContain('accept-test-12:Accept')
     expect(prompts).toEqual([])
     await ui.unmount()
   })
 
   test(`${surface}: the question stays when the panel never held the keyboard, until an answer or the 10 seconds`, async ($, on) => {
-    host(on, BUTTONS_IN_PROGRESS)
+    host(on, HELD_TO_TEST)
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    await ui.press({ key: 'accept-review-9' })
+    await ui.press({ key: 'accept-test-12' })
     await ui.redraw(PANE.props as never)
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
+    expect(await buttonsOf(ui)).toContain('hold-yes-12:Accept anyway')
     await ui.unmount()
   })
 
   test(`${surface}: moving the focus to another button closes the question, and onto its own answers keeps it`, async ($, on) => {
-    host(on, BUTTONS_IN_PROGRESS)
+    host(on, HELD_TO_TEST)
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    await ui.press({ key: 'accept-review-9' })
-    await focusOn($, 'mark-no-9')
-    await focusOn($, 'mark-yes-9')
+    await ui.press({ key: 'accept-test-12' })
+    await focusOn($, 'hold-no-12')
+    await focusOn($, 'hold-yes-12')
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
+    expect(await buttonsOf(ui)).toContain('hold-yes-12:Accept anyway')
 
-    await focusOn($, 'status-12')
+    await focusOn($, 'test-12')
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
+    expect(await buttonsOf(ui)).not.toContain('hold-yes-12:Accept anyway')
     await ui.unmount()
   })
 
   test(`${surface}: only one question at a time: Stop's confirmation gives way to the Accept question, and back`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, prompts })
+    host(on, { ...BUTTONS_IN_PROGRESS, stateMd: HOLD_STATE_MD, prompts })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'stop-12' })
-    await ui.press({ key: 'accept-review-9' })
+    await ui.press({ key: 'accept-now-12' })
 
     expect(await buttonsOf(ui)).toContain('stop-12:Stop')
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
+    expect(await buttonsOf(ui)).toContain('hold-yes-now-12:Accept anyway')
 
     await ui.press({ key: 'stop-12' })
 
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
+    expect(await buttonsOf(ui)).not.toContain('hold-yes-now-12:Accept anyway')
     expect(await buttonsOf(ui)).toContain('stop-12:Confirm stop')
     expect(prompts).toEqual([])
     await ui.unmount()
   })
 }
 
-// --- Hold: a PR the orchestrator holds back (`## Hold` in state.md) shows why on its row, and Accept asks first. ---
+// --- Hold: a PR the orchestrator holds back (`## Hold` in state.md) shows why in its row, and the accept of its test asks first. ---
 
-const HOLD_STATE_MD = ['## Testing now', '- #12: a size toggle and a hidden colours switch have been added', '## Hold', '- #9: waiting on #12 to be tested', '- #12: the migration PR is not merged'].join('\n')
 
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`${surface}: a held PR shows its reason on a line under its row, and a PR that is not held shows none`, async ($, on) => {
@@ -2118,47 +2092,37 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`${surface}: Accept on a held Ready for code review row shows the reason first; Accept anyway goes on to "Add mark?"`, async ($, on) => {
+  test(`${surface}: a held Ready for code review row says Accept anyway with the reason below it, and a press collects it`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_TO_TEST, stateMd: HOLD_STATE_MD, prompts })
+    const clock = host(on, { ...HELD_TO_TEST, prompts })
     await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
+    expect((await under(ui, 'FOR YOU')).join(' ')).toStartWith('▾ #9 Ready for code review [ Accept anyway ] [ Accept with mark ] #9 Fix the login held: waiting on #12 to be tested')
+
     await ui.press({ key: 'accept-review-9' })
 
-    // Nothing is sent; the Accept button gives way to the reason and its two answers.
     expect(prompts).toEqual([])
-    expect(await buttonsOf(ui)).toContain('hold-yes-9:Accept anyway')
-    expect(await buttonsOf(ui)).toContain('hold-no-9:Cancel')
-    expect(await buttonsOf(ui)).not.toContain('accept-review-9:Accept')
-    expect((await lineOf(ui, 'hold-yes-9'))?.text).toContain('Held: waiting on #12 to be tested. Accept anyway?')
-
-    await ui.press({ key: 'hold-yes-9' })
-
-    expect(prompts).toEqual([])
-    expect(await buttonsOf(ui)).toContain('mark-yes-9:Yes')
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeDefined()
-
-    await ui.press({ key: 'mark-no-9' })
-
-    expect(prompts).toEqual([{ text: REVIEW_9, asUser: true }])
+    expect(await linesOf(ui)).toContain('1 answer ready [ Send ]')
     await ui.unmount()
   })
 
   test(`${surface}: Cancel on the hold question sends nothing and brings Accept back`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_TO_TEST, stateMd: HOLD_STATE_MD, prompts })
+    host(on, { ...HELD_TO_TEST, prompts })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'hold-no-9' })
+    await ui.press({ key: 'accept-test-12' })
+    await ui.press({ key: 'hold-no-12' })
 
     expect(prompts).toEqual([])
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
-    expect(await buttonsOf(ui)).not.toContain('hold-yes-9:Accept anyway')
+    expect(await buttonsOf(ui)).toContain('accept-test-12:Accept')
+    expect(await buttonsOf(ui)).not.toContain('hold-yes-12:Accept anyway')
     await ui.unmount()
   })
 
@@ -2174,7 +2138,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(prompts).toEqual([])
     // #12 is under test too: its testing line asks the same question, with answers of its own.
     expect(await buttonsOf(ui)).toEqual(expect.arrayContaining(['hold-yes-12:Accept anyway', 'hold-no-12:Cancel', 'hold-yes-now-12:Accept anyway', 'hold-no-now-12:Cancel']))
-    expect((await lineOf(ui, 'hold-yes-12'))?.text).toContain('Held: the migration PR is not merged. Accept anyway?')
+    expect((await under(ui, 'WORK')).join(' ')).toContain('▾ #12 Panel ◀ testing Held: the migration PR is not merged. Accept anyway? [ Accept anyway ] [ Cancel ]')
 
     await ui.press({ key: 'hold-yes-12' })
 
@@ -2217,31 +2181,6 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     expect(prompts).toEqual([{ text: TESTED_12, asUser: true }])
     expect(await buttonsOf(ui)).not.toContain('hold-yes-12:Accept anyway')
-    await ui.unmount()
-  })
-
-  test(`${surface}: the hold question lapses after 10 seconds, and moving the focus off its answers closes it`, async ($, on) => {
-    const prompts: { text: string; asUser: boolean }[] = []
-    const clock = host(on, { ...BUTTONS_TO_TEST, stateMd: HOLD_STATE_MD, prompts })
-    await $.command.run(orch(''))
-    // The prompt of the turn /orch starts is not the panel's.
-    await clock.advance(1)
-    prompts.length = 0
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
-
-    await ui.press({ key: 'accept-review-9' })
-    await clock.advance(9_000)
-    expect(await buttonsOf(ui)).toContain('hold-yes-9:Accept anyway')
-    await clock.advance(1_001)
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
-    expect(prompts).toEqual([])
-
-    await ui.press({ key: 'accept-review-9' })
-    await focusOn($, 'hold-no-9')
-    expect(await buttonsOf(ui)).toContain('hold-yes-9:Accept anyway')
-    await focusOn($, 'problem-12')
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
     await ui.unmount()
   })
 }
@@ -2393,7 +2332,15 @@ test('mobile has no text field: Problem found is left out, the other buttons sta
 
   const ui = await $.ui.mount({ plugin: 'orch', surface: 'mobile', ...PANE })
 
-  expect(await buttonsOf(ui)).toEqual(['open-12:Open', 'accept-now-12:Accept', 'accept-review-9:Accept', 'test-12:Test this', 'accept-test-12:Accept'])
+  expect(await buttonsOf(ui)).toEqual([
+    'open-12:Open',
+    'accept-now-12:Accept',
+    'accept-review-9:Accept',
+    'accept-marked-9:Accept with mark',
+    'test-12:Test this',
+    'accept-test-12:Accept',
+  ])
+  expect(await ui.findAll({ type: 'Button', text: 'remark' })).toEqual([])
   await ui.unmount()
 })
 
@@ -2436,7 +2383,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain(', where a closed shop shows a status')
+    expect(await testingText(ui)).toContain('a closed shop shows a status')
     // The hold shows on #155's own row only.
     expect((await ui.findAll({ type: 'Text', text: /held:/ })).map(item => item.text.trim())).toEqual(['held: test it together with #154 and #156'])
     expect(await testingButtons(ui)).toEqual(['open-155:Open', 'accept-now-155:Accept', 'problem-155:Problem found'])
@@ -2489,7 +2436,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'accept-test-155' })
 
     expect(prompts).toEqual([])
-    expect((await lineOf(ui, 'hold-yes-155'))?.text).toContain('Held: test it together with #154 and #156. Accept anyway?')
+    expect((await under(ui, 'WORK')).join(' ')).toContain('▾ #155 Shop closed ◀ testing Held: test it together with #154 and #156. Accept anyway? [ Accept anyway ] [ Cancel ]')
     // The testing line asks nothing of its own.
     expect(await testingButtons(ui)).toEqual(['open-155:Open', 'accept-now-155:Accept', 'problem-155:Problem found'])
     await ui.unmount()
@@ -2552,7 +2499,6 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(groups['Waiting']).toEqual({ count: 1, titles: ['Panel'] })
     expect(groups['To test']).toEqual({ count: 0, titles: [] })
     expect(groups['Ready for code review']).toEqual({ count: 1, titles: ['Fix the login'] })
-    expect(Object.keys(groups)).toEqual(['Running', 'In progress', 'Ready for code review', 'To test', 'Waiting', 'Worktrees', 'Open questions', 'Saved for later'])
     await ui.unmount()
   })
 
@@ -2562,8 +2508,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await buttonsOf(ui)).toEqual(['open-12:Open', 'accept-now-12:Accept', 'problem-12:Problem found', 'accept-review-9:Accept', 'accept-test-12:Accept'])
-    expect((await linesUnder(ui, 'Waiting (1)'))?.map(line => line.trim())).toEqual(['Panel ◀ testing', 'held: the migration PR is not merged', 'Accept'])
+    expect(await buttonsOf(ui)).not.toContain('test-12:Test this')
+    expect((await under(ui, 'WORK')).slice(0, 5)).toEqual(['Waiting (1)', '▾ #12 Panel ◀ testing [ Accept ]', '#12 Panel', 'held: the migration PR is not merged', 'remark'])
     await ui.unmount()
   })
 
@@ -2578,7 +2524,6 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     expect(prompts).toEqual([])
     expect(await buttonsOf(ui)).toEqual(expect.arrayContaining(['hold-yes-12:Accept anyway', 'hold-no-12:Cancel']))
-    expect((await lineOf(ui, 'hold-yes-12'))?.text).toContain('Held: the migration PR is not merged. Accept anyway?')
 
     await ui.press({ key: 'hold-yes-12' })
 
@@ -2600,7 +2545,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   })
 }
 
-// --- Only you under Open questions, and the collapsible Up next under In progress, read from state.md. ---
+// --- Up next and Only you, read from state.md, and what is kept of the folds. ---
 
 const NOW = new Date(2026, 9, 22, 12, 0).getTime()
 
@@ -2631,60 +2576,7 @@ const panelMd = (extra: string[] = []) =>
     ...extra,
   ].join('\n')
 
-const SECTION_TITLE =
-  /^(?:To do|(?:Running|In progress|Ready for code review|To test|Waiting|Worktrees|Open questions|Only you|Saved for later|Agent candidates) \(\d+\)|[▾▸] Up next \(\d+\))$/
-
-/**
- * The panel below its header as the sections it draws, in the order drawn: each section's title (`In progress (1)`, or
- * `▾ Up next (3)` for the fold) with the lines under it as they read with their indent.
- */
-async function sections(ui: Pick<Mounted, 'findAll'>): Promise<[string, string[]][]> {
-  const found = (await ui.findAll({})).filter(item => item.type === 'Text' || item.type === 'Button').map(item => (item.text ?? '').trimEnd())
-  // A button that holds a Text may be found as both.
-  const lines = found.filter((line, index) => line !== found[index - 1])
-  const drawn: [string, string[]][] = []
-
-  for (const line of lines) {
-    if (SECTION_TITLE.test(line)) {
-      drawn.push([line, []])
-    } else if (drawn.length > 0 && line !== '') {
-      drawn.at(-1)?.[1].push(line)
-    }
-  }
-
-  return drawn
-}
-
-/** The lines under the section with this title, `undefined` when the panel has no such section. */
-async function linesUnder(ui: Pick<Mounted, 'findAll'>, title: string): Promise<string[] | undefined> {
-  return (await sections(ui)).find(([heading]) => heading === title)?.[1]
-}
-
-const TITLES = async (ui: Pick<Mounted, 'findAll'>) => (await sections(ui)).map(([title]) => title)
-
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: Up next sits directly under In progress, and Only you directly under Open questions`, async ($, on) => {
-    host(on, { stateMd: panelMd(), now: NOW })
-    await $.command.run(orch(''))
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-
-    expect(await TITLES(ui)).toEqual([
-      'To do',
-      'Running (1)',
-      'In progress (1)',
-      '▾ Up next (3)',
-      'Ready for code review (1)',
-      'To test (0)',
-      'Worktrees (1)',
-      'Open questions (1)',
-      'Only you (1)',
-      'Saved for later (0)',
-    ])
-    expect(await ui.find({ type: 'Button', key: 'up-next-toggle' })).toBeDefined()
-    await ui.unmount()
-  })
-
   test(`${surface}: there is no Overview: In flight and Done in state.md are not drawn`, async ($, on) => {
     host(on, { stateMd: panelMd(), now: NOW })
     await $.command.run(orch(''))
@@ -2695,38 +2587,33 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await ui.find({ type: 'Button', key: 'overview-toggle' })).toBeUndefined()
     // The pause line and the handover bullet stay out too, and the agents' own Running heading is the only one.
     expect(await ui.find({ type: 'Text', text: /Paused|usage cap|15:30|handover/ })).toBeUndefined()
-    expect((await ui.findAll({ type: 'Text', text: /^Running/ })).map(item => item.text)).toEqual(['Running (1)'])
-    expect((await linesUnder(ui, 'Running (1)'))?.[0]).toBe('  ● build the panel orch:worker')
+    expect((await under(ui, 'WORK')).slice(0, 3)).toEqual(['Running (1)', '▾ ● build the panel', 'orch:worker'])
     await ui.unmount()
   })
 
-  test(`${surface}: Up next lists its items numbered in the order written, and Only you lists its items as bullets`, async ($, on) => {
+  test(`${surface}: Up next and Only you list their items numbered in the order written`, async ($, on) => {
     host(on, { stateMd: panelMd(), now: NOW })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await linesUnder(ui, '▾ Up next (3)')).toEqual(['  1. Start the website step', '  2. Docs step after #9', '  3. Release the update'])
-    expect(await linesUnder(ui, 'Only you (1)')).toEqual(['  - Set the repo topics'])
-    expect(await linesUnder(ui, 'Open questions (1)')).toEqual(['  1. Merge #9 first?'])
+    expect((await titlesOf(ui)).slice(-2)).toEqual(['▾ UP NEXT (3)', '▾ ONLY YOU (1)'])
+    expect(await under(ui, 'UP NEXT')).toEqual(['▸ 1. Start the website step remark', '▸ 2. Docs step after #9 remark', '▸ 3. Release the update remark'])
+    expect(await under(ui, 'ONLY YOU')).toEqual(['▸ 1. Set the repo topics remark'])
     await ui.unmount()
   })
 
-  test(`${surface}: a #<n> of an open PR in Up next or Only you is a link, and one of a PR that is not open stays text`, async ($, on) => {
-    host(on, { stateMd: panelMd(['## Only you', '- Look at #77']), now: NOW })
+  test(`${surface}: a #<n> of an open PR in an unfolded item is a link, and one of a PR that is not open stays text`, async ($, on) => {
+    const folds = { next: false, only: false, 'next/Docs step after #9': false, 'only/Look at #77': false }
+    host(on, { stateMd: panelMd(['## Only you', '- Look at #77']).replace('## Only you\n- Set the repo topics\n', ''), now: NOW, store: { 'folds:/repo': folds } })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-    const links = (await ui.findAll({ type: 'Link' })).filter(link => String(link.props.label).startsWith('#'))
+    const links = (await ui.findAll({ type: 'Link', text: /^#/ })).map(link => [link.props.label, link.props.href])
 
-    // Links in tree order: To do's #12, the In progress row of #12, Up next's #9, the Ready row of #9; #77 is no open PR.
-    expect(links.map(link => [link.props.label, link.props.href])).toEqual([
-      ['#12', 'https://github.com/o/r/pull/12'],
-      ['#12', 'https://github.com/o/r/pull/12'],
-      ['#9', 'https://github.com/o/r/pull/9'],
-      ['#9', 'https://github.com/o/r/pull/9'],
-    ])
-    expect(links.some(link => link.props.label === '#77')).toBe(false)
+    expect(await under(ui, 'UP NEXT')).toContain('▾ 2. Docs step after #9 remark')
+    expect(await under(ui, 'ONLY YOU')).toEqual(['▾ 1. Look at #77 remark'])
+    expect(links.at(-1)).toEqual(['#9', 'https://github.com/o/r/pull/9'])
     await ui.unmount()
   })
 
@@ -2736,7 +2623,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await linesUnder(ui, '▾ Up next (2)')).toEqual(['  1. Start the website step', '  2. Docs step after #9'])
+    expect(await under(ui, 'UP NEXT')).toEqual(['▸ 1. Start the website step remark', '▸ 2. Docs step after #9 remark'])
     expect(await ui.find({ text: /after the reset/ })).toBeUndefined()
     await ui.unmount()
   })
@@ -2747,7 +2634,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await linesUnder(ui, '▾ Up next (1)')).toEqual(['  1. new'])
+    expect(await under(ui, 'UP NEXT')).toEqual(['▸ 1. new remark'])
     expect(await ui.find({ type: 'Text', text: /old/ })).toBeUndefined()
     await ui.unmount()
   })
@@ -2759,8 +2646,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     for (const [stateMd, titles] of [
       [options.stateMd, []],
-      ['## Up next\n- one\n- two', ['▾ Up next (2)']],
-      ['## Only you\n- x', ['Only you (1)']],
+      ['## Up next\n- one\n- two', ['▾ UP NEXT (2)']],
+      ['## Only you\n- x', ['▾ ONLY YOU (1)']],
       ['', []],
     ] as const) {
       options.stateMd = stateMd
@@ -2768,105 +2655,72 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-      expect((await TITLES(ui)).filter(title => /Up next|Only you/.test(title))).toEqual(titles)
-      expect((await ui.find({ type: 'Button', key: 'up-next-toggle' })) !== undefined).toBe(titles.some(title => title.includes('Up next')))
+      expect((await titlesOf(ui)).filter(title => /UP NEXT|ONLY YOU/.test(title))).toEqual([...titles])
       await ui.unmount()
     }
   })
 
-  test(`${surface}: pressing the Up next title folds it to one line with its count, and pressing it again unfolds`, async ($, on) => {
+  test(`${surface}: pressing the title of a section folds it to one line with its count, and pressing it again unfolds`, async ($, on) => {
     host(on, { stateMd: panelMd(), now: NOW })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
+    const before = await linesOf(ui)
 
-    await ui.press({ key: 'up-next-toggle' })
+    await ui.press({ key: 'fold-next' })
 
-    expect(await linesUnder(ui, '▸ Up next (3)')).toEqual([])
-    expect(await ui.find({ type: 'Text', text: /Docs step|Start the website/ })).toBeUndefined()
-    // The rest of the panel is as it was, Only you included.
-    expect(await TITLES(ui)).toContain('Only you (1)')
-    expect(await ui.find({ type: 'Text', text: /^Running \(1\)$/ })).toBeDefined()
+    expect(await titlesOf(ui)).toContain('▸ UP NEXT (3)')
+    expect(await under(ui, 'UP NEXT')).toEqual([])
+    // The rest of the panel is as it was.
+    expect((await linesOf(ui)).length).toBe(before.length - 3)
 
-    await ui.press({ key: 'up-next-toggle' })
+    await ui.press({ key: 'fold-next' })
 
-    expect(await linesUnder(ui, '▾ Up next (3)')).toHaveLength(3)
+    expect(await linesOf(ui)).toEqual(before)
     await ui.unmount()
   })
 
-  test(`${surface}: the fold is remembered in the store, so a new /orch finds it, and unfolding takes it out again`, async ($, on) => {
-    const store: Record<string, unknown> = {}
+  test(`${surface}: a fold is remembered in the store, so a new /orch finds it, and only while it differs from how it starts`, async ($, on) => {
+    const store: Record<string, unknown> = { 'folds:/repo': {} }
     host(on, { stateMd: panelMd(), now: NOW, store })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    await ui.press({ key: 'up-next-toggle' })
+    expect(await titlesOf(ui)).toContain('▸ UP NEXT (3)')
+    await ui.press({ key: 'fold-next' })
 
-    expect(store['upNextFolded:/repo']).toBe(true)
+    expect(store['folds:/repo']).toEqual({ next: false })
     await ui.unmount()
 
     await $.command.run(orch(''))
 
     const again = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await TITLES(again)).toContain('▸ Up next (3)')
-    await again.press({ key: 'up-next-toggle' })
+    expect(await titlesOf(again)).toContain('▾ UP NEXT (3)')
+    await again.press({ key: 'fold-next' })
 
-    expect(Object.keys(store).filter(key => key.startsWith('upNextFolded:'))).toEqual([])
+    expect(store['folds:/repo'] ?? {}).toEqual({})
     await again.unmount()
   })
 
-  test(`${surface}: a fold left in the store by an earlier session is in place when /orch turns the mode on`, async ($, on) => {
-    host(on, { stateMd: panelMd(), now: NOW, store: { 'upNextFolded:/repo': true } })
+  test(`${surface}: a fold of another repo, or of the version before, does not count, so Up next starts folded`, async ($, on) => {
+    host(on, { stateMd: panelMd(), now: NOW, root: '/other', store: { 'folds:/repo': { next: false }, 'folds:/other': {}, 'upNextFolded:/other': false } })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await TITLES(ui)).toContain('▸ Up next (3)')
-    expect(await ui.find({ type: 'Text', text: /Docs step/ })).toBeUndefined()
+    expect(await titlesOf(ui)).toContain('▸ UP NEXT (3)')
     await ui.unmount()
   })
 
-  test(`${surface}: a reload (session.start) reads the fold from the store again`, async ($, on) => {
-    const store: Record<string, unknown> = {}
-    host(on, { stateMd: panelMd(), now: NOW, store })
-    on('command.register', () => ({ value: { command: 'orch' } }))
-    on('tool.register', () => ({ value: undefined }) as never)
-    on('ui.panes', () => ({ value: [] }) as never)
-    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  test(`${surface}: a store that cannot be read counts as no folds and the panel still draws`, async ($, on) => {
+    host(on, { stateMd: panelMd(), now: NOW, brokenStore: 'get' })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await TITLES(ui)).toContain('▾ Up next (3)')
-
-    // The fold was written by another session of the same repo meanwhile; the reload reads it.
-    store['upNextFolded:/repo'] = true
-    await $.session.start({ cwd: '/repo', surface, isInteractive: true })
-
-    expect(await TITLES(ui)).toContain('▸ Up next (3)')
-    await ui.unmount()
-  })
-
-  test(`${surface}: a fold of another repo, or the old Overview's fold, does not count, so Up next starts unfolded`, async ($, on) => {
-    host(on, { stateMd: panelMd(), now: NOW, root: '/other', store: { 'upNextFolded:/repo': true, 'overviewFolded:/other': true } })
-    await $.command.run(orch(''))
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-
-    expect(await TITLES(ui)).toContain('▾ Up next (3)')
-    await ui.unmount()
-  })
-
-  test(`${surface}: a store that cannot be read counts as unfolded and the panel still draws`, async ($, on) => {
-    host(on, { stateMd: panelMd(), now: NOW, store: { 'upNextFolded:/repo': true }, brokenStore: 'get' })
-    await $.command.run(orch(''))
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
-
-    expect(await TITLES(ui)).toContain('▾ Up next (3)')
-    expect(await ui.find({ type: 'Text', text: /Docs step after #9/ })).toBeDefined()
+    expect((await titlesOf(ui)).map(title => title[0])).toEqual(['▾', '▾', '▾', '▸', '▸', '▸'])
     expect((await ui.findAll({ type: 'Text' })).filter(item => item.props.color === 'error')).toHaveLength(0)
     await ui.unmount()
   })
@@ -2875,13 +2729,14 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const toasts: string[] = []
     host(on, { stateMd: panelMd(), now: NOW, brokenStore: 'set', toasts })
     await $.command.run(orch(''))
+    toasts.length = 0
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    await ui.press({ key: 'up-next-toggle' })
+    await ui.press({ key: 'fold-next' })
 
-    expect(await TITLES(ui)).toContain('▸ Up next (3)')
-    expect(toasts).toEqual(['orch: could not remember the Up next fold'])
+    expect(await titlesOf(ui)).toContain('▸ UP NEXT (3)')
+    expect(toasts).toEqual(['orch: could not keep the last change in the panel for the next session'])
     await ui.unmount()
   })
 
@@ -2891,9 +2746,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect(await ui.find({ text: /Overview|Up next|Only you/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Button', key: 'up-next-toggle' })).toBeUndefined()
-    expect(Object.keys(await prGroups(ui))).toEqual(['Running', 'In progress', 'Ready for code review', 'To test', 'Worktrees', 'Open questions', 'Saved for later'])
+    expect(await titlesOf(ui)).toEqual(['▾ NEW nothing new', '▾ LIVE TESTING #12', '▾ FOR YOU (2)', '▾ WORK 1 agent, 2 PRs', '▾ SAVED FOR LATER (1)'])
     await ui.unmount()
   })
 
@@ -2904,8 +2757,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
     // The snapshot still carries the Overview of the version before; none of it is drawn.
-    expect(await ui.find({ text: /Overview|Up next|Only you|Linux packages merged|Old running job/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /^To do$/ })).toBeDefined()
+    expect(await ui.find({ text: /Overview|UP NEXT|ONLY YOU|Linux packages merged|Old running job/ })).toBeUndefined()
+    expect(await under(ui, 'FOR YOU')).toContain('▾ 2. Test #12 on the test checkout remark')
     expect((await ui.findAll({ type: 'Text' })).filter(item => item.props.color === 'error')).toHaveLength(0)
     await ui.unmount()
   })
@@ -2920,31 +2773,31 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     await clock.advance(5 * 60_000)
 
-    expect(await header()).toBe('repo · changed 5m ago')
+    expect(await header()).toBe('repo · changed 5 min ago')
 
     // The same content, and a change in the headings the panel no longer reads.
     options.stateMd = panelMd([]).replace('- Website live', '- Website live\n- Updater shipped').replace('- main CI watch on d33f5e2', '- main CI watch on 1234567')
     await clock.advance(60_000)
 
-    expect(await header()).toBe('repo · changed 6m ago')
+    expect(await header()).toBe('repo · changed 6 min ago')
 
     options.stateMd = panelMd().replace('- Release the update', '- Release the update\n- Ship the Linux packages')
     await clock.advance(60_000)
 
     expect(await header()).toBe('repo · changed just now')
-    expect(await TITLES(ui)).toContain('▾ Up next (4)')
+    expect(await titlesOf(ui)).toContain('▾ UP NEXT (4)')
 
     await clock.advance(60_000)
     options.stateMd = options.stateMd.replace('- Set the repo topics', '- Set the repo topics\n- Reboot the VM')
     await clock.advance(60_000)
 
     expect(await header()).toBe('repo · changed just now')
-    expect(await TITLES(ui)).toContain('Only you (2)')
+    expect(await titlesOf(ui)).toContain('▾ ONLY YOU (2)')
     await ui.unmount()
   })
 }
 
-// --- Accept, once pressed, is hidden: the row says `accepted at <sha7>` until the head moves or the PR is under `## Accept again`. ---
+// --- Accept, once sent, is hidden: the PR's row under Work says `accepted at <sha7>` until the head moves or the PR is under `## Accept again`. ---
 
 const ACCEPTED_9 = `accepted at ${HEAD_9.slice(0, 7)}`
 const ACCEPTED_12 = `accepted at ${HEAD_12.slice(0, 7)}`
@@ -2956,23 +2809,26 @@ async function acceptedTexts(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: after Accept and No on a Ready for code review row the row says accepted at <sha7>, with no Accept, however often it is drawn`, async ($, on) => {
+  test(`${surface}: after an Accept on a Ready for code review row was sent, the PR's row under Work says accepted at <sha7>, and no Accept is drawn, however often`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, prompts })
+    const clock = host(on, { ...BUTTONS_IN_PROGRESS, prompts })
     await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     expect(await acceptedTexts(ui)).toEqual([])
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
-    expect(prompts).toEqual([{ text: REVIEW_9, asUser: true }])
+    expect(prompts).toEqual([{ text: BRIEFED(REVIEW_9), asUser: true }])
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
     expect((await ui.find({ type: 'Text', text: /^accepted at / }))?.props.color).toBe('success')
     expect((await buttonsOf(ui)).filter(item => item.includes('accept-review-9'))).toEqual([])
-    expect(await ui.find({ type: 'Text', text: 'Add mark?' })).toBeUndefined()
+    expect(await under(ui, 'WORK')).toContain('▾ #9 Fix the login accepted at bbbbbbb')
 
     await ui.redraw(FOCUSED_PANE.props as never)
 
@@ -2983,33 +2839,22 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`${surface}: Yes (with the mark) hides Accept the same way`, async ($, on) => {
+  test(`${surface}: Accept with mark hides Accept the same way`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, prompts })
+    const clock = host(on, { ...BUTTONS_IN_PROGRESS, prompts })
     await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-yes-9' })
+    await ui.press({ key: 'accept-marked-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
-    expect(prompts).toEqual([{ text: MARKED_9, asUser: true }])
+    expect(prompts).toEqual([{ text: BRIEFED(MARKED_9), asUser: true }])
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
     expect((await buttonsOf(ui)).filter(item => item.includes('accept-review-9'))).toEqual([])
-    await ui.unmount()
-  })
-
-  test(`${surface}: a lapsed or closed "Add mark?" question records nothing, and Accept stays`, async ($, on) => {
-    const clock = host(on, BUTTONS_IN_PROGRESS)
-    await $.command.run(orch(''))
-
-    const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
-
-    await ui.press({ key: 'accept-review-9' })
-    await clock.advance(10_500)
-
-    expect(await acceptedTexts(ui)).toEqual([])
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
     await ui.unmount()
   })
 
@@ -3024,7 +2869,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     expect(prompts).toEqual([{ text: TESTED_12, asUser: true }])
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_12, ACCEPTED_12])
-    expect(await buttonsOf(ui)).toEqual(['open-12:Open', 'problem-12:Problem found', 'accept-review-9:Accept', 'test-12:Test this'])
+    expect(await buttonsOf(ui)).toEqual(['open-12:Open', 'problem-12:Problem found', 'accept-review-9:Accept', 'accept-marked-9:Accept with mark', 'test-12:Test this'])
     await ui.unmount()
   })
 
@@ -3048,6 +2893,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const options = { ...BUTTONS_TO_TEST, prompts, pullRequests: LONG_HEADS }
     const clock = host(on, options)
     await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
@@ -3062,40 +2909,37 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_12])
 
     await ui.press({ key: 'accept-review-12' })
-    await ui.press({ key: 'mark-no-12' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     expect(prompts.at(-1)?.text).toContain('PR #12: code review accepted at')
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_12, ACCEPTED_12])
     await ui.unmount()
   })
 
-  test(`${surface}: Accept anyway on a held To test row hides Accept, and on a held Ready row once the mark question is answered; Cancel records nothing`, async ($, on) => {
+  test(`${surface}: Accept anyway hides Accept on a held To test row, and on a held Ready row once it was sent`, async ($, on) => {
     const prompts: { text: string; asUser: boolean }[] = []
-    host(on, { ...BUTTONS_TO_TEST, stateMd: HOLD_STATE_MD, prompts })
+    const clock = host(on, { ...BUTTONS_TO_TEST, stateMd: HOLD_STATE_MD, prompts })
     await $.command.run(orch(''))
+    await clock.advance(1)
+    prompts.length = 0
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'hold-no-9' })
 
     expect(await acceptedTexts(ui)).toEqual([])
-    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept')
+    expect(await buttonsOf(ui)).toContain('accept-review-9:Accept anyway')
 
-    await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'hold-yes-9' })
-
-    // Not accepted yet: "Add mark?" is still to answer.
-    expect(await acceptedTexts(ui)).toEqual([])
-
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
 
     await ui.press({ key: 'accept-test-12' })
     await ui.press({ key: 'hold-yes-12' })
 
-    expect(prompts.map(prompt => prompt.text)).toEqual([REVIEW_9, TESTED_12])
+    expect(prompts.map(prompt => prompt.text)).toEqual([BRIEFED(REVIEW_9), TESTED_12])
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_12, ACCEPTED_9, ACCEPTED_12])
     // The reason stays under the rows.
     expect(await ui.find({ type: 'Text', text: /held: waiting on #12 to be tested/ })).toBeDefined()
@@ -3110,7 +2954,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
 
@@ -3132,7 +2977,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     options.pullRequests = withHeads({ 12: HEAD_12, 9: MOVED_9 })
     await clock.advance(60_000)
@@ -3162,7 +3008,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     options.pullRequests = withHeads({ 12: HEAD_12, 9: MOVED_9 })
     await clock.advance(60_000)
@@ -3179,7 +3026,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`${surface}: a head that did not move is not compared, and the status line leaves a PR whose patch is unchanged out of the ones to check`, async ($, on) => {
+  test(`${surface}: a head that did not move is not compared, and the status line leaves a PR whose patch is unchanged out of what waits for the user`, async ($, on) => {
     const commands: string[] = []
     const statuses: (string | undefined)[] = []
     const same = 'a'.repeat(40)
@@ -3195,16 +3042,17 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
     await clock.advance(60_000)
 
     expect(commands.filter(command => command.includes('orch-patch-id'))).toEqual([])
-    expect(statuses.at(-1)).toBe('orch · 1 running · 0 to check')
+    expect(statuses.at(-1)).toBe('orch · 1 running · 1 for you · 0 new')
 
     options.pullRequests = withHeads({ 12: HEAD_12, 9: MOVED_9 })
     await clock.advance(60_000)
 
-    expect(statuses.at(-1)).toBe('orch · 1 running · 0 to check')
+    expect(statuses.at(-1)).toBe('orch · 1 running · 1 for you · 0 new')
     await ui.unmount()
   })
 
@@ -3220,7 +3068,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
 
@@ -3234,9 +3083,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect((await ui.find({ type: 'Text', text: /accept again:/ }))?.props.color).toBe('warning')
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
-    expect(prompts.map(prompt => prompt.text)).toEqual([REVIEW_9, REVIEW_9])
+    expect(prompts.map(prompt => prompt.text)).toEqual([BRIEFED(REVIEW_9), BRIEFED(REVIEW_9)])
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
     expect(await ui.find({ type: 'Text', text: /accept again:/ })).toBeUndefined()
     expect((await buttonsOf(ui)).filter(item => item.includes('accept-review-9'))).toEqual([])
@@ -3274,16 +3124,17 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   test(`${surface}: a prompt that cannot be sent shows the toast, records nothing, and Accept stays`, async ($, on) => {
     const toasts: string[] = []
-    host(on, { ...BUTTONS_TO_TEST, isSubmitFailing: true, toasts })
+    const clock = host(on, { ...BUTTONS_TO_TEST, isSubmitFailing: true, toasts })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-test-12' })
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
-    expect(toasts).toEqual(['orch: could not send the prompt for #12', 'orch: could not send the prompt for #9'])
+    expect(toasts.slice(0, 2)).toEqual(['orch: could not send the prompt for #12', 'orch: could not send it; everything is kept'])
     expect(await acceptedTexts(ui)).toEqual([])
     expect(await buttonsOf(ui)).toEqual(expect.arrayContaining(['accept-test-12:Accept', 'accept-now-12:Accept', 'accept-review-9:Accept']))
     await ui.unmount()
@@ -3297,9 +3148,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
-    expect(store['accepts:/repo']).toEqual([{ pr: 9, kind: 'review', sha: HEAD_9.slice(0, 12), at: clock.now() }])
+    expect(store['accepts:/repo']).toEqual([{ pr: 9, kind: 'review', sha: HEAD_9.slice(0, 12), at: NOW }])
     await ui.unmount()
 
     await $.command.run(orch(''))
@@ -3366,13 +3218,14 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   test(`${surface}: a store that cannot be written keeps the mark for this load and says so in a toast`, async ($, on) => {
     const toasts: string[] = []
-    host(on, { ...BUTTONS_IN_PROGRESS, brokenStore: 'accepts', toasts })
+    const clock = host(on, { ...BUTTONS_IN_PROGRESS, brokenStore: 'accepts', toasts })
     await $.command.run(orch(''))
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
     expect(toasts).toEqual(['orch: could not remember the accept of #9'])
     expect(await acceptedTexts(ui)).toEqual([ACCEPTED_9])
@@ -3388,7 +3241,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
     await ui.press({ key: 'accept-test-12' })
 
     expect((store['accepts:/repo'] as { pr: number }[]).map(record => record.pr).sort()).toEqual([12, 9])
@@ -3413,20 +3267,21 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`${surface}: the status line leaves an accepted Ready for code review PR out of the ones to check`, async ($, on) => {
+  test(`${surface}: the status line leaves an accepted Ready for code review PR out of what waits for the user`, async ($, on) => {
     const statuses: (string | undefined)[] = []
-    host(on, { ...BUTTONS_TO_TEST, statuses })
+    const clock = host(on, { ...BUTTONS_TO_TEST, statuses })
     await $.command.run(orch(''))
 
-    // #9 is ready for code review and nobody works on it; #12 is to test.
-    expect(statuses.at(-1)).toBe('orch · 0 running · 1 to check')
+    // #9 is ready for code review and nobody works on it, and there is one question.
+    expect(statuses.at(-1)).toBe('orch · 0 running · 2 for you · 0 new')
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     await ui.press({ key: 'accept-review-9' })
-    await ui.press({ key: 'mark-no-9' })
+    await ui.press({ key: 'send' })
+    await clock.advance(1)
 
-    expect(statuses.at(-1)).toBe('orch · 0 running · 0 to check')
+    expect(statuses.at(-1)).toBe('orch · 0 running · 1 for you · 0 new')
     await ui.unmount()
   })
 }
@@ -3477,12 +3332,13 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
-    expect((await ui.find({ type: 'Text', text: /a load replaces/ }))?.text).toContain('#588: a load replaces the song of a playing deck')
-    expect((await ui.find({ type: 'Text', text: /Shift-drop replaces the song/ }))?.text).not.toContain('changed')
-    expect((await ui.find({ type: 'Text', text: /^Case 1/ }))?.text).toBe('Case 1, load onto a playing deck: Deck A playing')
-    expect((await ui.find({ type: 'Text', text: /^Case 2/ }))?.text).toContain('Case 2, Shift-drop onto a playing deck: Deck B playing changed')
-    expect(await ui.find({ type: 'Text', text: /\(changed\)/ })).toBeUndefined()
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
+    expect((await under(ui, 'LIVE TESTING')).slice(-4)).toEqual([
+      '#588: a load replaces the song of a playing deck',
+      '▾ Case 1, load onto a playing deck: Deck A playing',
+      '#590: Shift-drop replaces the song',
+      '▾ Case 2, Shift-drop onto a playing deck: Deck B playing changed',
+    ])
     expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
     await ui.unmount()
   })
@@ -3493,13 +3349,15 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).toContain('Group: Deck loading ◀ testing')
-    expect(await ui.find({ type: 'Text', text: /To test \(3\)/ })).toBeDefined()
+    expect((await under(ui, 'WORK')).filter(line => line.includes('Group: '))).toEqual([expect.stringContaining('Group: Deck loading ◀ testing')])
+    // The group is one thing to test, next to #600.
+    expect(await under(ui, 'WORK')).toContain('To test (2)')
     expect(await buttonsOf(ui)).toEqual([
       'open-590:Open',
       'accept-now-590:Accept group',
       'problem-590:Problem found',
       'accept-review-9:Accept',
+      'accept-marked-9:Accept with mark',
       'test-group-588:Test group',
       'accept-group-588:Accept group',
       'test-600:Test this',
@@ -3563,7 +3421,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
     expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on main/ })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).not.toContain('testing')
+    expect((await under(ui, 'WORK')).some(line => line.includes('Group: ') && !line.includes('testing'))).toBe(true)
     expect(await ui.find({ type: 'Text', text: /a load replaces/ })).toBeUndefined()
 
     await ui.press({ key: 'test-group-588' })
@@ -3628,10 +3486,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
     expect((await ui.find({ type: 'Text', text: /a load replaces/ }))?.text).toContain('#588: a load replaces the song of a playing deck')
     expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
-    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).toContain('Group: Deck loading ◀ testing')
+    expect((await under(ui, 'WORK')).filter(line => line.includes('Group: '))).toEqual([expect.stringContaining('Group: Deck loading ◀ testing')])
     expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
     await ui.unmount()
   })
@@ -3667,7 +3525,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now, where Shift-drop replaces the song of a playing deck')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING #590')
+    expect(await under(ui, 'LIVE TESTING')).toContain('Shift-drop replaces the song of a playing deck')
 
     await ui.press({ key: 'accept-now-590' })
 
@@ -3690,7 +3549,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now, where the volume marks are drawn')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING #600')
+    expect(await under(ui, 'LIVE TESTING')).toContain('the volume marks are drawn')
     expect(await testingButtons(ui)).toEqual(['open-600:Open', 'accept-now-600:Accept', 'problem-600:Problem found'])
     await ui.unmount()
   })
@@ -3702,7 +3562,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
     expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(jjj2\)/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeUndefined()
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING')
     expect(await testingButtons(ui)).toEqual([])
     await ui.unmount()
   })
@@ -3748,11 +3608,11 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       const ui = await $.ui.mount({ plugin: 'orch', surface, ...FOCUSED_PANE })
 
-      expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
       expect((await ui.find({ type: 'Text', text: /a load replaces/ }))?.text).toContain('#588: a load replaces the song of a playing deck')
       expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
       expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
-      expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).toContain('Group: Deck loading ◀ testing')
+      expect((await under(ui, 'WORK')).filter(line => line.includes('Group: '))).toEqual([expect.stringContaining('Group: Deck loading ◀ testing')])
 
       await ui.press({ key: 'open-588' })
 
@@ -3773,7 +3633,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     options.pullRequests = groupPrsMoved({ 590: MOVED_590 })
     await clock.advance(60_000)
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
     expect(await ui.find({ type: 'Text', text: /Nothing to test now/ })).toBeUndefined()
     expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
     await ui.unmount()
@@ -3785,7 +3645,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
     expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
     await ui.unmount()
   })
@@ -3798,7 +3658,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
     expect(await testingButtons(ui)).toEqual(['open-590:Open', 'accept-now-590:Accept group', 'problem-590:Problem found'])
     await ui.unmount()
   })
@@ -3869,8 +3729,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
     expect(await ui.find({ type: 'Text', text: /Nothing to test now: the test checkout is on no open PR \(eeee\)/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /You are testing/ })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: /Group: Deck loading/ }))?.text).not.toContain('testing')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING')
+    expect((await under(ui, 'WORK')).some(line => line.includes('Group: ') && !line.includes('testing'))).toBe(true)
     await ui.unmount()
   })
 
@@ -3918,7 +3778,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Deck loading now')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Deck loading')
     expect(await testingButtons(ui)).toEqual(['open-588:Open', 'accept-now-588:Accept group', 'problem-588:Problem found'])
     await ui.unmount()
 
@@ -3937,7 +3797,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('You are testing group Volume now')
+    expect(await titlesOf(ui)).toContain('▾ LIVE TESTING Volume')
     await ui.unmount()
   })
 
@@ -3998,7 +3858,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     const ui = await $.ui.mount({ plugin: 'orch', surface, ...PANE })
 
-    expect((await ui.find({ type: 'Text', text: /You are testing/ }))?.text).toContain('now: Their change')
+    expect(await under(ui, 'LIVE TESTING')).toContain('Their change')
     await ui.unmount()
 
     expect(commands.filter(command => command.includes('rev-list'))).toEqual(['git rev-list --parents -n1 jjj1', 'git rev-list --parents jjj1 --not origin/main'])

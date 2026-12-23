@@ -257,6 +257,12 @@ export function unsentQuestions(questions: readonly Question[], sent: readonly s
   return questions.filter(question => !sent.includes(question.id))
 }
 
+/** The answers that went out, by question id: `sending` until the prompt went in, then when that was (0: a session from before this was kept has only the ids). */
+export type SentAnswers = Record<string, number | 'sending'>
+
+export const sentAnswersOf = (kept: SentAnswers | readonly string[] | undefined): SentAnswers =>
+  kept === undefined ? {} : Array.isArray(kept) ? Object.fromEntries(kept.map(id => [id, 0])) : (kept as SentAnswers)
+
 /** The sent ids whose files are still in the folder: once the orchestrator moves a file to `answered/`, its id is forgotten. */
 export function sentStill(sent: readonly string[], questions: readonly Pick<Question, 'id'>[]): string[] {
   return sent.filter(id => questions.some(question => question.id === id))

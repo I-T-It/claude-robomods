@@ -8,26 +8,45 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { BrokenTest, Draft, Folds, LiveTest, News, NewsItem, PullRequest, Question, Reaction, RunningAgent, Snapshot, TestCheckout } from '../types'
-import { allOk, draftOf, endSending, react, sendAgain, settled, takeBack } from './draft'
+import type { BrokenTest, Candidate, Draft, Folds, LiveTest, News, NewsItem, PullRequest, Question, Reaction, RunningAgent, Snapshot, TestCheckout } from '../types'
+import { allOk, collectedOn, draftOf, endSending, react, reactionKey, sendAgain, settled, takeBack } from './draft'
 import type { Sources } from './draft'
-import { foldsOf, keptFolds, toggleFold } from './folds'
+import { foldKey, foldsOf, groupName, isFoldedAtFirst, keptFolds, newsName, testName, toggleFold } from './folds'
+import type { PanelSection } from './folds'
 import { headsOf, liveTestOf, readTests, testsDirOf } from './live-tests'
 import { newsOf, recentNews, seeNews } from './news'
 import { markNotified, notifiedOf, noticeOf } from './notices'
 import type { Notable } from './notices'
-import { orderQuestions, parseQuestionFile, questionFileNames, questionsDirOf } from './questions'
+import { nameOf, orderQuestions, parseQuestionFile, questionFileNames, questionsDirOf } from './questions'
 import { MAIN_REFS } from './status'
 
 const newsAtom = atom({ plugin: 'orch', key: 'news' } as const, {})
 const foldsAtom = atom({ plugin: 'orch', key: 'folds' } as const, {})
 const draftAtom = atom({ plugin: 'orch', key: 'draft' } as const, {})
 const notifiedAtom = atom({ plugin: 'orch', key: 'notified' } as const, {})
+const writingAtom = atom({ plugin: 'orch', key: 'writing' } as const, {})
 const cannotNotify = atom({ plugin: 'orch', key: 'cannotNotify' } as const, false)
+
+export const PANE = 'orch'
+export const PANE_TITLE = 'Orchestrator'
+/** The key of the text field at the bottom of the panel. */
+export const FIELD = 'words'
 
 /** The most commits of the test checkout that are looked through for the heads of a test. */
 const MAX_COMMITS = 500
 const NOTIFY_SEND_TIMEOUT_MS = 10_000
+
+/**
+ * The words typed in the text field of the panel and not kept yet, by repo root and then by `reactionKey` of what they are about (`''`:
+ * nothing chosen yet). They are here, not in `$.state`, as a write there draws the field again with a text that may be old by then.
+ */
+let typed: Record<string, Record<string, string>> = {}
+
+export const typedOn = (root: string, target: Reaction | null): string => typed[root]?.[target === null ? '' : reactionKey(target)] ?? ''
+
+export function setTyped(root: string, target: Reaction | null, text: string): void {
+  typed = { ...typed, [root]: { ...typed[root], [target === null ? '' : reactionKey(target)]: text } }
+}
 
 /** One of the values kept per repo, `all` of them by repo root. The engine wants every read and write of the state spelled out, so each brings its own. */
 type Kept<T> = {
@@ -151,6 +170,77 @@ export async function collectAllOk($: EngineInterface, root: string, test: LiveT
   await changeDraft($, root, draft => allOk(draft, test))
 }
 
+/** Gives a text field of the panel the keyboard, so that the user can type at once: a press with the mouse leaves it with the prompt. */
+export async function typeIn($: EngineInterface, key: string): Promise<void> {
+  await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true }).catch(() => undefined)
+  await $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+}
+
+/** What the text field at the bottom is about. */
+async function setWriting($: EngineInterface, root: string, target: Reaction | null): Promise<void> {
+  await update($, writingAtom, current => ({ ...current, [root]: target }))
+
+  if (target !== null) {
+    await typeIn($, FIELD)
+  }
+}
+
+/** The words of the field are collected on what they are about, by Enter or as the user goes on to something else. Nothing typed collects nothing. */
+export async function keepWords($: EngineInterface, root: string): Promise<void> {
+  const target = (await read($, writingAtom))[root] ?? null
+  const words = typedOn(root, target)
+
+  if (target === null) {
+    return
+  }
+
+  setTyped(root, target, '')
+
+  if (words.trim() !== '' && target.kind === 'case') {
+    await collect($, root, { ...target, problem: words })
+  } else if (words.trim() !== '' && target.kind === 'remark') {
+    await collect($, root, { ...target, text: words })
+  }
+
+  await setWriting($, root, null)
+}
+
+/**
+ * Problem or remark: the field is now about `target`, a reaction with its words still empty. What was collected on it is taken back:
+ * an OK, or the words, which go into the field again. The same press again leaves it at that. What was typed for something else is
+ * kept there; what was typed before anything was chosen is about this.
+ */
+export async function writeOn($: EngineInterface, root: string, target: Reaction): Promise<void> {
+  const key = reactionKey(target)
+  const before = (await read($, writingAtom))[root] ?? null
+
+  if (before !== null && reactionKey(before) === key) {
+    return setWriting($, root, null)
+  }
+
+  await keepWords($, root)
+
+  const collected = collectedOn(await draftIn($, root), key)
+
+  if (collected?.sent === 'sending') {
+    return
+  }
+
+  if (collected?.sent === null) {
+    const words = collected.reaction.kind === 'case' ? collected.reaction.problem : collected.reaction.kind === 'remark' ? collected.reaction.text : null
+
+    await takeReactionBack($, root, key)
+    setTyped(root, target, words ?? '')
+  }
+
+  if (typedOn(root, target) === '') {
+    setTyped(root, target, typedOn(root, null))
+    setTyped(root, null, '')
+  }
+
+  await setWriting($, root, target)
+}
+
 /** Send again, on an item that stays on sent: it is collected once more, by its `reactionKey`. */
 export async function collectAgain($: EngineInterface, root: string, key: string): Promise<void> {
   await changeDraft($, root, draft => sendAgain(draft, key))
@@ -222,11 +312,42 @@ export function panelLines(data: Snapshot, news: News, agents: readonly RunningA
     ...openPullRequestsOf(data).map(pr => pr.title),
     ...agents.map(agent => agent.description),
     ...data.worktrees.map(tree => tree.branch ?? tree.head),
+    ...data.questions,
     ...data.todo,
     ...(data.upNext ?? []),
     ...(data.onlyYou ?? []),
     ...data.savedForLater,
   ]
+}
+
+/** Every item the panel can have now and how it starts, by its key, for `keptFolds`. The sections name their items as the panel does. */
+export function itemsAtFirst({ data, news, agents, candidates }: { data: Snapshot; news: News; agents: readonly RunningAgent[]; candidates: readonly Candidate[] }): Record<string, boolean> {
+  const tests = data.tests ?? []
+  const groups = data.testGroups ?? []
+  const pullRequests = openPullRequestsOf(data).map(pr => `#${pr.number}`)
+  const oldCases = [...groups.flatMap(group => group.features.flatMap(feature => feature.cases)), ...(data.testingCases ?? [])]
+  const names: Record<PanelSection, string[]> = {
+    new: news.fresh.map(newsName),
+    earlier: news.earlier.map(newsName),
+    live: oldCases.map(item => item.text),
+    you: [...(data.questionFiles ?? []).map(question => nameOf(question.id)), ...pullRequests, ...data.questions, ...data.todo],
+    work: [
+      ...agents.map(agent => agent.id),
+      ...pullRequests,
+      ...tests.flatMap(test => [testName(test), ...test.cases.map(item => item.id)]),
+      ...groups.map(groupName),
+      ...data.worktrees.map(tree => tree.branch ?? tree.path),
+    ],
+    candidates: candidates.map(candidate => candidate.hash),
+    next: data.upNext ?? [],
+    only: data.onlyYou ?? [],
+    saved: data.savedForLater,
+  }
+
+  return Object.fromEntries([
+    ...(Object.keys(names) as PanelSection[]).flatMap(section => names[section].map(name => [foldKey(section, name), isFoldedAtFirst(section)] as const)),
+    ...tests.flatMap(test => test.cases.map(item => [foldKey('live', item.id), isFoldedAtFirst('live', { isAccepted: item.result.kind === 'accepted' })] as const)),
+  ])
 }
 
 /** What the collected reactions are held against (`settled`): the files as just read, and the PRs of the last refresh unless GitHub could not be reached then. */
@@ -240,11 +361,18 @@ export function sourcesOf(data: Snapshot, { questions, tests, broken, isRead }: 
 }
 
 /** After a refresh: the reactions that no longer fit leave, and so does old news. `before` is the panel as it was, for the lines of PRs GitHub did not list this time. */
-export async function settleKept($: EngineInterface, data: Snapshot, before: Snapshot | null, files: BriefingFiles, agents: readonly RunningAgent[]): Promise<void> {
+export async function settleKept(
+  $: EngineInterface,
+  data: Snapshot,
+  before: Snapshot | null,
+  files: BriefingFiles,
+  agents: readonly RunningAgent[],
+  againSeenAt: Readonly<Record<number, number>>,
+): Promise<void> {
   const news = await changeNews($, data.repoRoot, current => recentNews(current, data.fetchedAt))
   const lines = [...panelLines(data, news, agents), ...(data.errors.length > 0 && before !== null ? panelLines(before, news, agents) : [])]
 
-  await changeDraft($, data.repoRoot, draft => settled(draft, sourcesOf(data, files, lines)))
+  await changeDraft($, data.repoRoot, draft => settled(draft, { ...sourcesOf(data, files, lines), againSeenAt }))
 }
 
 async function notableIn($: EngineInterface, root: string): Promise<Notable> {

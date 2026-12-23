@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, ProcessRunResult, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, ButtonRun, ButtonSet, ClosedButton, Draft, LiveTest, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Snapshot, Stop, TestButton, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonRun, ButtonSet, ClosedButton, Draft, LiveTest, NewsItem, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Snapshot, Stop, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
   acceptsOf,
@@ -19,17 +19,25 @@ import {
   changeDraft,
   changeNews,
   draftIn,
+  itemsAtFirst,
+  keepWords,
   liveTestIn,
   loadKept,
   markPresent,
+  markSeen,
   newsIn,
   notifyUser,
   openPullRequestsOf,
+  PANE,
+  PANE_TITLE,
+  pruneFolds,
+  typeIn,
   readBriefingFiles,
   settleKept,
   sourcesOf,
 } from './briefing-actions'
 import { briefingText, forYou, questionsText, testCasesText } from './briefing-text'
+import type { ForYouItem } from './briefing-text'
 import { isCaseNamed, lastLineOf, NEW_BUTTON_STATE, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff, timeOf } from './buttons'
 import { CHECKOUT_MOVED, keptOutputOf, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
 import {
@@ -65,12 +73,12 @@ import {
   STOP_PROMPT,
   stopContextOf,
 } from './context'
-import { acceptOf, briefingPrompt, consentOf, endSending, reactionKey, settled, startSending, unsentOf } from './draft'
-import type { TestAccept } from './draft'
+import { acceptOf, briefingPrompt, collectedOn, consentOf, endSending, NO_DRAFT, reactionKey, settled, startSending, unsentOf } from './draft'
+import type { Outgoing, TestAccept } from './draft'
 import { APPROVE_BLOCK, approvesTestRun, checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
 import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
 import { addNews, NEWS_TOOL, newsNotedText, recentNews, reportedNews } from './news'
-import { drawPanel } from './panel'
+import { drawPanel, noteFocus } from './panel'
 import {
   acceptedMarker,
   acceptedPathOf,
@@ -97,14 +105,16 @@ import {
   nextQuestionId,
   optionParts,
   previousQuestionId,
+  sentAnswersOf,
   sentStill,
   shownQuestion,
   unsentQuestions,
   withoutIds,
   withPick,
+  type Answered,
   type TextBlock,
 } from './questions'
-import { reviewAcceptedMarkedPrompt, reviewAcceptedPrompt, shaOf, stopPrompt } from './prompts'
+import { shaOf, stopPrompt } from './prompts'
 import {
   backgroundOutputsOf,
   hasCommandEnded,
@@ -123,6 +133,7 @@ import {
   parseQuestions,
   parseSavedForLater,
   parseTestGroups,
+  parseTestingCases,
   parseToDo,
   parseUpNext,
   parseWorktrees,
@@ -157,7 +168,6 @@ const pending = atom({ plugin: 'orch', key: 'pending' } as const, null)
 const stop = atom({ plugin: 'orch', key: 'stop' } as const, null)
 const backgroundTasks = atom({ plugin: 'orch', key: 'backgroundTasks' } as const, [])
 const agentHomes = atom({ plugin: 'orch', key: 'agentHomes' } as const, {})
-const upNextFolded = atom({ plugin: 'orch', key: 'upNextFolded' } as const, {})
 const accepts = atom({ plugin: 'orch', key: 'accepts' } as const, {})
 const againSeenAt = atom({ plugin: 'orch', key: 'againSeenAt' } as const, {})
 const carried = atom({ plugin: 'orch', key: 'carried' } as const, {})
@@ -178,8 +188,6 @@ const loadId = atom({ plugin: 'orch', key: 'loadId' } as const, '')
  */
 const LOAD_ID = crypto.randomUUID()
 
-const PANE = 'orch'
-const PANE_TITLE = 'Orchestrator'
 const PLAN_PANE = 'orch-plan'
 const PLAN_TITLE = 'Plan'
 const QUESTIONS_PANE = 'orch-questions'
@@ -196,9 +204,8 @@ const SHOW_TIMEOUT_MS = 10_000
 /** How often a press looks whether its script is over time. */
 const RUN_CHECK_EVERY_MS = 1_000
 const LIVE = new Set(['pending', 'running', 'waiting'])
-/** How long Stop reads "Confirm stop", and how long the "Add mark?" question stays, before the plain button is back. */
+/** How long Stop reads "Confirm stop" before the plain button is back. */
 const STOP_CONFIRM_MS = 3_000
-const MARK_ASK_MS = 10_000
 /** How long the "Accept anyway?" question on a held PR stays. */
 const HOLD_ASK_MS = 10_000
 /** How often the panel looks again at the wait of an agent the host lists as `waiting`. */
@@ -577,9 +584,10 @@ async function refresh($: EngineInterface): Promise<void> {
 
     // A question the orchestrator moved to `answered/` is no longer sent: its file is gone.
     await update($, questionsSent, current => {
-      const kept = sentStill(current[root] ?? [], files.questions)
+      const sent = sentAnswersOf(current[root])
+      const gone = Object.keys(sent).filter(id => !sentStill([id], files.questions).includes(id))
 
-      return kept.length === (current[root] ?? []).length ? current : { ...current, [root]: kept }
+      return gone.length === 0 ? current : { ...current, [root]: withoutIds(sent, gone) }
     })
 
     // A PR gets a first-seen time the first refresh its line under "Accept again" is there, and loses it with the line.
@@ -601,12 +609,14 @@ async function refresh($: EngineInterface): Promise<void> {
     )
 
     const before = await read($, snapshot)
+    const summary = testCheckout?.pullRequest == null ? null : testingSummary(stateMd, testCheckout.pullRequest.number)
     const data = await update($, snapshot, current =>
       withChangedAt(current, {
         repoRoot: root,
         repoName: root.split('/').pop() ?? root,
         testCheckout,
-        testingSummary: testCheckout?.pullRequest == null ? null : testingSummary(stateMd, testCheckout.pullRequest.number),
+        testingSummary: summary,
+        testingCases: summary === null ? [] : parseTestingCases(stateMd),
         testGroups,
         pullRequests,
         worktrees: worktrees.slice(1),
@@ -629,7 +639,14 @@ async function refresh($: EngineInterface): Promise<void> {
     )
 
     if (data !== null) {
-      await settleKept($, data, before, files, await read($, agents))
+      const running = await read($, agents)
+
+      await settleKept($, data, before, files, running, (await read($, againSeenAt))[root] ?? {})
+
+      // After a refresh that could not reach GitHub the folds of every PR would go.
+      if (errors.length === 0) {
+        await pruneFolds($, root, itemsAtFirst({ data, news: await newsIn($, root), agents: running, candidates: await read($, candidates) }))
+      }
     }
 
     lastRefreshAt = fetchedAt
@@ -767,9 +784,34 @@ async function showStatus($: EngineInterface): Promise<void> {
 
   const running = await read($, agents)
   const data = await read($, snapshot)
-  const ready = data === null ? 0 : (await reviewsOf($, data)).length
+  const waiting = data === null ? 0 : (await waitingIn($, data)).filter(item => !item.isSent).length
+  const fresh = data === null ? 0 : (await newsIn($, data.repoRoot)).fresh.length
 
-  $.ui.status(`orch · ${running.length} running · ${ready} to check`)
+  $.ui.status(`orch · ${running.length} running · ${waiting} for you · ${fresh} new`)
+}
+
+/**
+ * What the panel lists under For you, in its order. `isSent` is what the user answered with Send already: it stays until the
+ * orchestrator has handled it, and waits for them no longer.
+ */
+export async function waitingIn($: EngineInterface, data: Snapshot): Promise<(ForYouItem & { isSent: boolean })[]> {
+  const answers = sentAnswersOf((await read($, questionsSent))[data.repoRoot])
+  const draft = await draftIn($, data.repoRoot)
+  const wentOut = (key: string): boolean => (collectedOn(draft, key)?.sent ?? null) !== null
+  const toReview = await reviewsOf($, data)
+  // A review that went out is recorded as accepted; it stays here as sent, like the rest, until its PR is merged.
+  const reviews = data.pullRequests.filter(pr => toReview.includes(pr) || (!pr.isDraft && wentOut(`review/${pr.number}`)))
+  const items = forYou({ questions: data.questionFiles ?? [], reviews, pullRequests: openPullRequestsOf(data), todo: [...data.questions, ...data.todo] })
+
+  return items.map(item => ({
+    ...item,
+    isSent:
+      item.kind === 'todo'
+        ? false
+        : item.kind === 'review'
+          ? wentOut(`review/${item.pullRequest.number}`)
+          : item.question.id in answers || wentOut(`approval/${item.question.id}`),
+  }))
 }
 
 /** The PRs that wait for the user's code review: a ready PR an agent still works on is not there to check yet, and one whose Accept was pressed is checked. */
@@ -951,26 +993,6 @@ async function readDismissed($: EngineInterface, root: string): Promise<string[]
 }
 
 /**
- * Reads whether Up next is folded in this repo from the store into the atom. A store that cannot be read, or holds
- * something else, counts as unfolded.
- */
-async function loadUpNextFolded($: EngineInterface): Promise<void> {
-  const root = await repoRoot($)
-
-  if (root !== null) {
-    let isFolded = false
-
-    try {
-      isFolded = (await $.store.get(`upNextFolded:${root}`)) === true
-    } catch {
-      // Unfolded is what the panel shows without a memory.
-    }
-
-    await update($, upNextFolded, current => ({ ...current, [root]: isFolded }))
-  }
-}
-
-/**
  * Reads the Accepts pressed in this repo from the store into the atom. A store that cannot be read leaves the atom as it
  * is; what it holds that is not a record is left out.
  */
@@ -1085,19 +1107,6 @@ async function pruneAcceptRecords($: EngineInterface, root: string, openPrs: num
 
   if (isChanged) {
     await storeAccepts($, root, records).catch(() => undefined)
-  }
-}
-
-/** The title of Up next folds it or unfolds it, and the store keeps the choice for the next session; the fold holds for this load even when the store cannot be written. */
-export async function toggleUpNext($: EngineInterface, root: string): Promise<void> {
-  const isFolded = (await read($, upNextFolded))[root] !== true
-
-  await update($, upNextFolded, current => ({ ...current, [root]: isFolded }))
-
-  try {
-    await (isFolded ? $.store.set(`upNextFolded:${root}`, true) : $.store.delete(`upNextFolded:${root}`))
-  } catch {
-    $.ui.toast('orch: could not remember the Up next fold')
   }
 }
 
@@ -1523,7 +1532,7 @@ function startCommandTurn($: EngineInterface, typed: string, text: string): void
 
 /**
  * Arms (or, with null, disarms) the one button that waits on a second answer. It lapses by itself, so a
- * button is never left asking: Stop after `STOP_CONFIRM_MS`, the Accept questions after `MARK_ASK_MS` and `HOLD_ASK_MS`.
+ * button is never left asking: Stop after `STOP_CONFIRM_MS`, the question on a held PR after `HOLD_ASK_MS`.
  */
 export async function setPending($: EngineInterface, next: PendingButton | null): Promise<void> {
   pendingTimer?.cancel()
@@ -1532,10 +1541,10 @@ export async function setPending($: EngineInterface, next: PendingButton | null)
   await update($, pending, () => next)
 
   // The problem field waits for the user to type: it has no lapse.
-  if (next !== null && next.kind !== 'problem') {
-    const lapse = next.kind === 'stop' ? STOP_CONFIRM_MS : next.kind === 'hold' ? HOLD_ASK_MS : MARK_ASK_MS
-
-    pendingTimer = $.clock.after(lapse, () => void setPending($, null))
+  if (next?.kind === 'problem') {
+    await typeIn($, `problem-input-${next.pr}`)
+  } else if (next !== null) {
+    pendingTimer = $.clock.after(next.kind === 'stop' ? STOP_CONFIRM_MS : HOLD_ASK_MS, () => void setPending($, null))
   }
 }
 
@@ -1562,9 +1571,7 @@ const pendingKeys = (waiting: PendingButton): string[] =>
     ? [`stop-${waiting.pr}`]
     : waiting.kind === 'hold'
       ? [`hold-yes-${waiting.pr}`, `hold-no-${waiting.pr}`, `hold-yes-now-${waiting.pr}`, `hold-no-now-${waiting.pr}`]
-      : waiting.kind === 'problem'
-        ? [`problem-input-${waiting.pr}`, `problem-cancel-${waiting.pr}`]
-        : [`mark-yes-${waiting.pr}`, `mark-no-${waiting.pr}`]
+      : [`problem-input-${waiting.pr}`, `problem-cancel-${waiting.pr}`]
 
 /** Stop: the first press asks, a second one while it asks stops the PR's agent. */
 export async function pressStop($: EngineInterface, number: number): Promise<void> {
@@ -1587,17 +1594,6 @@ export async function pressStop($: EngineInterface, number: number): Promise<voi
 export async function sendProblem($: EngineInterface, number: number, text: string, prompt: string): Promise<void> {
   if (text.trim() !== '' && (await sendPanelPrompt($, number, prompt))) {
     await setPending($, null)
-  }
-}
-
-/** Yes or No to "Add mark?": either way the code review is accepted, Yes asks for the comment too. The accept is noted once its prompt is sent. */
-export async function answerMark($: EngineInterface, root: string, pr: PullRequest, isMarked: boolean): Promise<void> {
-  await setPending($, null)
-
-  const text = isMarked ? reviewAcceptedMarkedPrompt(pr) : reviewAcceptedPrompt(pr)
-
-  if (text !== null && (await sendPanelPrompt($, pr.number, text))) {
-    await recordAccept($, root, pr, 'review')
   }
 }
 
@@ -1734,8 +1730,10 @@ function acceptDoubt(view: PlanView, count: number): string | null {
 async function unsentQuestionsOf($: EngineInterface): Promise<{ root: string; open: Question[] }> {
   const data = await read($, snapshot)
   const root = data?.repoRoot ?? ''
+  // An approval gets its Yes or No in the panel, or in chat.
+  const questions = (data?.questionFiles ?? []).filter(question => question.approval === undefined)
 
-  return { root, open: unsentQuestions(data?.questionFiles ?? [], (await read($, questionsSent))[root] ?? []) }
+  return { root, open: unsentQuestions(questions, Object.keys(sentAnswersOf((await read($, questionsSent))[root]))) }
 }
 
 /** A click on a question of the panel opens the Questions pane at it. The press has to wait for this, as in `seeButton`. */
@@ -1782,42 +1780,56 @@ async function stepQuestion($: EngineInterface, stepId = nextQuestionId): Promis
   }
 }
 
+/** The questions the user can still answer, and which of them have an answer now, for Send. */
+export async function answersIn($: EngineInterface): Promise<{ root: string; open: Question[]; answers: Answered[] }> {
+  const { root, open } = await unsentQuestionsOf($)
+
+  return { root, open, answers: answeredQuestions(open, (await read($, questionPicks))[root] ?? {}, questionTexts[root] ?? {}) }
+}
+
 /**
- * Send: one prompt with the questions that have an answer (an option picked, text typed), as the user's own words. The ones
- * sent are marked so the panel stops asking them while their files wait for the orchestrator, and their answers leave. A
- * prompt that cannot be sent keeps everything. The pane closes when nothing is left to answer, else it shows what is.
+ * Send in the Questions pane: one prompt with the answers alone, sent as `sendBriefing` sends its own, so the panel's Send cannot
+ * send them once more while they are on their way. The pane closes when nothing is left to answer, else it shows what is.
  */
 async function sendAnswers($: EngineInterface): Promise<void> {
-  const { root, open } = await unsentQuestionsOf($)
-  const answered = answeredQuestions(open, (await read($, questionPicks))[root] ?? {}, questionTexts[root] ?? {})
-  const text = answersPrompt(answered)
+  const { root, open, answers } = await answersIn($)
+  const outgoing = { draft: NO_DRAFT, tests: [], questions: open, answers, accepts: [] }
+  const [text, consent] = [answersPrompt(answers), consentOf(outgoing)]
 
-  if (text === null) {
+  if (text === null || consent === null) {
     $.ui.toast('orch: answer a question first, by picking an option or typing text')
 
     return
   }
 
-  try {
-    await $.prompt.submit({ text, asUser: true })
-  } catch {
-    $.ui.toast('orch: could not send the answers')
+  await sendOut($, root, outgoing, { text, consent })
 
-    return
-  }
+  const [left] = open.filter(question => !answers.some(answer => answer.question.id === question.id))
 
-  const ids = answered.map(({ question }) => question.id)
-  const left = open.filter(question => !ids.includes(question.id))
-
-  questionTexts = { ...questionTexts, [root]: withoutIds(questionTexts[root] ?? {}, ids) }
-  await update($, questionsSent, current => ({ ...current, [root]: [...(current[root] ?? []), ...ids] }))
-  await update($, questionPicks, current => ({ ...current, [root]: withoutIds(current[root] ?? {}, ids) }))
-
-  if (left[0] === undefined) {
+  if (left === undefined) {
     await $.ui.close({ id: QUESTIONS_PANE })
   } else {
-    await update($, questionAt, () => left[0]?.id ?? null)
+    await update($, questionAt, () => left.id)
   }
+}
+
+/** Answer again, on a question whose answer stays on sent: it is open again, in the Questions pane. */
+export async function answerAgain($: EngineInterface, root: string, id: string): Promise<void> {
+  await update($, questionsSent, current => ({ ...current, [root]: withoutIds(sentAnswersOf(current[root]), [id]) }))
+  await showStatus($)
+  await openQuestions($, id)
+}
+
+/** Send in the panel, as pressed: what is still in the field goes along. */
+export async function pressSend($: EngineInterface, root: string, accepts: readonly TestAccept[]): Promise<void> {
+  await keepWords($, root)
+  await sendBriefing($, accepts)
+}
+
+/** Seen, with the news on screen. */
+export async function pressSeen($: EngineInterface, root: string, shown: readonly NewsItem[]): Promise<void> {
+  await markSeen($, root, shown)
+  await showStatus($)
 }
 
 /**
@@ -1861,8 +1873,7 @@ export async function sendBriefing($: EngineInterface, accepts: readonly TestAcc
     const named = accepts.filter(accept => !accept.pullRequests.every(pr => sending.includes(headKey(pr))))
     const sentAccepts = named.filter(accept => holding.includes(JSON.stringify(accept)))
     const leftOut = unsentOf(before).length - unsentOf(draft).length + named.length - sentAccepts.length
-    const { open } = await unsentQuestionsOf($)
-    const answers = answeredQuestions(open, (await read($, questionPicks))[root] ?? {}, questionTexts[root] ?? {})
+    const { answers } = await answersIn($)
     const outgoing = { draft, tests, questions: files.isRead.questions ? files.questions : (data.questionFiles ?? []), answers, accepts: sentAccepts }
     const [text, consent] = [briefingPrompt(outgoing), consentOf(outgoing)]
 
@@ -1874,15 +1885,21 @@ export async function sendBriefing($: EngineInterface, accepts: readonly TestAcc
       return
     }
 
-    const ids = answers.map(({ question }) => question.id)
-
-    await update($, questionsSent, current => ({ ...current, [root]: [...(current[root] ?? []), ...ids] }))
-    await update($, acceptsSending, current => ({ ...current, [root]: [...(current[root] ?? []), ...sentAccepts.flatMap(accept => accept.pullRequests.map(headKey))] }))
-    sendsUnderWay += 1
-    background(endSend($, root, $.prompt.submit({ text, asUser: true, consent }), { draft, accepts: sentAccepts, ids }))
+    await sendOut($, root, outgoing, { text, consent })
   } finally {
     isSendStarting = false
   }
+}
+
+/** Marks what goes out as on its way, and sends it; `endSend` follows it from there. */
+async function sendOut($: EngineInterface, root: string, { draft, answers, accepts: tests }: Outgoing, { text, consent }: { text: string; consent: string }): Promise<void> {
+  const ids = answers.map(({ question }) => question.id)
+
+  await update($, questionsSent, current => ({ ...current, [root]: { ...sentAnswersOf(current[root]), ...Object.fromEntries(ids.map(id => [id, 'sending' as const])) } }))
+  await update($, acceptsSending, current => ({ ...current, [root]: [...(current[root] ?? []), ...tests.flatMap(accept => accept.pullRequests.map(headKey))] }))
+  sendsUnderWay += 1
+  background(endSend($, root, $.prompt.submit({ text, asUser: true, consent }), { draft, accepts: tests, ids }))
+  await showStatus($)
 }
 
 /** The end of a Send: its items are on sent, with the accepts noted and the answers gone, or everything is collected again. */
@@ -1896,7 +1913,7 @@ async function endSend($: EngineInterface, root: string, sending: Promise<{ drop
     await changeDraft($, root, current => endSending(current, at, reactions.map(reactionKey)))
 
     if (drop !== undefined) {
-      await update($, questionsSent, current => ({ ...current, [root]: (current[root] ?? []).filter(id => !ids.includes(id)) }))
+      await update($, questionsSent, current => ({ ...current, [root]: withoutIds(sentAnswersOf(current[root]), ids) }))
       $.ui.toast(`orch: could not send it${drop === '' ? '' : ` (${drop})`}; everything is kept`)
 
       return
@@ -1904,6 +1921,12 @@ async function endSend($: EngineInterface, root: string, sending: Promise<{ drop
 
     questionTexts = { ...questionTexts, [root]: withoutIds(questionTexts[root] ?? {}, ids) }
     await update($, questionPicks, current => ({ ...current, [root]: withoutIds(current[root] ?? {}, ids) }))
+    // Only those still marked: a file the orchestrator moved meanwhile took its mark along.
+    await update($, questionsSent, current => {
+      const sent = sentAnswersOf(current[root])
+
+      return { ...current, [root]: { ...sent, ...Object.fromEntries(ids.filter(id => id in sent).map(id => [id, at ?? 0])) } }
+    })
 
     for (const pr of tests.flatMap(test => test.pullRequests)) {
       await recordAccept($, root, pr, 'tested')
@@ -1919,6 +1942,7 @@ async function endSend($: EngineInterface, root: string, sending: Promise<{ drop
 
     sendsUnderWay -= 1
     await update($, acceptsSending, current => ({ ...current, [root]: (current[root] ?? []).filter(key => !done.includes(key)) }))
+    await showStatus($)
   }
 }
 
@@ -1932,6 +1956,11 @@ export async function loadBriefing($: EngineInterface): Promise<void> {
     if (sendsUnderWay === 0) {
       await changeDraft($, root, draft => endSending(draft, null))
       await update($, acceptsSending, current => ({ ...current, [root]: [] }))
+      await update($, questionsSent, current => {
+        const sent = sentAnswersOf(current[root])
+
+        return { ...current, [root]: withoutIds(sent, Object.keys(sent).filter(id => sent[id] === 'sending')) }
+      })
     }
   }
 }
@@ -1964,6 +1993,7 @@ async function takeNews($: EngineInterface, agentId: string | undefined, input: 
   const now = await $.clock.now()
 
   await changeNews($, root, news => addNews(news, items, now))
+  await showStatus($)
 
   return { result: newsNotedText(items.length, (await $.ui.panes().catch(() => [])).some(pane => pane.id === PANE && pane.isShown)) }
 }
@@ -1990,7 +2020,7 @@ async function printed($: EngineInterface, what: 'briefing' | 'questions' | 'tes
   const pullRequests = data === null ? [] : openPullRequestsOf(data)
   // What went out with Send waits for the orchestrator, not for the user.
   const reacted = (await draftIn($, root)).collected.flatMap(({ reaction, sent }) => (reaction.kind === 'approval' && sent !== null ? [reaction.question] : []))
-  const questions = unsentQuestions(files.questions, [...((await read($, questionsSent))[root] ?? []), ...reacted])
+  const questions = unsentQuestions(files.questions, [...Object.keys(sentAnswersOf((await read($, questionsSent))[root])), ...reacted])
 
   // Each text starts with a title of its own: the engine writes the name of the plugin in front of the first line.
   if (what === 'questions') {
@@ -2043,7 +2073,7 @@ async function turnOn($: EngineInterface): Promise<void> {
   startTimers($)
   await $.ui.open({ id: PANE, title: PANE_TITLE })
   await loadBriefing($)
-  await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadUpNextFolded($), loadAccepts($), loadButtons($)])
+  await Promise.all([refresh($), refreshAgents($), loadCandidates($), loadAccepts($), loadButtons($)])
 
   if (!wasOn && root !== null) {
     await markPresent($, root)
@@ -2672,7 +2702,6 @@ export const register: Register = on => {
       startTimers($)
       background(refresh($))
       background(refreshAgents($))
-      void loadUpNextFolded($)
       void loadAccepts($)
       void loadButtons($)
       background(loadBriefing($))
@@ -3487,7 +3516,7 @@ export const register: Register = on => {
           ) : (
             <Input
               key={`text-${question.id}`}
-              label="Changes or extra wishes:"
+              label="Changes or extra wishes"
               placeholder={question.hint ?? 'Anything to change or add (optional)'}
               value={text}
               rows={3}
@@ -3565,6 +3594,8 @@ export const register: Register = on => {
 
   // The focus moving to a button other than the answers of the pending one (Tab, the arrows, a click) closes the question.
   on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    noteFocus(e.element)
+
     const waiting = await read($, pending)
 
     if (waiting !== null && !pendingKeys(waiting).includes(e.element ?? '')) {

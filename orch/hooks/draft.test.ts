@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { CaseResult, Draft, LiveTest, LiveTestCase, PullRequest, Question, Reaction } from '../types'
-import { acceptOf, allOk, briefingPrompt, collectedOn, consentOf, draftOf, endSending, MAX_CONSENT, NO_DRAFT, react, reactionKey, sendAgain, settled, startSending, takeBack, unsentOf } from './draft'
+import { acceptOf, allOk, briefingPrompt, collectedOn, consentOf, draftOf, endSending, MAX_CONSENT, NO_DRAFT, react, reactionKey, sendAgain, sendLabel, settled, startSending, takeBack, unsentOf } from './draft'
 import type { Sources } from './draft'
 
 const headOf = (digit: string): string => digit.repeat(40)
@@ -49,6 +49,13 @@ describe('collecting', () => {
     expect(reactionsOf(react(ok, caseReaction('c1')))).toEqual([YES])
     expect(reactionsOf(react(ok, YES))).toEqual([caseReaction('c1')])
     expect(reactionsOf(react(draftWith(REVIEW), { ...REVIEW, isMarked: true }))).toEqual([{ ...REVIEW, isMarked: true }])
+  })
+
+  test('two remarks about the same thing are both kept when they are on another line', () => {
+    const lines = (draft: Draft) => reactionsOf(draft).flatMap(reaction => (reaction.kind === 'remark' ? [reaction.line] : []))
+
+    expect(lines(draftWith(REMARK, { ...REMARK, line: 'Faster search' }))).toEqual(['passed its review', 'Faster search'])
+    expect(lines(draftWith(REMARK, { ...REMARK, text: 'never mind' }))).toEqual(['passed its review'])
   })
 
   test('words are kept when they are entered again, and taken back when they are emptied or by the button', () => {
@@ -150,6 +157,9 @@ describe('sending', () => {
     // The problem on an accepted case is not handled while the case still says accepted.
     expect(left(tests(caseOf('c1'), caseOf('c2', 'accepted')))).toEqual([c1, c2, yes, review, remark] as string[])
     expect(left({ questions: [], pullRequests: [], lines: [] })).toEqual([c1, c2] as string[])
+    // The orchestrator asks for the accept again, after it was sent.
+    expect(left({ againSeenAt: { 58: 6 } })).toEqual([c1, c2, yes, remark] as string[])
+    expect(left({ againSeenAt: { 58: 4, 21: 6 } })).toEqual([c1, c2, yes, review, remark] as string[])
     expect(settled(sent, sources({ tests: { tests: [{ ...BASKET, round: 3 }], broken: [] } })).changed).toEqual([])
   })
 
@@ -270,4 +280,16 @@ test('what the store held, without what is no reaction', () => {
   expect(draftOf(JSON.parse(JSON.stringify(both)))).toEqual(both)
   expect(draftOf({ collected: [null, { reaction: { kind: 'case' }, sent: null }, { reaction: YES, sent: 'soon' }, { reaction: { ...YES, isYes: 'no' }, sent: null }, { reaction: REVIEW, sent: null }], changed: [1, 'x'] })).toEqual({ collected: [{ reaction: REVIEW, sent: null }], changed: ['x'] })
   expect([undefined, null, 'x', {}].map(draftOf)).toEqual([NO_DRAFT, NO_DRAFT, NO_DRAFT, NO_DRAFT])
+})
+
+describe('the label of Send', () => {
+  const accept = (...numbers: number[]) => ({ title: 'Search', pullRequests: numbers.map(number => ({ number, headRefOid: headOf('a') })) })
+
+  test('names the PRs it accepts, and counts them when they do not fit', () => {
+    expect(sendLabel([], 40)).toBe('Send')
+    expect(sendLabel([accept(24)], 40)).toBe('Send and accept #24')
+    expect(sendLabel([accept(21, 22), accept(24)], 40)).toBe('Send and accept #21, #22, #24')
+    expect(sendLabel([accept(21, 22), accept(24)], 28)).toBe('Send and accept 3 PRs')
+    expect(sendLabel([accept(24)], 5)).toBe('Send and accept #24')
+  })
 })

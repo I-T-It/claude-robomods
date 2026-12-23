@@ -1,0 +1,727 @@
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Mounted } from 'claude-code/testing'
+import type { EngineInterface, On, RenderElement } from 'claude-code'
+
+import type { SavedButton } from '../types'
+import { keepFocus, noteFocus } from './panel'
+import { linesOf, titlesOf, under } from './test-lines'
+
+const ROOT = '/repo'
+const DIR = `${ROOT}/.ai/orchestrator`
+const HEAD_21 = 'a'.repeat(40)
+const HEAD_22 = 'b'.repeat(40)
+const HEAD_30 = 'c'.repeat(40)
+const HEAD_40 = 'd'.repeat(40)
+const OLD_40 = '4'.repeat(40)
+const MAIN = 'e'.repeat(40)
+
+const pr = (number: number, title: string, headRefOid: string, isDraft = true) => ({ number, title, url: `https://example.com/pull/${number}`, isDraft, headRefName: `b${number}`, baseRefName: 'main', headRefOid, reviewDecision: '' })
+const PRS = [pr(21, 'Messages in the basket', HEAD_21), pr(22, 'Loading in the basket', HEAD_22), pr(30, 'Faster search', HEAD_30, false), pr(40, 'Print a receipt', HEAD_40)]
+
+/** A case as written in a test file, its texts named after its id. */
+const caseText = (id: string, result?: string): string =>
+  ['', `## ${id} Title of ${id}`, 'pr: 21', ...(result === undefined ? [] : [`result: ${result}`]), `start: the page of ${id}`, `data: a book for ${id}`, '', `1. First step of ${id}.`, `2. Second step of ${id}.`, '', `See: what ${id} shows.`].join('\n')
+const testText = (title: string, prs: string, cases: string[], { round = 1, extra = [] as string[], summary = '' } = {}): string =>
+  ['---', `title: ${title}`, `prs: ${prs}`, `round: ${round}`, ...extra, '---', summary, ...cases].join('\n')
+const at = (number: number, head: string): string => `#${number}@${head.slice(0, 12)}`
+const GROUP_PRS = `${at(21, HEAD_21)}, ${at(22, HEAD_22)}`
+const BASKET = testText('The basket', GROUP_PRS, [caseText('c1'), caseText('c2', 'accepted 2026-12-20'), caseText('c3', 'retest the message stayed'), caseText('c4')], { summary: 'The basket speaks up.' })
+const RECEIPT = testText('A printed receipt', at(40, HEAD_40), [caseText('c1'), caseText('c2')])
+
+const STOP = ['---', 'label: The new stop commands', 'approve: merge the stop commands into main', '---', 'They were reviewed.'].join('\n')
+const LAUNCH = ['---', 'label: Put it online', 'approve: publish version 2', 'typed: true', '---', 'Nothing can undo it.'].join('\n')
+const TOTAL = ['---', 'label: Where the total goes', 'blocking: true', '---', 'The total can go in two places.', '', '- a) Above the list (recommended)', '- b) Below the list'].join('\n')
+
+const STATE_MD = ['## To do', '1. Look at #30 on a small screen', '', '## Up next', '- Discount codes', '', '## Only you', '- Renew the certificate', '', '## Saved for later', '- A dark theme'].join('\n')
+
+const file = (kind: 'tests' | 'questions', name: string): string => `${DIR}/${kind}/${name}.md`
+
+type Host = {
+  clock: ReturnType<typeof mock.clock>
+  files: Record<string, string>
+  stored: Record<string, any>
+  prompts: string[]
+  statuses: (string | undefined)[]
+  /** The commits on the test checkout that are not on main, newest first; its head is the first. */
+  commits: string[]
+}
+
+/** The engine beneath the plugin: a repo at /repo whose test checkout holds #22 on #21, unless `commits` says otherwise. */
+function host(on: On, extra: Partial<Host> = {}): Host {
+  const state: Host = {
+    clock: mock.clock(on, { now: new Date(2026, 11, 23, 14, 0).getTime() }),
+    files: { [`${DIR}/state.md`]: STATE_MD, [file('tests', 'basket')]: BASKET, [file('questions', 'q4-total')]: TOTAL, [file('questions', 'q5-stop')]: STOP },
+    stored: {},
+    prompts: [],
+    statuses: [],
+    commits: [HEAD_22, HEAD_21],
+    ...extra,
+  }
+
+  on('store.get', (_$, e) => ({ value: state.stored[e.key] }))
+  on('store.set', (_$, e) => {
+    state.stored[e.key] = JSON.parse(JSON.stringify(e.value))
+
+    return { value: undefined }
+  })
+  on('store.delete', (_$, e) => {
+    delete state.stored[e.key]
+
+    return { value: undefined }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.panes', () => ({ value: [{ id: 'orch', isShown: true }] }) as never)
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.focus', () => ({ value: {} }) as never)
+  on('ui.status', (_$, e) => {
+    state.statuses.push(e.text)
+
+    return { value: undefined }
+  })
+  on('command.list', () => ({ value: [] }))
+  on('session.cwd', () => ({ value: ROOT }))
+  on('env.get', () => ({ value: '/home/u' }) as never)
+  on('agent.list', () => ({ value: [{ id: 'a1', type: 'orch:worker', description: 'build the search', status: 'running' }] }) as never)
+  on('prompt.submit', (_$, e) => {
+    state.prompts.push(e.text)
+
+    return { text: e.text }
+  })
+  on('fs.exists', (_$, e) => ({ value: Object.keys(state.files).some(path => path === e.path || path.startsWith(`${e.path}/`)) }))
+  on('fs.list', (_$, e) => {
+    const names = Object.keys(state.files)
+      .filter(path => path.startsWith(`${e.path}/`))
+      .map(path => path.slice(String(e.path).length + 1))
+
+    if (names.length === 0) {
+      throw new Error('ENOENT')
+    }
+
+    return { value: names.filter(name => !name.includes('/')).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 1, isLink: false })) } as never
+  })
+  on('fs.read', (_$, e) => {
+    const text = state.files[String(e.path)]
+
+    if (text === undefined) {
+      throw new Error('ENOENT')
+    }
+
+    return { value: text }
+  })
+  on('process.run', (_$, e) => {
+    const command = [...e.argv].join(' ')
+    const done = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+
+    return e.argv[0] === 'gh'
+      ? done(JSON.stringify(PRS))
+      : command.includes('--git-common-dir')
+        ? done(`${ROOT}/.git\n`)
+        : command.includes('worktree')
+          ? done(`worktree ${ROOT}\nHEAD ${state.commits[0]}\ndetached\n`)
+          : command.includes('rev-list --ignore-missing')
+            ? done(`${state.commits.join('\n')}\n`)
+            : command.includes('for-each-ref')
+              ? done(`main ${MAIN}\norigin/main ${MAIN}\n`)
+              : done('')
+  })
+
+  return state
+}
+
+type Panel = Pick<Mounted, 'drawn' | 'find' | 'findAll' | 'press' | 'input' | 'redraw' | 'unmount'>
+type Surface = 'terminal' | 'desktop'
+
+const PROPS = { title: 'Orchestrator', isFocused: true, bodyColumns: 120, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
+
+/** The panel of a session that just turned the mode on, with what the command itself sends out of the way. */
+async function panel($: any, state: Host, surface: Surface = 'terminal', bodyColumns = 120): Promise<Panel> {
+  await $.command.run({ command: 'orch', args: '' } as never)
+  await state.clock.advance(1)
+  state.prompts = []
+
+  return $.ui.mount({ plugin: 'orch', surface, component: 'Pane', requestId: 'orch', props: { ...PROPS, bodyColumns } })
+}
+
+const news = ($: any, ...items: { about: string; text: string }[]) => $.tool.call({ tool: 'mcp__orch__news', tool_use_id: 'news-1', items } as never)
+const keysOf = async (ui: Panel): Promise<string[]> => (await ui.findAll({})).filter(({ type }) => type === 'Button' || type === 'Input').map(({ key }) => String(key))
+/** What the bottom of the panel says, and the button beside it. */
+const sendLine = async (ui: Panel): Promise<string | undefined> => (await linesOf(ui)).find(line => /(^| )\[ Send.*\]$/.test(line))
+const send = async (ui: Panel, state: Host): Promise<void> => {
+  await ui.press({ key: 'send' })
+  await state.clock.advance(1)
+}
+/** The lines of an item under a section, from its title up to the next one. */
+const itemLines = async (ui: Panel, section: string, title: string): Promise<string[]> => {
+  const lines = await under(ui, section)
+  const start = lines.findIndex(line => line.slice(2).startsWith(title))
+  const end = lines.findIndex((line, index) => index > start && /^[▾▸] /.test(line))
+
+  return start === -1 ? [] : lines.slice(start, end === -1 ? undefined : end)
+}
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  describe(`${surface}: the sections`, () => {
+    test('stand in their order, what the user needs open and the rest folded', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+      await news($, { about: '#30', text: 'passed its review' })
+
+      expect(await titlesOf(ui)).toEqual([
+        '▾ NEW since 14:00 (1) [ Seen ]',
+        '▾ LIVE TESTING The basket 3 of 4 to do',
+        '▾ FOR YOU (4)',
+        '▸ WORK 1 agent, 4 PRs',
+        '▸ UP NEXT (1)',
+        '▸ ONLY YOU (1)',
+        '▸ SAVED FOR LATER (1)',
+      ])
+      expect((await linesOf(ui)).slice(-2)).toEqual(['Write: <>', 'nothing to send yet [ Send ]'])
+      await ui.unmount()
+    })
+
+    test('each folds and unfolds, and stays so in the next session', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+      const folds = (await keysOf(ui)).filter(key => /^fold-[a-z]+$/.test(key))
+
+      expect(folds).toEqual(['fold-new', 'fold-live', 'fold-you', 'fold-work', 'fold-next', 'fold-only', 'fold-saved'])
+
+      for (const key of folds) {
+        await ui.press({ key })
+      }
+
+      expect((await titlesOf(ui)).map(title => title[0])).toEqual(['▸', '▸', '▸', '▾', '▾', '▾', '▾'])
+      expect(await under(ui, 'LIVE TESTING')).toEqual([])
+      expect(await under(ui, 'UP NEXT')).toEqual(['▸ 1. Discount codes remark'])
+      expect(state.stored[`folds:${ROOT}`]).toEqual({ new: true, live: true, you: true, work: false, next: false, only: false, saved: false })
+      await ui.unmount()
+
+      const again = await panel($, state, surface)
+
+      expect((await titlesOf(again)).map(title => title[0])).toEqual(['▸', '▸', '▸', '▾', '▾', '▾', '▾'])
+      await again.unmount()
+    })
+
+    test('every item in them folds to its one line, and unfolds', async ($, on) => {
+      const state = host(on, { stored: { [`folds:${ROOT}`]: { work: false, next: false, only: false, saved: false } } })
+      state.files[file('tests', 'receipt')] = RECEIPT
+      const ui = await panel($, state, surface)
+      await news($, { about: '#30', text: 'passed its review' })
+      const before = await linesOf(ui)
+      const items = (await keysOf(ui)).filter(key => /^fold-[a-z]+\//.test(key))
+      const markOf = async (key: string): Promise<string | undefined> => (await ui.find({ key }))?.text.trim()[0]
+
+      // The news, four cases, the four things for the user, the agent, the other test, and one in each of the three lists.
+      expect(items.length).toBe(14)
+
+      for (const key of items) {
+        const before = await markOf(key)
+
+        await ui.press({ key })
+        expect(await markOf(key), key).toBe(before === '▾' ? '▸' : '▾')
+        await ui.press({ key })
+      }
+
+      expect(await linesOf(ui)).toEqual(before)
+      await ui.unmount()
+    })
+  })
+
+  describe(`${surface}: the live test`, () => {
+    test('of a group shows every open case in full, the ones to test again first, and an accepted one folded at the end', async ($, on) => {
+      const ui = await panel($, host(on), surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual([
+        '#21 #22 [ Open ] [ All OK ]',
+        'The basket speaks up.',
+        '▾ c3 Title of c3 (again) [ OK ] [ Problem ]',
+        'test again: the message stayed',
+        'Start: the page of c3. Data: a book for c3.',
+        '1. First step of c3.',
+        '2. Second step of c3.',
+        'You should see: what c3 shows.',
+        '▾ c1 Title of c1 [ OK ] [ Problem ]',
+        'Start: the page of c1. Data: a book for c1.',
+        '1. First step of c1.',
+        '2. Second step of c1.',
+        'You should see: what c1 shows.',
+        '▾ c4 Title of c4 [ OK ] [ Problem ]',
+        'Start: the page of c4. Data: a book for c4.',
+        '1. First step of c4.',
+        '2. Second step of c4.',
+        'You should see: what c4 shows.',
+        '▸ c2 Title of c2 accepted 20 Dec',
+      ])
+      await ui.unmount()
+    })
+
+    test('of a single PR shows its cases in full too, and Open asks for that PR', async ($, on) => {
+      const state = host(on, { commits: [HEAD_40] })
+      state.files[file('tests', 'receipt')] = RECEIPT
+      const ui = await panel($, state, surface)
+
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING A printed receipt 2 of 2 to do')
+      expect(await itemLines(ui, 'LIVE TESTING', 'c2')).toEqual([
+        '▾ c2 Title of c2 [ OK ] [ Problem ]',
+        'Start: the page of c2. Data: a book for c2.',
+        '1. First step of c2.',
+        '2. Second step of c2.',
+        'You should see: what c2 shows.',
+      ])
+
+      await ui.press({ key: 'open-test' })
+      await state.clock.advance(1)
+
+      expect(state.prompts).toEqual([expect.stringContaining('PR #40:')])
+      await ui.unmount()
+    })
+
+    test('that waits for something says so, and has nothing to press', async ($, on) => {
+      const state = host(on)
+      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, [caseText('c1')], { extra: ['waits: the parcel service is down'] })
+      const ui = await panel($, state, surface)
+
+      expect((await under(ui, 'LIVE TESTING')).slice(0, 3)).toEqual(['#21 #22 [ Open ]', 'Waits: the parcel service is down', '▾ c1 Title of c1'])
+      expect((await keysOf(ui)).filter(key => /^(ok-|problem-|all-ok)/.test(key))).toEqual([])
+      await ui.unmount()
+    })
+
+    test('on a head that moved since says which PR has newer commits', async ($, on) => {
+      const state = host(on)
+      state.files[file('tests', 'basket')] = testText('The basket', `${at(21, HEAD_21)}, #40@${OLD_40.slice(0, 12)}`, [caseText('c1')])
+      state.commits = [OLD_40, HEAD_21]
+      const ui = await panel($, state, surface)
+
+      expect((await under(ui, 'LIVE TESTING'))[0]).toBe('#21 #40 has newer commits [ Open ] [ All OK ]')
+      await ui.unmount()
+    })
+  })
+
+  describe(`${surface}: with no test on the checkout`, () => {
+    test('it says where the checkout is, and offers the next test', async ($, on) => {
+      const state = host(on, { commits: [MAIN] })
+      state.files[file('tests', 'receipt')] = RECEIPT
+      const ui = await panel($, state, surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual(['Nothing to test now: the test checkout is on main.', 'Next: The basket [ Test this ]'])
+
+      await ui.press({ key: 'test-next' })
+      await state.clock.advance(1)
+
+      expect(state.prompts).toEqual([expect.stringContaining('Group "The basket": test the group')])
+      await ui.unmount()
+    })
+
+    test('a PR there whose cases were not written yet says so, and a file that is no test is named with what it lacks', async ($, on) => {
+      const state = host(on, { commits: [HEAD_40] })
+      state.files[file('tests', 'receipt')] = testText('A printed receipt', '', [])
+      const ui = await panel($, state, surface)
+      const lines = await under(ui, 'LIVE TESTING')
+
+      expect(lines.slice(0, 3)).toEqual(['PR #40 [ Open ]', 'Print a receipt', 'No cases written yet.'])
+      expect(lines[3]).toStartWith('receipt.md is no test yet, it lacks: ')
+      await ui.unmount()
+    })
+
+    test('a project that has its cases in state.md gets them from there, each with its own fold, and Accept and Problem found send at once', async ($, on) => {
+      const state = host(on, { commits: [HEAD_40] })
+      state.files = { [`${DIR}/state.md`]: ['## Testing now', '- #40: a receipt is printed', '  - Case 1, one book: buy a book', '  - Case 2, no paper: take the paper out (changed)'].join('\n') }
+      const ui = await panel($, state, surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual([
+        'PR #40 [ Open ] [ Accept ] [ Problem found ]',
+        'a receipt is printed',
+        '▾ Case 1, one book: buy a book',
+        '▾ Case 2, no paper: take the paper out changed',
+      ])
+
+      await ui.press({ key: 'accept-now-40' })
+      await state.clock.advance(1)
+
+      expect(state.prompts).toEqual([expect.stringContaining('PR #40: tested')])
+      expect((await under(ui, 'LIVE TESTING'))[0]).toBe('PR #40 [ Open ] accepted at ddddddd [ Problem found ]')
+      await ui.unmount()
+    })
+  })
+
+  describe(`${surface}: the answers on a test`, () => {
+    test('OK and Problem are marked and counted, the same press takes one back, and nothing is sent before Send', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'ok-c1' })
+
+      expect((await itemLines(ui, 'LIVE TESTING', 'c1'))[0]).toBe('▾ c1 Title of c1 ✓ [ OK ] [ Problem ]')
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING The basket 2 of 4 to do')
+      expect(await sendLine(ui)).toBe('1 answer ready [ Send ]')
+
+      await ui.press({ key: 'ok-c1' })
+
+      expect((await itemLines(ui, 'LIVE TESTING', 'c1'))[0]).toBe('▾ c1 Title of c1 [ OK ] [ Problem ]')
+      expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
+
+      await send(ui, state)
+
+      expect(state.prompts).toEqual([])
+      await ui.unmount()
+    })
+
+    test('Problem writes in the one field below, and what was seen stands under the case', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'problem-c1' })
+
+      expect(await linesOf(ui)).toContain('On c1: <>')
+
+      await ui.input({ key: 'words', text: 'The message stays.' })
+
+      expect((await itemLines(ui, 'LIVE TESTING', 'c1')).slice(0, 2)).toEqual(['▾ c1 Title of c1 ✗ [ OK ] [ Problem ]', 'You saw: The message stays.'])
+      expect(await linesOf(ui)).toContain('Write: <>')
+      expect(state.prompts).toEqual([])
+
+      await send(ui, state)
+
+      expect(state.prompts).toHaveLength(1)
+      expect(state.prompts[0]).toContain('The message stays.')
+      expect(await itemLines(ui, 'LIVE TESTING', 'c1')).toEqual(['▸ c1 Title of c1 sent 14:00'])
+      await ui.unmount()
+    })
+
+    test('words that were typed but not kept go along with Send', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'problem-c1' })
+      await ui.input({ key: 'words', text: 'The message stays.', kind: 'change' })
+      await send(ui, state)
+
+      expect(state.prompts).toHaveLength(1)
+      expect(state.prompts[0]).toContain('The message stays.')
+      await ui.unmount()
+    })
+
+    test('All OK answers what is left, Send names the PRs it accepts, and with one problem it accepts none', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'problem-c1' })
+      await ui.input({ key: 'words', text: 'The message stays.' })
+      await ui.press({ key: 'all-ok' })
+
+      expect(await sendLine(ui)).toBe('3 answers ready [ Send ]')
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING The basket 0 of 4 to do')
+
+      await ui.press({ key: 'ok-c1' })
+
+      expect(await sendLine(ui)).toBe('3 answers ready [ Send and accept #21, #22 ]')
+
+      await send(ui, state)
+
+      expect(state.prompts).toHaveLength(1)
+      expect(state.prompts[0]).toContain('#21')
+      expect((await under(ui, 'LIVE TESTING'))[0]).toBe('#21 #22 [ Open ] accepted')
+      expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
+      expect(state.stored[`accepts:${ROOT}`].map(({ pr, kind }: { pr: number; kind: string }) => [pr, kind])).toEqual([
+        [21, 'tested'],
+        [22, 'tested'],
+      ])
+      await ui.unmount()
+    })
+
+    test('a new round drops an answer that was not sent, says so at the case, and has the case open again', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'ok-c1' })
+      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, [caseText('c1', 'retest fixed again')], { round: 2 })
+      await state.clock.advance(60_000)
+
+      expect((await itemLines(ui, 'LIVE TESTING', 'c1')).slice(0, 3)).toEqual(['▾ c1 Title of c1 (again) [ OK ] [ Problem ]', 'Changed since your answer, which was dropped.', 'test again: fixed again'])
+      expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
+      await ui.unmount()
+    })
+  })
+
+  describe(`${surface}: what waits for the user`, () => {
+    test('an approval shows what Yes does, and Yes or No goes along with Send', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(['▾ q5 Approve: The new stop commands [ Yes ] [ No ]', 'Yes does: merge the stop commands into main', 'They were reviewed.', 'remark'])
+
+      await ui.press({ key: 'no-q5-stop' })
+      expect((await itemLines(ui, 'FOR YOU', 'q5'))[0]).toContain('✗ [ Yes ] [ No ]')
+      await ui.press({ key: 'yes-q5-stop' })
+      expect((await itemLines(ui, 'FOR YOU', 'q5'))[0]).toContain('✓ [ Yes ] [ No ]')
+      await send(ui, state)
+
+      expect(state.prompts).toHaveLength(1)
+      expect(state.prompts[0]).toContain('merge the stop commands into main')
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(['▸ q5 Approve: The new stop commands sent 14:00'])
+      expect(await titlesOf(ui)).toContain('▾ FOR YOU (3)')
+      await ui.unmount()
+    })
+
+    test('an answer picked in the Questions pane stands at the question, and goes out once, with the one Send', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'question-q4-total' })
+      const pane = await $.ui.mount({ plugin: 'orch', surface, component: 'Pane', requestId: 'orch-questions', props: { ...PROPS, title: 'Questions' } })
+      await pane.press({ key: 'option-q4-total-0' })
+      await ui.press({ key: 'ok-c1' })
+
+      expect((await itemLines(ui, 'FOR YOU', 'q4')).slice(0, 2)).toEqual(['▾ q4 Where the total goes blocks work ✓ [ Answer ]', 'Your answer: a) Above the list'])
+      expect(await sendLine(ui)).toBe('2 answers ready [ Send ]')
+
+      await ui.press({ key: 'send' })
+      await ui.press({ key: 'send' })
+      await state.clock.advance(1)
+
+      expect(state.prompts).toHaveLength(1)
+      expect(state.prompts[0]).toContain('a) Above the list')
+      expect((await itemLines(ui, 'FOR YOU', 'q4'))[0]).toBe('▸ q4 Where the total goes blocks work sent 14:00')
+      await pane.unmount()
+      await ui.unmount()
+    })
+
+    test('one that has to be typed says what to type and has no Yes', async ($, on) => {
+      const state = host(on)
+      state.files[file('questions', 'q6-online')] = LAUNCH
+      const ui = await panel($, state, surface)
+
+      expect((await itemLines(ui, 'FOR YOU', 'q6')).slice(0, 3)).toEqual(['▾ q6 Approve: Put it online [ No ]', 'Yes does: publish version 2', 'Type in chat: yes q6'])
+      expect(await keysOf(ui)).not.toContain('yes-q6-online')
+      await ui.unmount()
+    })
+
+    test('a sent item stays until it is handled, and Send again takes it along with the next Send', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'yes-q5-stop' })
+      await send(ui, state)
+      await ui.press({ key: 'fold-you/q5' })
+      await ui.press({ key: 'again-approval/q5-stop' })
+
+      expect(await sendLine(ui)).toBe('1 answer ready [ Send ]')
+      await send(ui, state)
+      expect(state.prompts).toHaveLength(2)
+
+      delete state.files[file('questions', 'q5-stop')]
+      await state.clock.advance(60_000)
+
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual([])
+      await ui.unmount()
+    })
+
+    test('a remark on anything goes along with Send', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'remark/To do/Look at #30 on a small screen' })
+      await ui.input({ key: 'words', text: 'It looks fine.' })
+
+      expect((await under(ui, 'FOR YOU')).at(-1)).toContain('It looks fine.')
+      await send(ui, state)
+      expect(state.prompts[0]).toContain('It looks fine.')
+      await ui.unmount()
+    })
+  })
+}
+
+describe('news', () => {
+  test('is on top, newest first, until Seen, which moves it to Earlier', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+
+    await news($, { about: '#30', text: 'passed its review' })
+    await state.clock.advance(60_000)
+    await news($, { about: '#40', text: 'is ready to test' })
+
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:01 #40 is ready to test remark', '▾ 14:00 #30 passed its review remark'])
+    expect(state.statuses.at(-1)).toBe('orch · 1 running · 4 for you · 2 new')
+
+    await ui.press({ key: 'seen' })
+
+    expect((await titlesOf(ui))[0]).toBe('▾ NEW nothing new')
+    expect(await under(ui, 'NEW')).toEqual(['▸ Earlier (2)'])
+    expect(state.statuses.at(-1)).toBe('orch · 1 running · 4 for you · 0 new')
+
+    await ui.press({ key: 'fold-new/Earlier' })
+
+    expect(await under(ui, 'NEW')).toHaveLength(3)
+    await ui.unmount()
+  })
+
+  test('that arrives while the user types leaves the field, its place and the words alone', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+    const typing = (keys: string[]) => keys.indexOf('words')
+
+    await ui.press({ key: 'problem-c1' })
+    await ui.input({ key: 'words', text: 'The mess', kind: 'change' })
+    const place = typing(await keysOf(ui))
+
+    await news($, { about: '#30', text: 'passed its review' })
+    await state.clock.advance(1)
+
+    expect(await under(ui, 'NEW')).toHaveLength(1)
+    expect(await linesOf(ui)).toContain('On c1: <The mess>')
+    expect(typing(await keysOf(ui))).toBe(place)
+    await ui.unmount()
+  })
+
+  test('that puts a row above the button with the focus gives the focus back to that button, and to no other', async () => {
+    const focused: string[] = []
+    const engine = { clock: { after: (_ms: number, run: () => void) => run() }, ui: { focus: async ({ key }: { key: string }) => void focused.push(key) } } as unknown as EngineInterface
+    const draw = (keys: string[], isFocused = true) => keepFocus(engine, { type: 'Box', props: {}, children: keys.map(key => ({ type: 'Button', props: { key }, children: [] })) } as unknown as RenderElement, isFocused)
+
+    noteFocus('ok-c1')
+    draw(['words', 'send', 'ok-c1', 'ok-c2'])
+    draw(['words', 'send', 'ok-c1', 'ok-c2', 'ok-c3'])
+
+    expect(focused).toEqual([])
+
+    draw(['words', 'send', 'seen', 'ok-c1', 'ok-c2'])
+
+    expect(focused).toEqual(['ok-c1'])
+
+    // The button is gone, or the keyboard is somewhere else: the focus is nobody's to give back.
+    draw(['words', 'send', 'seen', 'ok-c2'])
+    draw(['words', 'send', 'ok-c1'])
+    noteFocus('ok-c1')
+    draw(['words', 'send', 'seen', 'ok-c1'], false)
+
+    expect(focused).toEqual(['ok-c1'])
+    noteFocus(undefined)
+  })
+
+  test('that arrives while the user reads further down waits at the top, so that the text stays where it is', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+    const scrolled = (offset: number) => ui.redraw({ ...PROPS, scroll: { offset, bodyRows: 40 } } as never)
+
+    await news($, { about: '#30', text: 'passed its review' })
+    await linesOf(ui)
+    await scrolled(12)
+    await news($, { about: '#40', text: 'is ready to test' })
+
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 passed its review remark'])
+    expect((await linesOf(ui))[0]).toEndWith('1 more new, at the top')
+
+    await scrolled(0)
+
+    expect(await under(ui, 'NEW')).toHaveLength(2)
+    expect((await linesOf(ui))[0]).not.toContain('more new')
+    await ui.unmount()
+  })
+
+  test('a remark on a line that newer news replaced stays, and can be taken back', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+
+    await news($, { about: '#30', text: 'passed its review' })
+    await ui.press({ key: 'remark/#30/passed its review' })
+    await ui.input({ key: 'words', text: 'Which one?' })
+    await news($, { about: '#30', text: 'is merged' })
+
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 is merged remark', 'Your remark on #30: Which one? [ Take back ]'])
+
+    await ui.press({ key: (await keysOf(ui)).find(key => key.startsWith('back-')) ?? '' })
+
+    expect(await under(ui, 'NEW')).toHaveLength(1)
+    expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
+    await ui.unmount()
+  })
+})
+
+describe('a narrow terminal', () => {
+  const twenty = Array.from({ length: 20 }, (_, index) => `c${index + 1}`)
+
+  test('with twenty cases every button is drawn at 40, 60 and 100 columns, and Send always fits', async ($, on) => {
+    const state = host(on)
+    state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, twenty.map(id => caseText(id)))
+    const ui = await panel($, state)
+    const wide = await keysOf(ui)
+
+    await ui.press({ key: 'all-ok' })
+    expect(twenty.every(id => wide.includes(`ok-${id}`) && wide.includes(`problem-${id}`))).toBe(true)
+
+    for (const [columns, label] of [
+      [40, '[ Send and accept #21, #22 ]'],
+      [60, '[ Send and accept #21, #22 ]'],
+      [100, '[ Send and accept #21, #22 ]'],
+    ] as const) {
+      await ui.redraw({ ...PROPS, bodyColumns: columns } as never)
+
+      expect(await keysOf(ui), `${columns}`).toEqual(wide)
+      expect(await sendLine(ui)).toEndWith(label)
+    }
+
+    await ui.unmount()
+  })
+
+  test('what is ready to send is said whole, shorter, or not at all, but never cut off', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+
+    await ui.press({ key: 'all-ok' })
+
+    for (const [columns, line] of [
+      [60, '3 answers ready [ Send and accept #21, #22 ]'],
+      [40, '3 ready [ Send and accept #21, #22 ]'],
+      [34, '[ Send and accept #21, #22 ]'],
+    ] as const) {
+      await ui.redraw({ ...PROPS, bodyColumns: columns } as never)
+      expect(await sendLine(ui)).toBe(line)
+    }
+
+    await ui.unmount()
+  })
+
+  test('the buttons of a case go on a line of their own when its title would get no room', async ($, on) => {
+    const ui = await panel($, host(on), 'terminal', 40)
+
+    expect((await itemLines(ui, 'LIVE TESTING', 'c1')).slice(0, 2)).toEqual(['▾ c1 Title of c1', '[ OK ] [ Problem ]'])
+    await ui.unmount()
+  })
+})
+
+describe('the buttons the opener made', () => {
+  const button = (id: string, label: string, forCase: string): SavedButton => ({ id, label, about: `Does ${id}.`, case: forCase, on: './poke', off: null, effect: null, does: null, folder: '/home/u/test', commit: HEAD_22, isOnTried: true, triedAt: 1 })
+
+  test('sit in the case they are for, also when it has another place, and those of the whole test above the cases', async ($, on) => {
+    const buttons = [button('restart', 'Restart app', ''), button('slow', 'Slow line', 'c4'), button('mail', 'Mail server', 'Case 3')]
+    const ui = await panel($, host(on, { stored: { [`buttons:${ROOT}`]: { opener: 'opener1', buttons, closed: [], states: {} } } }))
+    const lines = await under(ui, 'LIVE TESTING')
+
+    expect(lines[2]).toBe('[ Restart app ] see not run yet')
+    expect(await itemLines(ui, 'LIVE TESTING', 'c4')).toContain('[ Slow line ] see not run yet')
+    expect(await itemLines(ui, 'LIVE TESTING', 'c3')).toContain('[ Mail server ] see not run yet')
+    expect(await itemLines(ui, 'LIVE TESTING', 'c1')).not.toContain('see')
+    await ui.unmount()
+  })
+})
+
+describe('the tests that are not on the checkout', () => {
+  test('are under Work with their progress and their cases, which can be read there but not answered', async ($, on) => {
+    const state = host(on, { stored: { [`folds:${ROOT}`]: { work: false, 'work/test receipt': false, 'work/c1': false } } })
+    state.files[file('tests', 'receipt')] = RECEIPT
+    const ui = await panel($, state)
+    const lines = await under(ui, 'WORK')
+
+    expect(lines).toContain('To test (1)')
+    expect(lines).toContain('▾ A printed receipt 2 of 2 to do [ Test this ]')
+    expect(lines).toContain('▾ c1 Title of c1')
+    expect(lines).toContain('1. First step of c1.')
+
+    await ui.press({ key: 'test-file-receipt' })
+    await state.clock.advance(1)
+
+    expect(state.prompts).toEqual([expect.stringContaining('PR #40:')])
+    await ui.unmount()
+  })
+})

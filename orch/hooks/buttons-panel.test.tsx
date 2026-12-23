@@ -4,6 +4,7 @@ import type { On } from 'claude-code'
 import type { ButtonSet, ButtonState, SavedButton } from '../types'
 import { buttonsToShow, KEPT_LINES, keptOutputOf, labelWidthOf, withInterrupted } from './buttons-panel'
 import { SAFE_TO_QUIT } from './stop'
+import { linesOf } from './test-lines'
 
 const ROOT = '/repo'
 const FOLDER = '/home/u/.cache/orch-opener/shop_12'
@@ -264,9 +265,9 @@ describe('what the panel shows', () => {
     test(`${surface}: a button sits under its case, the ones of the whole test on top, each with see and its status`, async ($, on) => {
       host(on, setOf([RESTART, SLOW, REFILL, MAIL]))
       const ui = await panel($, surface)
-      const drawn = nodesOf(await ui.drawn()).filter(node => (node.type === 'Text' && /^(You are testing|Case )/.test(textOf(node))) || keyOf(node).startsWith('press-') || keyOf(node).startsWith('open-'))
+      const drawn = nodesOf(await ui.drawn()).filter(node => (node.type === 'Text' && /^Case /.test(textOf(node))) || keyOf(node).startsWith('press-') || keyOf(node).startsWith('open-'))
 
-      expect(drawn.map(node => (node.type === 'Text' ? textOf(node).slice(0, 15) : keyOf(node)))).toEqual(['You are testing', 'press-restart', 'press-refill', 'Case 1, a late ', 'press-slow', 'Case 2, no mail', 'press-mail', 'open-13'])
+      expect(drawn.map(node => (node.type === 'Text' ? textOf(node).slice(0, 15) : keyOf(node)))).toEqual(['open-13', 'press-restart', 'press-refill', 'Case 1, a late ', 'press-slow', 'Case 2, no mail', 'press-mail'])
       expect(await rowsOf(ui)).toEqual([
         { id: 'restart', label: 'Restart app     ', width: 20, status: 'not run yet' },
         { id: 'refill', label: 'Fill data again ', width: 20, status: 'not run yet' },
@@ -315,7 +316,7 @@ describe('what the panel shows', () => {
     expect(await rowsOf(ui)).toHaveLength(2)
     state.head = 'd'.repeat(40)
     await state.clock.advance(60_000)
-    expect(await ui.find({ type: 'Text', text: /You are testing group/ })).toBeDefined()
+    expect((await linesOf(ui)).some(line => line.startsWith('▾ Case 1'))).toBe(true)
     expect(await rowsOf(ui)).toEqual([])
     await ui.unmount()
   })

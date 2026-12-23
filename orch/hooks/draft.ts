@@ -14,7 +14,7 @@ export const NO_DRAFT: Draft = { collected: [], changed: [] }
 
 const caseKey = (test: string, id: string): string => `case/${test}/${id}`
 
-/** Which item of the panel a reaction is on; an item has one reaction at most, next to a remark. */
+/** Which item of the panel a reaction is on; an item has one reaction at most, next to a remark. Two lines can be about the same thing, so a remark goes by its line too. */
 export function reactionKey(reaction: Reaction): string {
   switch (reaction.kind) {
     case 'case':
@@ -24,7 +24,7 @@ export function reactionKey(reaction: Reaction): string {
     case 'approval':
       return `approval/${reaction.question}`
     case 'remark':
-      return `remark/${reaction.about}`
+      return `remark/${reaction.about}/${reaction.line}`
   }
 }
 
@@ -81,6 +81,8 @@ export type Sources = {
   questions: readonly Question[] | null
   pullRequests: readonly PullRequest[] | null
   lines: readonly string[]
+  /** When each PR under "Accept again" was first seen there, by number. */
+  againSeenAt?: Readonly<Record<number, number>>
 }
 
 /** Whether the item of a `reactionKey` is still in the panel; what could not be read counts as there. A remark has no item of its own. */
@@ -113,15 +115,15 @@ function isOutdated(reaction: Reaction, { tests, questions, pullRequests }: Sour
   }
 }
 
-/** Whether the orchestrator handled a reaction that was sent, as far as the panel can see. */
-function isHandled(reaction: Reaction, { tests, lines }: Sources): boolean {
+/** Whether the orchestrator handled a reaction that was sent at `sentAt`, as far as the panel can see. */
+function isHandled(reaction: Reaction, sentAt: number, { tests, lines, againSeenAt = {} }: Sources): boolean {
   if (reaction.kind === 'case') {
     const item = tests?.tests.find(test => test.id === reaction.test)?.cases.find(({ id }) => id === reaction.case)
 
     return item !== undefined && (reaction.problem === null ? !isToTest(item) : item.result.kind === 'problem')
   }
 
-  return reaction.kind === 'remark' && !lines.includes(reaction.line)
+  return reaction.kind === 'remark' ? !lines.includes(reaction.line) : reaction.kind === 'review' && (againSeenAt[reaction.pr] ?? 0) > sentAt
 }
 
 /**
@@ -142,7 +144,7 @@ export function settled(draft: Draft, sources: Sources): Draft {
       continue
     } else if (isOutdated(item.reaction, sources)) {
       changed.push(...(item.sent === null && !changed.includes(key) ? [key] : []))
-    } else if (item.sent === null || !isHandled(item.reaction, sources)) {
+    } else if (item.sent === null || !isHandled(item.reaction, item.sent, sources)) {
       collected.push(item)
     }
   }
@@ -182,6 +184,14 @@ export function acceptOf(draft: Draft, test: LiveTest, pullRequests: readonly Pu
   const isNew = test.pullRequests.some(({ number }) => !accepted.includes(number))
 
   return test.waits === null && test.cases.every(isOk) && tested.length === test.pullRequests.length && isNew ? { title: test.title, pullRequests: tested } : null
+}
+
+/** The text on Send: the PRs it accepts by number, or only how many where `room` (in characters) is too small for that. */
+export function sendLabel(accepts: readonly TestAccept[], room: number): string {
+  const numbers = accepts.flatMap(({ pullRequests }) => pullRequests.map(pr => `#${pr.number}`))
+  const named = `Send and accept ${numbers.join(', ')}`
+
+  return numbers.length === 0 ? 'Send' : numbers.length === 1 || named.length <= room ? named : `Send and accept ${numbers.length} PRs`
 }
 
 /** What goes out with one Send: the draft, the tests and questions its reactions are on, the answers, and the tests it accepts (`acceptOf`). */

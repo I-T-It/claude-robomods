@@ -20,6 +20,7 @@ import {
   parseQuestions,
   parseSavedForLater,
   parseTestGroups,
+  parseTestingCases,
   parseToDo,
   parseUpNext,
   parseWorktrees,
@@ -665,10 +666,10 @@ describe('status', () => {
     expect(changedLabel(0)).toBe('changed just now')
     expect(changedLabel(-5000)).toBe('changed just now')
     expect(changedLabel(59_999)).toBe('changed just now')
-    expect(changedLabel(60_000)).toBe('changed 1m ago')
-    expect(changedLabel(59 * 60_000 + 59_000)).toBe('changed 59m ago')
-    expect(changedLabel(60 * 60_000)).toBe('changed 1h ago')
-    expect(changedLabel(150 * 60_000)).toBe('changed 2h ago')
+    expect(changedLabel(60_000)).toBe('changed 1 min ago')
+    expect(changedLabel(59 * 60_000 + 59_000)).toBe('changed 59 min ago')
+    expect(changedLabel(60 * 60_000)).toBe('changed 1 h ago')
+    expect(changedLabel(150 * 60_000)).toBe('changed 2 h ago')
   })
 })
 
@@ -865,6 +866,21 @@ const GROUPS_MD = [
   '## To do',
   '1. Test the group Deck loading',
 ].join('\n')
+
+describe('the cases of the testing line', () => {
+  test('are the bullets nested under it, those of the groups left out', () => {
+    const line = ['## Testing now', '- #12: the basket keeps its items', '  - Case 1, an order: the shop; data: none', '  - Case 2, a **late** payment: the shop (changed)', '### Group: Search', 'PRs: #13@aaaa', '- #13: search', '  - Case 3, a word: search', '## To do', '- Something', '  - with a detail'].join('\n')
+
+    expect(parseTestingCases(line)).toEqual([
+      { text: 'Case 1, an order: the shop; data: none', isChanged: false },
+      { text: 'Case 2, a late payment: the shop', isChanged: true },
+    ])
+  })
+
+  test('are none without nested bullets, a line or the heading', () => {
+    expect(['', '## Testing now\n- #12: the basket', '## Testing now\n### Group: Search\nPRs: #13@aaaa\n- #13: search\n  - Case 3, a word: search', '- #12: x\n  - Case 1'].map(parseTestingCases)).toEqual([[], [], [], []])
+  })
+})
 
 describe('test groups', () => {
   test('each Group heading under Testing now is a group: its title, its PRs with the head the combination holds, its features with their cases', () => {

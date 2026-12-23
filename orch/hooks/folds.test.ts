@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { foldKey, foldsOf, isFolded, isFoldedAtFirst, keptFolds, toggleFold } from './folds'
+import type { NewsItem, PullRequest, Snapshot } from '../types'
+import { itemsAtFirst } from './briefing-actions'
+import { foldKey, foldsOf, isFolded, isFoldedAtFirst, keptFolds, newsName, toggleFold } from './folds'
 
 const C19 = foldKey('live', 'c19')
 const NEXT = foldKey('next')
@@ -41,6 +43,44 @@ describe('folds', () => {
 
     expect(accepted).toEqual({})
     expect(isFolded(accepted, C19, false)).toBe(false)
+  })
+
+  test('every item the panel can have is known, with how it starts', () => {
+    const pr = (number: number): PullRequest => ({ number, title: `Change ${number}`, url: '', isDraft: true, headRefName: `b${number}`, baseRefName: 'main', headRefOid: 'a', reviewDecision: '' })
+    const caseOf = (id: string, kind: 'todo' | 'accepted') => ({ id, title: id, pr: 12, start: null, data: null, result: kind === 'todo' ? { kind } : { kind, on: '' }, steps: '', see: '' })
+    const item: NewsItem = { about: '#12', text: 'passed', urgent: null, at: 5 }
+    const data = {
+      repoRoot: '/repo',
+      pullRequests: [pr(12)],
+      testCheckout: { branch: null, head: 'a', isOnMain: false, pullRequest: pr(30) },
+      worktrees: [{ path: '/w/one', branch: 'one', head: 'a' }],
+      questionFiles: [{ id: 'q204-stop', label: 'Stop', pr: null, issue: null, hint: null, isBlocking: false, explanation: '', options: [] }],
+      questions: ['An old question'],
+      todo: ['Look'],
+      tests: [{ id: 'search', title: 'Search', pullRequests: [], round: 1, waits: null, summary: '', cases: [caseOf('c1', 'todo'), caseOf('c2', 'accepted')] }],
+      liveTest: 'search',
+      testGroups: [{ title: 'Basket', pullRequests: [], features: [{ text: '#12: x', isChanged: false, cases: [{ text: 'Case 1, old', isChanged: false }] }] }],
+      testingCases: [{ text: 'Case 9, alone', isChanged: false }],
+      upNext: ['Later'],
+      onlyYou: ['Renew it'],
+      savedForLater: ['Dark mode'],
+    } as unknown as Snapshot
+    const agents = [{ id: 'a1', type: 'worker', description: 'build', status: 'running' }]
+    const candidates = [{ hash: 'h1', excerpt: 'x', count: 3, agentTypes: [] }]
+    const items = itemsAtFirst({ data, news: { fresh: [item], earlier: [{ ...item, about: 'q1', seenAt: 6 }] }, agents, candidates })
+
+    expect(Object.keys(items).filter(key => !items[key]).sort()).toEqual(
+      [`new/${newsName(item)}`, 'live/c1', 'live/Case 1, old', 'live/Case 9, alone', 'you/q204', 'you/#12', 'you/#30', 'you/An old question', 'you/Look'].sort(),
+    )
+    expect(Object.keys(items).filter(key => items[key]).sort()).toEqual(
+      [`earlier/${newsName({ ...item, about: 'q1' })}`, 'live/c2', 'work/a1', 'work/#12', 'work/#30', 'work/test search', 'work/c1', 'work/c2', 'work/group Basket', 'work/one', 'candidates/h1', 'next/Later', 'only/Renew it', 'saved/Dark mode'].sort(),
+    )
+  })
+
+  test('newer news about the same thing is another item, so that it is not hidden by the fold of the older one', () => {
+    const item: NewsItem = { about: '#12', text: 'passed', urgent: null, at: 5 }
+
+    expect(newsName(item)).not.toBe(newsName({ ...item, at: 6 }))
   })
 
   test('what the store held, without what is no fold', () => {

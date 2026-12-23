@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# Tests of bin/orch-app against real processes (sleeps) in a real git repo with two agent worktrees.
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+APP_BIN="$ORCH_BIN/orch-app"
+export CLAUDE_CODE_SESSION_ID=this-session
+
+# The repo root and two agent worktrees, $WT and $OTHER_WT; the records of orch-app stay in the sandbox.
+fixture() {
+  make_repo
+  export XDG_CACHE_HOME="$SANDBOX/cache"
+  ROOT="$SANDBOX/repo"
+  WT="$ROOT/.claude/worktrees/agent-a1"
+  OTHER_WT="$ROOT/.claude/worktrees/agent-a2"
+  git -C "$ROOT" worktree add -q --detach "$WT" main
+  git -C "$ROOT" worktree add -q --detach "$OTHER_WT" main
+  PIDS=()
+}
+
+# start_app <dir> [<command...>]: what an agent does there; sets $PID and $LOG.
+start_app() {
+  local dir="$1"
+  shift
+  (($#)) || set -- sleep 300
+  run_in "$dir" "$APP_BIN" start "$@"
+  PID="$(sed -n 's/^started \([0-9]*\), log .*/\1/p' <<<"$OUT")"
+  LOG="$(sed -n 's/^started [0-9]*, log //p' <<<"$OUT")"
+  [[ -n "$PID" ]] || { fail "orch-app start $* gave no PID"; return; }
+  PIDS+=("$PID")
+}
+
+# start_other <dir> [<command...>]: something that carries this session's id but did not go through orch-app; sets $PID.
+start_other() {
+  local dir="$1"
+  shift
+  (($#)) || set -- sleep 300
+  (cd "$dir" && exec setsid "$@") >/dev/null 2>&1 &
+  PID=$!
+  PIDS+=("$PID")
+  until_runs "$PID" "$1"
+}
+
+until_runs() { # <pid> <start of its command>
+  for _ in {1..100}; do [[ "$(command_of "$1")" == "$2"* ]] && return; sleep 0.05; done
+}
+command_of() { tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline"; }
+
+# child_of <pid> <pattern>: the process below it whose command matches; waits for it.
+child_of() {
+  local pid
+  for _ in {1..100}; do
+    for pid in $(pgrep -f "$2"); do
+      [[ "$pid" != "$1" && " $(ancestors_of "$pid") " == *" $1 "* ]] && { echo "$pid"; return; }
+    done
+    sleep 0.05
+  done
+}
+ancestors_of() {
+  local pid="$1"
+  while pid="$(ps -o ppid= -p "$pid" | tr -d ' ')" && [[ -n "$pid" && "$pid" != 0 ]]; do printf '%s ' "$pid"; done
+}
+
+stop_all() {
+  local pid
+  for pid in "${PIDS[@]}"; do kill -- "-$pid" "$pid" 2>/dev/null; done
+}
+
+runs() { [[ "$(ps -o stat= -p "$1" 2>/dev/null)" == [!Z]* ]]; }
+assert_runs() { runs "$1" || fail "$2: $1 was ended"; }
+assert_ended() { ! runs "$1" || fail "$2: $1 still runs"; }
+assert_left() { grep -q "^left $1: .*$2" <<<"$OUT" || fail "$3: no 'left $1: … $2'"; }
+
+starts_an_app_detached() {
+  fixture
+  mkdir "$WT/app"
+  start_app "$WT/app" bash -c 'pwd; echo ready; exec sleep 300'
+  assert_status 0 'start'
+  assert_runs "$PID" 'it runs on after orch-app'
+  [[ "$(ps -o sid= -p "$PID" | tr -d ' ')" == "$PID" ]] || fail 'it has no session of its own'
+  until_runs "$PID" 'sleep 300'
+  [[ "$(<"$LOG")" == "$WT/app"$'\n'ready ]] || fail "the log holds '$(<"$LOG")'"
+  run_in "$ROOT" "$APP_BIN" list
+  assert_status 0 'list'
+  assert_out "$PID"$'\t'"$WT"$'\t''sleep 300' 'the app is listed with its worktree'
+  stop_all
+}
+
+a_command_that_does_not_start_is_an_error() {
+  fixture
+  run_in "$WT" "$APP_BIN" start no-such-command
+  assert_status 2 'a command that is not there'
+  run_in "$WT" "$APP_BIN" start bash -c 'echo port taken; exit 3'
+  assert_status 1 'a command that ends at once'
+  assert_out 'log ' 'names the log'
+  run_in "$ROOT" "$APP_BIN" list
+  assert_no_out "$WT" 'neither is listed'
+}
+
+ends_the_app_with_all_it_started() {
+  fixture
+  start_app "$WT" bash -c 'bash -c "sleep 301; :" & setsid sleep 302 & bash -c "sleep 311 &"; wait'; local app="$PID"
+  local child other_session orphan
+  child="$(child_of "$app" '^sleep 301$')"
+  other_session="$(child_of "$app" '^sleep 302$')"
+  orphan="$(pgrep -s "$app" -fx 'sleep 311')"
+  [[ -n "$child" && -n "$other_session" && -n "$orphan" ]] || fail 'the fixture did not come up'
+  start_app "$WT"; local second="$PID"
+  start_app "$OTHER_WT"; local other_agent="$PID"
+  start_app "$ROOT"; local clicker="$PID"
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'everything of the worktree ended'
+  assert_ended "$app" 'the app'
+  assert_ended "$child" 'a child of a child'
+  assert_ended "$other_session" 'a child in a session of its own'
+  assert_ended "$orphan" 'a process whose parent is gone'
+  assert_ended "$second" 'the second app of the worktree'
+  assert_out "ended $app: " 'says what it ended'
+  assert_runs "$other_agent" "another agent's app"
+  assert_runs "$clicker" 'an app from the test checkout'
+
+  run_in "$ROOT" "$APP_BIN" stop "$clicker"
+  assert_status 0 'an app by its PID'
+  assert_ended "$clicker" 'the app from the test checkout'
+  assert_runs "$other_agent" "still another agent's app"
+  run_in "$ROOT" "$APP_BIN" stop "$WT" "$clicker"
+  assert_status 0 'nothing runs any more'
+  assert_out 'nothing runs' 'says so'
+  stop_all
+}
+
+a_worktree_that_went_with_its_agent_still_counts() {
+  fixture
+  start_app "$WT"
+  git -C "$ROOT" worktree remove --force "$WT"
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'a removed worktree'
+  assert_ended "$PID" 'its app'
+  stop_all
+}
+
+one_bad_argument_ends_nothing() {
+  fixture
+  mkdir "$WT/app" "$SANDBOX/plain"
+  start_app "$WT"; local app="$PID"
+  start_app "$ROOT"; local clicker="$PID"
+  start_other "$ROOT"; local users="$PID"
+  local bad
+  for bad in '' . .. / // /home '.claude/worktrees/agent-a1' "$ROOT" "$ROOT/" "$WT/../../.." "$SANDBOX/nonexist/.." \
+    "$SANDBOX/nonexist" "$ROOT/.claude/worktrees" "$ROOT/.claude/worktrees/nonexist" "$ROOT/.claude/worktrees/agent-" \
+    "$SANDBOX/plain" "$SANDBOX/plain/.claude/worktrees/agent-a9" "$WT/app" "$WT/../agent-a1" "$users" "$$" 0 -1 1 4194304; do
+    for order in after before; do
+      if [[ "$order" == after ]]; then run_in "$ROOT" "$APP_BIN" stop "$WT" "$clicker" "$bad"; else run_in "$ROOT" "$APP_BIN" stop "$bad" "$WT"; fi
+      assert_status 2 "'$bad' $order a good argument"
+      [[ "$(wc -l <<<"$OUT")" == 1 && "$OUT" == orch-app:* ]] || fail "'$bad' $order a good argument: it lists something"
+      assert_runs "$app" "'$bad' $order a good argument"
+      assert_runs "$clicker" "'$bad' $order a good argument"
+      assert_runs "$users" "'$bad' $order a good argument"
+    done
+  done
+  stop_all
+}
+
+what_was_not_started_through_it_is_only_named() {
+  fixture
+  mkdir "$WT/app"
+  start_other "$WT/app"; local unclear="$PID"
+  start_other "$ROOT"; local app_open="$PID"
+  start_other "$WT" env -u CLAUDE_CODE_SESSION_ID sleep 300; local users="$PID"
+  start_app "$WT"; local app="$PID"
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_ended "$app" 'the app of the agent'
+  assert_runs "$unclear" 'something in the worktree nobody recorded'
+  assert_left "$unclear" 'nothing proves' 'it is named for the handover'
+  assert_runs "$app_open" 'the app opened for the user'
+  assert_no_out "$app_open" 'the app opened for the user'
+  assert_runs "$users" 'what the user runs in the worktree'
+  assert_no_out "$users" 'what the user runs in the worktree'
+  stop_all
+}
+
+what_does_not_end_or_lost_its_app_is_named() {
+  fixture
+  start_app "$WT" bash -c 'trap "" TERM; echo set; while :; do sleep 0.2; done'; local stubborn="$PID"
+  start_app "$WT" bash -c 'sleep 310 & sleep 1'; local ended="$PID"
+  local orphan; orphan="$(child_of "$ended" '^sleep 310$')"
+  for _ in {1..100}; do runs "$ended" || break; sleep 0.05; done
+  run_in "$ROOT" env ORCH_APP_END_SECONDS=1 "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_runs "$stubborn" 'an app that ignores SIGTERM'
+  assert_left "$stubborn" 'SIGTERM' 'says why'
+  assert_runs "$orphan" 'what is left of an app that ended by itself'
+  assert_left "$orphan" 'nothing proves' 'says why'
+  run_in "$ROOT" "$APP_BIN" stop "$ended"
+  assert_status 1 'by the PID of the app that ended'
+  assert_left "$orphan" 'nothing proves' 'by the PID of the app that ended'
+  kill -9 "$stubborn"
+  stop_all
+}
+
+another_sessions_app_is_out_of_reach() {
+  fixture
+  export CLAUDE_CODE_SESSION_ID=another-session
+  start_app "$WT"
+  export CLAUDE_CODE_SESSION_ID=this-session
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'the worktree of an agent of another session'
+  assert_runs "$PID" 'by its worktree'
+  run_in "$ROOT" "$APP_BIN" stop "$PID"
+  assert_status 2 'the PID of another session'
+  assert_runs "$PID" 'by its PID'
+  stop_all
+}
+
+an_app_the_user_may_work_in_is_left() {
+  fixture
+  # A terminal opened from the app, a file manager with an editor opened from it, and a file manager on its own.
+  start_app "$WT" bash -c 'script -qfc "sleep 303" /dev/null >/dev/null; :'; local with_terminal="$PID"
+  local shell; shell="$(child_of "$with_terminal" '^sleep 303$')"
+  cp "$(command -v bash)" "$SANDBOX/dolphin"
+  start_app "$WT" bash -c "'$SANDBOX/dolphin' -c 'sleep 304; :'; :"; local with_files="$PID"
+  local editor; editor="$(child_of "$with_files" '^sleep 304$')"
+  start_app "$WT" "$SANDBOX/dolphin" -c 'sleep 305; :'; local files="$PID"
+  [[ -n "$shell" && -n "$editor" ]] || fail 'the fixture did not come up'
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_runs "$with_terminal" 'the app with a terminal'
+  assert_runs "$shell" 'the shell in it'
+  assert_left "$with_terminal" 'terminal' 'says why'
+  assert_runs "$with_files" 'the app with a file manager'
+  assert_runs "$editor" 'the editor opened from it'
+  assert_left "$with_files" 'file manager' 'says why'
+  assert_runs "$files" 'a file manager'
+  assert_no_out 'ended ' 'nothing was ended'
+  kill "$shell" "$editor" 2>/dev/null
+  stop_all
+}
+
+an_app_with_a_desktop_app_of_its_own_is_left() {
+  # The desktop starts what the user opens in a scope of its own; without a user systemd there is none to test.
+  systemd-run --user --scope -q true 2>/dev/null || return 0
+  fixture
+  start_app "$WT" bash -c 'systemd-run --user --scope -q sleep 306; :'; local app="$PID"
+  local opened; opened="$(child_of "$app" '^sleep 306$|^/.*sleep 306$')"
+  [[ -n "$opened" ]] || fail 'the fixture did not come up'
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_runs "$app" 'the app'
+  assert_runs "$opened" 'the desktop app opened from it'
+  assert_left "$app" 'desktop' 'says why'
+  kill "$opened" 2>/dev/null
+  stop_all
+}
+
+never_ends_what_it_runs_in() {
+  fixture
+  # A session can be started from an app: then the app is above orch-app itself.
+  start_app "$WT" bash -c '"$1" stop "$$" >"$2/out" 2>&1; echo "$?" >"$2/status"; exec sleep 307' _ "$APP_BIN" "$SANDBOX"
+  for _ in {1..200}; do [[ -s "$SANDBOX/status" ]] && break; sleep 0.05; done
+  OUT="$(cat "$SANDBOX/out")" STATUS="$(cat "$SANDBOX/status")"
+  assert_status 1 'something was left'
+  assert_left "$PID" 'this session' 'says why'
+  assert_runs "$PID" 'the app around the session'
+  stop_all
+}
+
+another_process_with_the_same_pid_is_left() {
+  fixture
+  start_app "$WT"; local record; record="$(find "$XDG_CACHE_HOME" -type f -name "$PID")"
+  [[ -f "$record" ]] || { fail 'no record of the app'; stop_all; return; }
+  # As if the app ended and its PID went to a process that started later.
+  sed -i '1s/[0-9]*$/12345/' "$record"
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_runs "$PID" 'by its worktree'
+  assert_no_out "ended $PID" 'by its worktree'
+  run_in "$ROOT" "$APP_BIN" stop "$PID"
+  assert_runs "$PID" 'by its PID'
+  run_in "$ROOT" "$APP_BIN" list
+  assert_no_out "$PID"$'\t' 'nor is it listed'
+  stop_all
+}
+
+a_command_line_cannot_forge_a_line() {
+  fixture
+  start_other "$ROOT"; local users="$PID"
+  local forged=$'\n'"ended $users: x"$'\n'"left $users: x"$'\n'"$users"$'\t'"$WT"$'\t''x\r\033[2J'
+  start_app "$WT" bash -c "sleep 308; : $forged"; local app="$PID"
+  start_other "$WT" bash -c "sleep 309; : $forged"; local unclear="$PID"
+  run_in "$ROOT" "$APP_BIN" list
+  [[ "$(wc -l <<<"$OUT")" == 1 && "$OUT" == "$app"$'\t'* ]] || fail 'list: more than the one line of the app'
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  ! grep -vE "^(ended ($app|[0-9]+)|left $unclear|left [0-9]+): " <<<"$OUT" || fail 'stop: a line that is no entry'
+  ! grep -qE "^(ended|left) $users:" <<<"$OUT" || fail 'stop: a forged entry'
+  ! grep -q '[[:cntrl:]]' <<<"$OUT" || fail 'stop: control characters'
+  assert_ended "$app" 'the app'
+  assert_runs "$users" 'the process it names'
+  stop_all
+}
+
+usage_errors() {
+  fixture
+  run_in "$ROOT" "$APP_BIN"
+  assert_status 2 'no arguments'
+  run_in "$ROOT" "$APP_BIN" stop
+  assert_status 2 'stop without a target'
+  run_in "$ROOT" "$APP_BIN" start
+  assert_status 2 'start without a command'
+  run_in "$ROOT" "$APP_BIN" end "$WT"
+  assert_status 2 'an unknown verb'
+  local id
+  for id in '' .. a/b; do
+    run_in "$ROOT" env CLAUDE_CODE_SESSION_ID="$id" "$APP_BIN" list
+    assert_status 2 "session id '$id'"
+    assert_out 'CLAUDE_CODE_SESSION_ID' 'says what is missing'
+  done
+  run_in "$ROOT" "$APP_BIN" --help
+  assert_status 0 '--help'
+  assert_out 'orch-app stop <worktree|pid>...' 'usage text'
+}
+
+test_case 'start runs a command detached, with a record and a log' starts_an_app_detached
+test_case 'a command that does not start, or ends at once, is an error' a_command_that_does_not_start_is_an_error
+test_case 'stop ends the apps of a worktree or a PID with all they started, and no other agent'"'"'s' ends_the_app_with_all_it_started
+test_case 'a worktree that was removed with its agent still counts' a_worktree_that_went_with_its_agent_still_counts
+test_case 'one bad argument: exit 2, nothing ended and nothing listed' one_bad_argument_ends_nothing
+test_case 'what was not started through orch-app is named, never ended' what_was_not_started_through_it_is_only_named
+test_case 'what ignores SIGTERM, or outlived its app, is named' what_does_not_end_or_lost_its_app_is_named
+test_case 'the app of another session is out of reach' another_sessions_app_is_out_of_reach
+test_case 'an app with a terminal or a file manager in it is left whole' an_app_the_user_may_work_in_is_left
+test_case 'an app the user opened a desktop app from is left whole' an_app_with_a_desktop_app_of_its_own_is_left
+test_case 'the app this session itself runs in is left' never_ends_what_it_runs_in
+test_case 'a later process with the PID of an app is left' another_process_with_the_same_pid_is_left
+test_case 'a command line cannot forge a line of the output' a_command_line_cannot_forge_a_line
+test_case 'usage errors exit 2' usage_errors
+finish

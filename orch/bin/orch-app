@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# orch-app: starts an app or server for an agent and records it, so that it can be ended later and nothing else with it.
+#
+#   orch-app start <command> [<arg>...]   runs it here, detached: prints its PID and its log file
+#   orch-app list                         the recorded apps of this session that still run: PID, folder and command
+#   orch-app stop <worktree|pid>...       ends the apps recorded in those agent worktrees, or with those PIDs
+#
+# Only what `start` recorded is ever ended: its process, while it is still the same one, with what runs below it or in its
+# session. An app stays whole when the user may work in it (a terminal, a file manager or a desktop app of its own runs in
+# it), or when this session runs in it. `stop` prints a line for each process: "ended <pid>: <command>", or
+# "left <pid>: <why>: <command>", also for what else this session has running in those worktrees.
+#
+# An app gets SIGTERM and 10 seconds (ORCH_APP_END_SECONDS changes that) to end.
+#
+# Exit 0: all of it ended, or nothing runs. 1: `start`: it ended at once; `stop`: something was left. 2: usage, or an
+# argument that is no agent's worktree or no recorded PID: then nothing was ended.
+set -uo pipefail
+
+FILE_MANAGERS=' dolphin konqueror krusader nautilus nemo caja thunar pcmanfm pcmanfm-qt doublecmd spacefm '
+END_SECONDS="${ORCH_APP_END_SECONDS:-10}"
+
+usage() { sed -n '2,/^set /p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
+die() { printf 'orch-app: %s\n' "$*" >&2; exit 2; }
+
+# read_stat <pid>: sets PARENT, SESSION, TERMINAL and STARTED; fails when it is gone. Its name, in the brackets, can hold anything.
+read_stat() {
+  local stat='' fields
+  { IFS= read -rd '' stat <"/proc/$1/stat"; } 2>/dev/null
+  read -ra fields <<<"${stat##*) }"
+  [[ "${fields[0]:-Z}" != [ZX] ]] || return 1
+  PARENT="${fields[1]}" SESSION="${fields[3]}" TERMINAL="${fields[4]}" STARTED="${fields[19]}"
+}
+is_same() { read_stat "$1" && [[ "$STARTED" == "$2" ]]; } # <pid> <start time>
+
+# One line, whatever the process put in its command line.
+command_of() { { tr '\0' ' ' <"/proc/$1/cmdline" | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-160 | sed 's/ *$//'; } 2>/dev/null; }
+
+# read_record <pid>: sets FOLDER and STARTED of the app `start` recorded under that PID; fails when that app is gone.
+read_record() {
+  local boot started
+  { read -r boot started && IFS= read -r FOLDER; } 2>/dev/null <"$records/$1" && [[ "$boot" == "$BOOT" ]] && is_same "$1" "$started"
+}
+
+# scan <pid>: sets MEMBERS to the app's process and all that runs below it or in its session, with STARTS and TERMINALS by PID.
+scan() {
+  local pid grew=1
+  local -A parents=() sessions=() is_member=([$1]=1)
+  MEMBERS=("$1") STARTS=() TERMINALS=()
+  for pid in /proc/[0-9]*; do
+    pid="${pid#/proc/}"
+    read_stat "$pid" || continue
+    parents[$pid]="$PARENT" sessions[$pid]="$SESSION" STARTS[$pid]="$STARTED" TERMINALS[$pid]="$TERMINAL"
+  done
+  while ((grew)); do
+    grew=0
+    for pid in "${!parents[@]}"; do
+      [[ -z "${is_member[$pid]:-}" ]] || continue
+      [[ "${sessions[$pid]}" == "$1" || -n "${is_member[${parents[$pid]}]:-}" ]] || continue
+      is_member[$pid]=1 MEMBERS+=("$pid") grew=1
+    done
+  done
+}
+
+# Why the app of $MEMBERS stays; empty when it can go.
+reason_to_leave() {
+  local pid name scope='' own_scope=''
+  { own_scope="$(<"/proc/${MEMBERS[0]}/cgroup")"; } 2>/dev/null
+  for pid in "${MEMBERS[@]}"; do
+    [[ "$pid" != "$$" ]] || { echo 'this session runs in it'; return; }
+    [[ "${TERMINALS[$pid]}" == 0 ]] || { echo 'a terminal runs in it'; return; }
+    { read -r name <"/proc/$pid/comm" && scope="$(<"/proc/$pid/cgroup")"; } 2>/dev/null || continue
+    [[ "$FILE_MANAGERS" != *" $name "* ]] || { echo 'a file manager runs in it'; return; }
+    [[ "$scope" == "$own_scope" ]] || { echo 'a desktop app was opened from it'; return; }
+  done
+}
+
+# end_app: ends the processes of $MEMBERS, the app's own first so that it starts none of them again.
+end_app() {
+  local pid
+  local -A commands=()
+  for pid in "${MEMBERS[@]}"; do commands[$pid]="$(command_of "$pid")"; done
+  for pid in "${MEMBERS[@]}"; do ! is_same "$pid" "${STARTS[$pid]}" || kill "$pid" 2>/dev/null; done
+  for pid in "${MEMBERS[@]}"; do
+    while is_same "$pid" "${STARTS[$pid]}" && ((SECONDS < deadline)); do sleep 0.1; done
+    if is_same "$pid" "${STARTS[$pid]}"; then leave "$pid" 'it does not end on SIGTERM'; else say ended "$pid" "${commands[$pid]}"; fi
+  done
+}
+say() { printf '%s %s: %s\n' "$@"; has_said=1; }
+leave() { say left "$1" "$2: $(command_of "$1")"; status=1; }
+
+# check_worktree <path>: sets WORKTREE. It is a worktree, or the place of an agent's worktree that was removed with its agent.
+check_worktree() {
+  local path="${1%/}" root
+  [[ "$path" == /?* && "$path" == "$(realpath -ms -- "$path")" ]] || die "'$1' is no agent's worktree: give its full path"
+  path="$(realpath -m -- "$path")"
+  if [[ -e "$path" ]]; then
+    [[ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" == "$path" ]] || die "'$1' is no worktree"
+    [[ "$(git -C "$path" rev-parse --absolute-git-dir)" != "$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)" ]] ||
+      die "'$1' is a main checkout: name the app of an agent there by its PID (orch-app list)"
+  else
+    [[ "$path" =~ ^(/.+)/\.claude/worktrees/agent-[A-Za-z0-9]+$ ]] || die "'$1' is not there, and was no agent's worktree"
+    root="${BASH_REMATCH[1]}"
+    [[ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" == "$root" ]] || die "'$1' is not there, and was no agent's worktree"
+  fi
+  WORKTREE="$path"
+}
+
+verb="${1:-}"
+case "$verb" in
+  -h | --help) usage; exit 0 ;;
+  start | list | stop | record) shift ;;
+  *) die 'use start, list or stop (--help for usage)' ;;
+esac
+[[ "${CLAUDE_CODE_SESSION_ID:-}" =~ ^[A-Za-z0-9_-]+$ ]] || die 'no CLAUDE_CODE_SESSION_ID in the environment: run it from the session'
+{ BOOT="$(</proc/sys/kernel/random/boot_id)"; } 2>/dev/null && command -v setsid >/dev/null || die 'needs /proc and setsid: start the app yourself, /orch stop now leaves it'
+records="${XDG_CACHE_HOME:-$HOME/.cache}/orch-apps/$CLAUDE_CODE_SESSION_ID"
+declare -A STARTS=() TERMINALS=() SEEN=()
+
+case "$verb" in
+  start)
+    (($#)) || die 'start needs a command'
+    command -v -- "$1" >/dev/null || die "no such command: $1"
+    mkdir -p "$records" && log="$(mktemp "$records/log.XXXXXX")" || die "cannot write in $records"
+    setsid "$BASH" "${BASH_SOURCE[0]}" record "$@" >"$log" 2>&1 </dev/null &
+    pid=$!
+    sleep 0.5
+    while ! read_record "$pid" && read_stat "$pid"; do sleep 0.1; done
+    read_record "$pid" || { printf 'orch-app: it ended at once, log %s\n' "$log" >&2; exit 1; }
+    printf 'started %s, log %s\n' "$pid" "$log"
+    ;;
+  record) # The first step of the new process: it writes down which one it is, then becomes the app.
+    folder="$(git rev-parse --show-toplevel 2>/dev/null)" || folder="$PWD"
+    read_stat "$$" && printf '%s %s\n%s\n' "$BOOT" "$STARTED" "$(cd "$folder" && pwd -P)" >"$records/$$" && exec "$@"
+    ;;
+  list)
+    for record in "$records"/[0-9]*; do
+      pid="${record##*/}"
+      ! read_record "$pid" || printf '%s\t%s\t%s\n' "$pid" "$(LC_ALL=C tr -c '[:print:]' ' ' <<<"$FOLDER" | sed 's/ *$//')" "$(command_of "$pid")"
+    done
+    ;;
+  stop)
+    (($#)) || die 'stop needs the worktree of an agent, or the PID of an app'
+    worktrees=() pids=' '
+    for arg in "$@"; do
+      if [[ "$arg" =~ ^[1-9][0-9]*$ ]]; then
+        [[ -f "$records/$arg" ]] || die "$arg is no app this session recorded (orch-app list)"
+        pids+="$arg "
+      else
+        check_worktree "$arg"
+        worktrees+=("$WORKTREE")
+      fi
+    done
+    cd / || exit 2
+    status=0 has_said=0 sessions=' '
+    is_in_worktrees() { local worktree; for worktree in "${worktrees[@]}"; do [[ "$1/" != "$worktree/"* ]] || return 0; done; return 1; }
+    for record in "$records"/[0-9]*; do
+      pid="${record##*/}" FOLDER=''
+      runs=0
+      ! read_record "$pid" || runs=1
+      [[ "$pids" == *" $pid "* ]] || is_in_worktrees "$FOLDER" || continue
+      sessions+="$pid "
+      ((runs)) || continue
+      scan "$pid"
+      for member in "${MEMBERS[@]}"; do SEEN[$member]=1; done
+      why="$(reason_to_leave)"
+      if [[ -n "$why" ]]; then leave "$pid" "$why"; else deadline=$((SECONDS + END_SECONDS)); end_app; fi
+    done
+    # What else this session has there. Its id goes along to all it opened, also for the user, so it proves nothing.
+    while IFS= read -r pid; do
+      [[ -z "${SEEN[$pid]:-}" && "$pid" != "$$" && "$pid" != "$PPID" ]] && read_stat "$pid" || continue
+      folder="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+      [[ "$sessions" != *" $SESSION "* ]] && ! is_in_worktrees "${folder% (deleted)}" && continue
+      leave "$pid" 'nothing proves that a stopped agent started it'
+    done < <(grep -lzxF -- "CLAUDE_CODE_SESSION_ID=$CLAUDE_CODE_SESSION_ID" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+    ((has_said)) || echo 'orch-app: nothing runs that was started there'
+    exit "$status"
+    ;;
+esac

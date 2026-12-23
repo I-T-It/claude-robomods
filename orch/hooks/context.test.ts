@@ -71,14 +71,14 @@ describe('stop and continue notes', () => {
 
     expect(text).toContain('let every running agent finish the job it started and wait for its report, however long it takes')
     expect(text).not.toContain('TaskStop')
-    expect(text).not.toContain('orch-started')
+    expect(text).not.toContain('orch-app')
   })
 
   test('the stop now note stops the agents, merges and watchers without waiting, ends what those agents started, and records what is pushed from git and gh', () => {
     const text = stopContextOf(ROOT, true)
 
-    expect(text).toContain('TaskStop every running agent and every orch-merge and orch-watch in the background, without waiting')
-    expect(text).toContain(`end the apps and test servers those agents started (${ROOT}/bin/orch-started lists them) and nothing else`)
+    expect(text).toContain('TaskStop every running agent and every background watch this session started (orch-merge, orch-watch, gh pr checks --watch and the like), without waiting')
+    expect(text).toContain(`end the apps and test servers those agents started with ${ROOT}/bin/orch-app stop and nothing else, name what it leaves running in state.md`)
     expect(text).toContain('record from git and gh what is pushed and what is unpushed in which worktree')
     expect(text).not.toContain('finish the job')
   })

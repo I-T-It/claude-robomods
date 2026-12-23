@@ -29,7 +29,7 @@ export function compactionReminderOf(root: string, hasWalkthrough: boolean): str
 export function stopContextOf(root: string, isNow: boolean): string {
   const command = isNow ? '/orch stop now' : '/orch stop'
   const agents = isNow
-    ? `TaskStop every running agent and every orch-merge and orch-watch in the background, without waiting for a reply, end the apps and test servers those agents started (${root}/bin/orch-started lists them) and nothing else, record from git and gh what is pushed and what is unpushed in which worktree`
+    ? `TaskStop every running agent and every background watch this session started (orch-merge, orch-watch, gh pr checks --watch and the like), without waiting for a reply, end the apps and test servers those agents started with ${root}/bin/orch-app stop and nothing else, name what it leaves running in state.md, record from git and gh what is pushed and what is unpushed in which worktree`
     : 'let every running agent finish the job it started and wait for its report, however long it takes'
 
   return `The user ran ${command}. <mod> is ${root}. Follow "Stopping and continuing", "/orch stop", in ${root}/rules/orch.md: ${agents}, delete the edge check-in and resume crons that state.md lists, write state.md as a full handover, keep every worktree with unpushed work and name it to the user, then call the tool safe_to_quit (mcp__orch__safe_to_quit) and tell them it is safe to quit. Dispatch nothing new.`

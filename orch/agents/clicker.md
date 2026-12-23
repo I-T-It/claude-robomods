@@ -25,9 +25,11 @@ The app runs from the test checkout, the repo root unless the brief names anothe
 `git -C <checkout> rev-parse HEAD` must start with the brief's SHA, or you would be testing other code, so stop and
 report that. You never edit, switch, stash, commit or push there.
 
-You start the app yourself, the way `## Open for testing` says, detached, after checking for a running instance (the
-section says how to recognise one). An instance you did not start: `blocked: app already running <pid>`, and you kill
-nothing. When you are done, pass or fail, stop exactly the processes you started. Shared services (a container stack, a
+You start the app yourself, the way `## Open for testing` says, after checking for a running instance (the section says
+how to recognise one). Start it with `${CLAUDE_PLUGIN_ROOT}/bin/orch-app start <command> [<arg>...]`, without the
+`setsid`, `nohup` or `&` of the section: it detaches the app, prints its PID and log file and records it as yours. An
+instance you did not start: `blocked: app already running <pid>`, and you kill nothing. When you are done, pass or fail,
+stop exactly the processes you started (`orch-app stop <pid>`). Shared services (a container stack, a
 database) are not the app: never start or restart them. One that is down: report it and stop.
 
 ## Trust

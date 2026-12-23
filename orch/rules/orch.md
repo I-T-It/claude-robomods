@@ -272,7 +272,7 @@ After a compaction, re-read `index.md`, `state.md`, the repo's `.claude/orch-pro
 
 ## Stopping and continuing
 
-`/orch stop` (or `/orch stop now`, which ends the agents, merges and watchers at once) and `/orch continue` bracket a quit: the first leaves a full handover in `state.md`, the second picks the work up again in a new session. A complete stop shows `It's safe to quit` on the status line, through the tool `safe_to_quit`. Neither is `/orch off`. The mod hands you a note when the user runs any of them. The steps are in `<mod>/rules/handover.md`, "/orch stop" and "/orch continue".
+`/orch stop` (or `/orch stop now`, which ends the agents and every background watch at once) and `/orch continue` bracket a quit: the first leaves a full handover in `state.md`, the second picks the work up again in a new session. A complete stop shows `It's safe to quit` on the status line, through the tool `safe_to_quit`. Neither is `/orch off`. The mod hands you a note when the user runs any of them. The steps are in `<mod>/rules/handover.md`, "/orch stop" and "/orch continue".
 
 ## Usage cap
 

@@ -64,6 +64,10 @@ The session scratchpad directory is shared by every agent. Give temp files a nam
 
 Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or `target/` on a tmpfs (often `/tmp`): that is RAM, and a long `TMPDIR` breaks socket tests (path too long).
 
+## Apps and servers
+
+Start an app or server that has to outlive its command with `${CLAUDE_PLUGIN_ROOT}/bin/orch-app start <command> [<arg>...]`, from your worktree (`bash -c '<line>'` for a shell line), with no `setsid`, `nohup` or `&` of its own. It runs it detached, prints its PID and log file, and records it as an agent's: `/orch stop now` can end only what is recorded. End it before you report: `orch-app stop <pid>`. Test servers with a start and stop command in the repo's rules go through those.
+
 ## Root stays clean
 
 The repo's root checkout is the user's test checkout. Never edit, commit, switch, stash or restore anything there. The harness blocks git on the root for worktree agents, so the orchestrator checks its status after your report. You don't need to.

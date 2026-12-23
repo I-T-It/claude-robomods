@@ -43,8 +43,9 @@ Keep exactly one task in progress, and mark each done the moment it is.
 
 ## Build and start
 - Build and start detached, as the how-to says (`setsid`, output to a log file outside tmpfs: the how-to's folder, else
-  `~/.cache/orch-opener/`), then wait for its readiness check. A debug build takes minutes: give up after 15 minutes
-  without readiness, with `blocked: not ready`, the log path and its last lines.
+  `~/.cache/orch-opener/`), never with `orch-app`: that records an app as one to end with its agent. Then wait for its
+  readiness check. A debug build takes minutes: give up after 15 minutes without readiness, with `blocked: not ready`,
+  the log path and its last lines.
 - A compile or build error from the checkout's code, or the process exiting before it is ready: `build failed`, with the
   last error lines and the log path.
 - A missing tool or device: `blocked: needs <x>`. Install nothing.

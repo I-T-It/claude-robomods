@@ -49,6 +49,7 @@ ctx ━━━╸──── 42% 84.0k/200.0k   5h ━─┃───── 12% 
 
 - `ctx` is how full the context window is.
 - `5h` and `7d` are how much of each limit you have used. The `┃` tick is how much of the window's time has passed.
+- The gauges and figures go from teal through green, yellow and red to violet as they fill.
 - The arrow compares those two. `↓` is under half the pace of the clock, `~` is about on pace (up to 1.1 times) and
   `↑` is faster. A yellow `↑` turns red from 1.5 times.
 - `↻` is the time until that limit resets.

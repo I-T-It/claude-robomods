@@ -7,7 +7,7 @@
     {
       "name": "usage-line",
       "source": "./usage-line",
-      "description": "Context fill, 5-hour and 7-day limits with pace, session tokens and cost in euros, above the prompt"
+      "description": "Context fill, 5-hour and 7-day limits with pace, session tokens and cost in euros, under the prompt"
     },
     {
       "name": "pop-quiz",

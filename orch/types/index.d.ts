@@ -132,6 +132,22 @@ export type News = { fresh: NewsItem[]; earlier: (NewsItem & { seenAt: number })
 /** Which sections and items of the panel are folded (true) or open, by `foldKey`: only those that differ from how they start. */
 export type Folds = Record<string, boolean>
 
+/**
+ * What the user pressed or typed on one item of the panel: a case OK or with a `problem` in their words (null: OK), the accept of a
+ * code review at the head they saw, a yes or no to the `action` they saw, or a remark on the `line` they saw. The free text is trimmed.
+ */
+export type Reaction =
+  | { kind: 'case'; test: string; round: number; case: string; problem: string | null }
+  | { kind: 'review'; pr: number; sha: string; isMarked: boolean }
+  | { kind: 'approval'; question: string; action: string; isYes: boolean }
+  | { kind: 'remark'; about: string; line: string; text: string }
+
+/** A reaction the panel keeps: `sent` is null until the user presses Send, `sending` until the prompt went out, and then when that was (milliseconds). */
+export type Collected = { reaction: Reaction; sent: number | 'sending' | null }
+
+/** The reactions of a repo, one per item, in the order made. `changed` has the `reactionKey`s of those dropped as the item changed since. */
+export type Draft = { collected: Collected[]; changed: string[] }
+
 /** Everything the panel shows that comes from git, gh and state.md, read in one refresh. */
 export type Snapshot = {
   repoRoot: string

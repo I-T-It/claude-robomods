@@ -333,7 +333,7 @@ test('/orch stop hands the model the stop steps and leaves the mode on; with the
   const stopped = await $.command.run(orch('stop'))
 
   expect(stopped.text).toContain('finish their jobs')
-  expect(stopped.text).toContain('safe to quit')
+  expect(stopped.text).toContain("It's safe to quit")
   expect(stopped.context).toHaveLength(1)
   expect(stopped.context?.[0]).toContain('The user ran /orch stop.')
   expect(stopped.context?.[0]).toContain('/rules/orch.md')
@@ -358,7 +358,7 @@ test('/orch stop now, in any case and spacing, hands the model the immediate sto
     const stopped = await $.command.run(orch(args))
 
     expect(stopped.text).toContain('Stopping now')
-    expect(stopped.text).toContain('safe to quit')
+    expect(stopped.text).toContain("It's safe to quit")
     expect(stopped.context).toHaveLength(1)
     expect(stopped.context?.[0]).toContain('The user ran /orch stop now.')
     expect(stopped.context?.[0]).toContain('TaskStop every running agent')

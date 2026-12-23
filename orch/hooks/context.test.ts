@@ -61,7 +61,7 @@ describe('stop and continue notes', () => {
       expect(text).toContain('delete the edge check-in and resume crons that state.md lists')
       expect(text).toContain('full handover')
       expect(text).toContain('keep every worktree with unpushed work and name it to the user')
-      expect(text).toContain('safe to quit')
+      expect(text).toContain('call the tool safe_to_quit')
       expect(text).toContain('Dispatch nothing new')
     })
   }
@@ -69,14 +69,16 @@ describe('stop and continue notes', () => {
   test('the stop note lets the running agents finish their jobs and stops none', () => {
     const text = stopContextOf(ROOT, false)
 
-    expect(text).toContain('let every running agent finish the job it started and wait for its report')
+    expect(text).toContain('let every running agent finish the job it started and wait for its report, however long it takes')
     expect(text).not.toContain('TaskStop')
+    expect(text).not.toContain('orch-started')
   })
 
-  test('the stop now note stops the running agents without waiting and records what is pushed from git and gh', () => {
+  test('the stop now note stops the agents, merges and watchers without waiting, ends what those agents started, and records what is pushed from git and gh', () => {
     const text = stopContextOf(ROOT, true)
 
-    expect(text).toContain('TaskStop every running agent without waiting for a reply')
+    expect(text).toContain('TaskStop every running agent and every orch-merge and orch-watch in the background, without waiting')
+    expect(text).toContain(`end the apps and test servers those agents started (${ROOT}/bin/orch-started lists them) and nothing else`)
     expect(text).toContain('record from git and gh what is pushed and what is unpushed in which worktree')
     expect(text).not.toContain('finish the job')
   })

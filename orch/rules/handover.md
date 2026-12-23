@@ -23,13 +23,19 @@ Prepare, in this order:
 The user is about to end this session and will not resume it: the work goes on with `/orch continue` in a new one. After a stop the mode stays on. `/orch stop` lets the running agents finish; `/orch stop now` is immediate. They differ in step 2 alone. Run these in order:
 
 1. **Start nothing new:** no dispatch, no merge, no new watcher, no follow-up to a report; under `Agents: edge`, `CronDelete` the check-in and resume crons that `state.md` lists. A message that asks for new work waits until after the handover; say so in one line.
-2. **The running agents**, as `ListAgents` and `## In flight` in `state.md` list them:
-   - **`/orch stop`:** let each finish the job it started, and wait for its report.
-   - **`/orch stop now`:** `TaskStop` each one, with no message first and no wait for a reply. Then record what each left, from git and gh: pushed (`git ls-remote --heads origin <branch>`, `gh pr view <n> --json state,headRefOid`) and unpushed (in its worktree, `git status --short` and `git log --oneline HEAD --not --remotes`).
-3. **Write `state.md` as a full handover**: the three steps of "Context nearly full". For each job with anything left or unpushed: what is pushed, what is unpushed, what is left, and the branch, worktree and PR it lives on. A finished job whose next step (a review, a click-through, a merge) was not started keeps its item, with that step on a `continue: …` line. A background watcher, and an `orch-merge` still waiting for checks, end with the session: keep each under `## In flight` with what it waited for and what to do when it fires, so `/orch continue` can start it again. Keep every worktree with unpushed work.
-4. **Tell the user it is safe to quit**, in one line: `state.md is a full handover. Safe to quit; /orch continue in a new session picks it up.` Name what did not get pushed: `Not pushed: <what>, it stays in <worktree path>.`
+2. **What runs**, as `ListAgents` and `## In flight` in `state.md` list it:
+   - **`/orch stop`:** let each agent finish the job it started, and wait for its report, however long it takes.
+   - **`/orch stop now`:** `TaskStop` each agent and each background `orch-merge` and `orch-watch`, with no message first and no wait for a reply. Then end what the stopped agents started (below), and record what each left, from git and gh: pushed (`git ls-remote --heads origin <branch>`, `gh pr view <n> --json state,headRefOid`; an `orch-merge` may have merged just before) and unpushed (in its worktree, `git status --short` and `git log --oneline HEAD --not --remotes`).
+3. **Write `state.md` as a full handover**: the three steps of "Context nearly full". For each job with anything left or unpushed: what is pushed, what is unpushed, what is left, and the branch, worktree and PR it lives on. A finished job whose next step (a review, a click-through, a merge) was not started keeps its item, with that step on a `continue: …` line. A background watcher, and an `orch-merge` still waiting for checks, end with the session or were ended in step 2: keep each under `## In flight` with its task id, what it waited for and what to do when it fires, so `/orch continue` can start it again. Keep every worktree with unpushed work.
+4. **Call the tool `safe_to_quit`** (`mcp__orch__safe_to_quit`), then tell the user in one line: `state.md is a full handover. Safe to quit; /orch continue in a new session picks it up.` Name what did not get pushed: `Not pushed: <what>, it stays in <worktree path>.` When the turn ends, the mod shows `It's safe to quit` on the status line, or tells you what still runs. The message goes away when an agent, merge or watcher starts, or `state.md` changes: after a later change to `state.md`, call the tool again once steps 2 and 3 still hold.
 
 Do not say it is safe before every agent has reported, or been stopped and recorded: quitting kills an agent mid-push.
+
+**What the stopped agents started** (`/orch stop now`): the apps and test servers they left running, and nothing else.
+- When the repo's rules name a stop command that ends only one worktree's test servers, run it in the agent's own worktree right before that agent's `TaskStop`: a worktree without changes is removed with its agent.
+- Then `<mod>/bin/orch-started <worktree>...` lists the processes this session started in those worktrees (`<repo>/.claude/worktrees/agent-<id>`, also when it is gone). For an agent that ran in the test checkout (a clicker), give it the PIDs that agent printed when it started its app. `kill` the PIDs it lists, then run it again to see that they are gone.
+- Leave alone the app of the `App open` item and one that a stopped `orch:opener` was opening: they are for the user's test.
+- What you cannot tie to a stopped agent stays running, as an `## In flight` item: what it is, its PID, and why it is unclear.
 
 ## /orch continue
 

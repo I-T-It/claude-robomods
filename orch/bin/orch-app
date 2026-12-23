@@ -6,9 +6,10 @@
 #   orch-app stop <worktree|pid>...       ends the apps recorded in those agent worktrees, or with those PIDs
 #
 # Only what `start` recorded is ever ended: its process, while it is still the same one, with what runs below it or in its
-# session. An app stays whole when the user may work in it (a terminal, a file manager or a desktop app of its own runs in
-# it), or when this session runs in it. `stop` prints a line for each process: "ended <pid>: <command>", or
-# "left <pid>: <why>: <command>", also for what else this session has running in those worktrees.
+# session. An app stays whole when the user may work in it: a terminal is open in it, or a window that is not its own, such
+# as that of an editor opened from a link. It also stays when this session runs in it. `stop` prints a line for each
+# process: "ended <pid>: <command>", or "left <pid>: <why>: <command>", also for what else this session has running in those
+# worktrees.
 #
 # An app gets SIGTERM and 10 seconds (ORCH_APP_END_SECONDS changes that) to end.
 #
@@ -16,7 +17,6 @@
 # argument that is no agent's worktree or no recorded PID: then nothing was ended.
 set -uo pipefail
 
-FILE_MANAGERS=' dolphin konqueror krusader nautilus nemo caja thunar pcmanfm pcmanfm-qt doublecmd spacefm '
 END_SECONDS="${ORCH_APP_END_SECONDS:-10}"
 
 usage() { sed -n '2,/^set /p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
@@ -32,8 +32,9 @@ read_stat() {
 }
 is_same() { read_stat "$1" && [[ "$STARTED" == "$2" ]]; } # <pid> <start time>
 
-# One line, whatever the process put in its command line.
-command_of() { { tr '\0' ' ' <"/proc/$1/cmdline" | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-160 | sed 's/ *$//'; } 2>/dev/null; }
+# One line, whatever a process put in its command line, its name or its folder.
+one_line() { LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-160 | sed 's/ *$//'; }
+command_of() { { one_line <"/proc/$1/cmdline"; } 2>/dev/null; }
 
 # read_record <pid>: sets FOLDER and STARTED of the app `start` recorded under that PID; fails when that app is gone.
 read_record() {
@@ -41,15 +42,15 @@ read_record() {
   { read -r boot started && IFS= read -r FOLDER; } 2>/dev/null <"$records/$1" && [[ "$boot" == "$BOOT" ]] && is_same "$1" "$started"
 }
 
-# scan <pid>: sets MEMBERS to the app's process and all that runs below it or in its session, with STARTS and TERMINALS by PID.
+# scan <pid>: sets MEMBERS to the app's process and all that runs below it or in its session, with STARTS by PID.
 scan() {
   local pid grew=1
   local -A parents=() sessions=() is_member=([$1]=1)
-  MEMBERS=("$1") STARTS=() TERMINALS=()
+  MEMBERS=("$1") STARTS=()
   for pid in /proc/[0-9]*; do
     pid="${pid#/proc/}"
     read_stat "$pid" || continue
-    parents[$pid]="$PARENT" sessions[$pid]="$SESSION" STARTS[$pid]="$STARTED" TERMINALS[$pid]="$TERMINAL"
+    parents[$pid]="$PARENT" sessions[$pid]="$SESSION" STARTS[$pid]="$STARTED"
   done
   while ((grew)); do
     grew=0
@@ -61,17 +62,38 @@ scan() {
   done
 }
 
-# Why the app of $MEMBERS stays; empty when it can go.
+# Why the app of $MEMBERS stays; empty when it can go. Nobody works in a process without a terminal or a window, whatever its
+# program is: a shell, a compiler, a helper of a web engine. A window is the app's own when it is that of the recorded process,
+# or of a program in the folder it was started in. In doubt the app stays.
 reason_to_leave() {
-  local pid name scope='' own_scope=''
-  { own_scope="$(<"/proc/${MEMBERS[0]}/cgroup")"; } 2>/dev/null
+  local pid files name
+  read_displays
   for pid in "${MEMBERS[@]}"; do
     [[ "$pid" != "$$" ]] || { echo 'this session runs in it'; return; }
-    [[ "${TERMINALS[$pid]}" == 0 ]] || { echo 'a terminal runs in it'; return; }
-    { read -r name <"/proc/$pid/comm" && scope="$(<"/proc/$pid/cgroup")"; } 2>/dev/null || continue
-    [[ "$FILE_MANAGERS" != *" $name "* ]] || { echo 'a file manager runs in it'; return; }
-    [[ "$scope" == "$own_scope" ]] || { echo 'a desktop app was opened from it'; return; }
+    read_stat "$pid" || continue
+    name="$pid $({ one_line <"/proc/$pid/comm"; } 2>/dev/null)"
+    files="$(find "/proc/$pid/fd" -mindepth 1 -printf '%l\n' 2>/dev/null)"
+    [[ -r "/proc/$pid/fd" ]] || ! read_stat "$pid" || { echo "nothing shows what runs in it ($name)"; return; }
+    [[ "$TERMINAL" == 0 ]] && ! grep -qE '^/dev/(pts/|tty)' <<<"$files" || { echo "a terminal is open in it ($name)"; return; }
+    [[ "$pid" != "${MEMBERS[0]}" && "$(readlink "/proc/$pid/exe")" != "$FOLDER/"* ]] || continue
+    ! has_window "$pid" "$files" || { echo "a window that is not its own is open in it ($name)"; return; }
   done
+}
+
+# read_displays: sets DISPLAYS to the sockets that are connected to an X or Wayland display here; empty when `ss` cannot tell.
+read_displays() {
+  DISPLAYS=''
+  local sockets
+  sockets="$(ss -xH 2>/dev/null)" && DISPLAYS=" $(awk '$5 ~ /X11-unix\/X|\/wayland-/ { printf "%s ", $8 }' <<<"$sockets")"
+}
+
+# has_window <pid> <its open files>: whether it is connected to a display. Where that would not show (no `ss`, a network of
+# its own, a display over the network), a program that loaded a display library counts as connected.
+has_window() {
+  local socket
+  for socket in $(sed -n 's/^socket:\[\([0-9]*\)\]$/\1/p' <<<"$2"); do [[ "$DISPLAYS" != *" $socket "* ]] || return 0; done
+  [[ -z "$DISPLAYS" || "$(readlink "/proc/$1/ns/net")" != "$(readlink /proc/self/ns/net)" ]] || grep -qzE '^DISPLAY=[^:]' "/proc/$1/environ" || return 1
+  grep -qE '/lib(X11|xcb|wayland-client)\.so' "/proc/$1/maps"
 }
 
 # end_app: ends the processes of $MEMBERS, the app's own first so that it starts none of them again.
@@ -114,12 +136,13 @@ esac
 [[ "${CLAUDE_CODE_SESSION_ID:-}" =~ ^[A-Za-z0-9_-]+$ ]] || die 'no CLAUDE_CODE_SESSION_ID in the environment: run it from the session'
 { BOOT="$(</proc/sys/kernel/random/boot_id)"; } 2>/dev/null && command -v setsid >/dev/null || die 'needs /proc and setsid: start the app yourself, /orch stop now leaves it'
 records="${XDG_CACHE_HOME:-$HOME/.cache}/orch-apps/$CLAUDE_CODE_SESSION_ID"
-declare -A STARTS=() TERMINALS=() SEEN=()
+declare -A STARTS=() SEEN=()
 
 case "$verb" in
   start)
     (($#)) || die 'start needs a command'
     command -v -- "$1" >/dev/null || die "no such command: $1"
+    git rev-parse --show-toplevel >/dev/null 2>&1 || die 'start it in the repository it belongs to'
     mkdir -p "$records" && log="$(mktemp "$records/log.XXXXXX")" || die "cannot write in $records"
     setsid "$BASH" "${BASH_SOURCE[0]}" record "$@" >"$log" 2>&1 </dev/null &
     pid=$!
@@ -129,13 +152,13 @@ case "$verb" in
     printf 'started %s, log %s\n' "$pid" "$log"
     ;;
   record) # The first step of the new process: it writes down which one it is, then becomes the app.
-    folder="$(git rev-parse --show-toplevel 2>/dev/null)" || folder="$PWD"
-    read_stat "$$" && printf '%s %s\n%s\n' "$BOOT" "$STARTED" "$(cd "$folder" && pwd -P)" >"$records/$$" && exec "$@"
+    folder="$(git rev-parse --show-toplevel)" && folder="$(cd "$folder" && pwd -P)" &&
+      read_stat "$$" && printf '%s %s\n%s\n' "$BOOT" "$STARTED" "$folder" >"$records/$$" && exec "$@"
     ;;
   list)
     for record in "$records"/[0-9]*; do
       pid="${record##*/}"
-      ! read_record "$pid" || printf '%s\t%s\t%s\n' "$pid" "$(LC_ALL=C tr -c '[:print:]' ' ' <<<"$FOLDER" | sed 's/ *$//')" "$(command_of "$pid")"
+      ! read_record "$pid" || printf '%s\t%s\t%s\n' "$pid" "$(one_line <<<"$FOLDER")" "$(command_of "$pid")"
     done
     ;;
   stop)

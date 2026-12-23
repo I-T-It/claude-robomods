@@ -66,7 +66,7 @@ Keep `TMPDIR` short (under 40 characters), and never build or put a worktree or 
 
 ## Apps and servers
 
-Start an app or server that has to outlive its command with `${CLAUDE_PLUGIN_ROOT}/bin/orch-app start <command> [<arg>...]`, from your worktree (`bash -c '<line>'` for a shell line), with no `setsid`, `nohup` or `&` of its own. It runs it detached, prints its PID and log file, and records it as an agent's: `/orch stop now` can end only what is recorded. End it before you report: `orch-app stop <pid>`. Test servers with a start and stop command in the repo's rules go through those.
+Start an app or server that has to outlive its command with `${CLAUDE_PLUGIN_ROOT}/bin/orch-app start <command> [<arg>...]`, from your worktree (`bash -c '<line>'` for a shell line), with no `setsid`, `nohup` or `&` of its own. It runs it detached, prints its PID and log file, and records it as an agent's: `/orch stop now` can end only what is recorded. End it before you report: `orch-app stop <pid>`. An app with a window or a terminal in it that is not its own, such as an editor opened from a link, stays whole: name it in your report. A window is its own when the program is in your worktree or is the start command itself. Test servers with a start and stop command in the repo's rules go through those.
 
 ## Root stays clean
 

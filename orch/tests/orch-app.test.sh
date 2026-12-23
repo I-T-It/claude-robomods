@@ -89,6 +89,9 @@ a_command_that_does_not_start_is_an_error() {
   fixture
   run_in "$WT" "$APP_BIN" start no-such-command
   assert_status 2 'a command that is not there'
+  mkdir "$SANDBOX/plain"
+  run_in "$SANDBOX/plain" "$APP_BIN" start sleep 300
+  assert_status 2 'outside a repository'
   run_in "$WT" "$APP_BIN" start bash -c 'echo port taken; exit 3'
   assert_status 1 'a command that ends at once'
   assert_out 'log ' 'names the log'
@@ -212,43 +215,118 @@ another_sessions_app_is_out_of_reach() {
   stop_all
 }
 
-an_app_the_user_may_work_in_is_left() {
-  fixture
-  # A terminal opened from the app, a file manager with an editor opened from it, and a file manager on its own.
-  start_app "$WT" bash -c 'script -qfc "sleep 303" /dev/null >/dev/null; :'; local with_terminal="$PID"
-  local shell; shell="$(child_of "$with_terminal" '^sleep 303$')"
-  cp "$(command -v bash)" "$SANDBOX/dolphin"
-  start_app "$WT" bash -c "'$SANDBOX/dolphin' -c 'sleep 304; :'; :"; local with_files="$PID"
-  local editor; editor="$(child_of "$with_files" '^sleep 304$')"
-  start_app "$WT" "$SANDBOX/dolphin" -c 'sleep 305; :'; local files="$PID"
-  [[ -n "$shell" && -n "$editor" ]] || fail 'the fixture did not come up'
-  run_in "$ROOT" "$APP_BIN" stop "$WT"
-  assert_status 1 'something was left'
-  assert_runs "$with_terminal" 'the app with a terminal'
-  assert_runs "$shell" 'the shell in it'
-  assert_left "$with_terminal" 'terminal' 'says why'
-  assert_runs "$with_files" 'the app with a file manager'
-  assert_runs "$editor" 'the editor opened from it'
-  assert_left "$with_files" 'file manager' 'says why'
-  assert_runs "$files" 'a file manager'
-  assert_no_out 'ended ' 'nothing was ended'
-  kill "$shell" "$editor" 2>/dev/null
-  stop_all
+# A display of the sandbox, $DISPLAY_SOCKET: what a program with a window is connected to. `connect` is such a program's code.
+start_display() {
+  DISPLAY_SOCKET="$SANDBOX/.X11-unix/X77"
+  mkdir -p "$SANDBOX/.X11-unix"
+  setsid perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 9) or die $!; my @all; while (my $c = $s->accept) { push @all, $c }' \
+    "$DISPLAY_SOCKET" >/dev/null 2>&1 &
+  PIDS+=("$!")
+  for _ in {1..100}; do [[ -S "$DISPLAY_SOCKET" ]] && break; sleep 0.05; done
 }
+CONNECT='$| = 1; my $c = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!; print "$ARGV[1] is up\n"; sleep 304'
+until_up() { for _ in {1..100}; do grep -q "$1 is up" "$LOG" && return; sleep 0.05; done; fail "$1 did not come up"; }
 
-an_app_with_a_desktop_app_of_its_own_is_left() {
-  # The desktop starts what the user opens in a scope of its own; without a user systemd there is none to test.
-  systemd-run --user --scope -q true 2>/dev/null || return 0
+an_app_with_a_window_that_is_not_its_own_is_left() {
   fixture
-  start_app "$WT" bash -c 'systemd-run --user --scope -q sleep 306; :'; local app="$PID"
-  local opened; opened="$(child_of "$app" '^sleep 306$|^/.*sleep 306$')"
-  [[ -n "$opened" ]] || fail 'the fixture did not come up'
+  start_display
+  # An editor opened from a link in the app, and what runs below it.
+  cp "$(command -v perl)" "$SANDBOX/kate"
+  start_app "$WT" bash -c '"$1" -MIO::Socket::UNIX -e "$2" "$3" editor & sleep 303; :' _ "$SANDBOX/kate" "$CONNECT" "$DISPLAY_SOCKET"; local app="$PID"
+  until_up editor
+  local editor; editor="$(child_of "$app" '/kate .*304')"
   run_in "$ROOT" "$APP_BIN" stop "$WT"
   assert_status 1 'something was left'
   assert_runs "$app" 'the app'
-  assert_runs "$opened" 'the desktop app opened from it'
-  assert_left "$app" 'desktop' 'says why'
-  kill "$opened" 2>/dev/null
+  assert_runs "$editor" 'the editor'
+  assert_left "$app" "window.*$editor kate" 'names the editor'
+  assert_no_out 'ended ' 'nothing was ended'
+  kill "$editor"
+  for _ in {1..100}; do runs "$editor" || break; sleep 0.05; done
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'once the editor is closed'
+  assert_ended "$app" 'the app, once the editor is closed'
+  stop_all
+}
+
+an_app_with_a_window_of_its_own_is_ended() {
+  fixture
+  start_display
+  mkdir "$WT/target"
+  cp "$(command -v perl)" "$WT/target/app"
+  start_app "$WT" bash -c 'target/app -MIO::Socket::UNIX -e "$1" "$2" built & wait' _ "$CONNECT" "$DISPLAY_SOCKET"; local built="$PID"
+  until_up built
+  local window; window="$(child_of "$built" 'target/app .*304')"
+  start_app "$WT" perl -MIO::Socket::UNIX -e "$CONNECT" "$DISPLAY_SOCKET" recorded; local recorded="$PID"
+  until_up recorded
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'nothing was left'
+  assert_ended "$built" 'the command'
+  assert_ended "$window" 'a program built in the worktree'
+  assert_ended "$recorded" 'the recorded process itself'
+  stop_all
+}
+
+a_window_that_would_not_show_counts() {
+  fixture
+  # A program that loaded a display library, as a web engine's helper does without a connection of its own.
+  local library; library="$(ldconfig -p | sed -n 's/.* => \(.*\/libm\.so\.6\)$/\1/p' | head -n1)"
+  [[ -n "$library" ]] || return 0
+  cp "$library" "$SANDBOX/libX11.so.6"
+  local graphical="LD_PRELOAD='$SANDBOX/libX11.so.6' sleep 304 & wait"
+  start_app "$WT" bash -c "DISPLAY=:77 $graphical"; local app="$PID"
+  child_of "$app" '^sleep 304$' >/dev/null
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'connected to nothing'
+  assert_ended "$app" 'connected to nothing'
+
+  start_app "$WT" bash -c "DISPLAY=elsewhere:10.0 $graphical"; app="$PID"
+  child_of "$app" '^sleep 304$' >/dev/null
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_left "$app" 'window' 'a display over the network'
+  assert_runs "$app" 'a display over the network'
+
+  printf '#!/bin/sh\nexit 1\n' >"$SANDBOX/bin/ss"
+  chmod +x "$SANDBOX/bin/ss"
+  start_app "$OTHER_WT" bash -c "DISPLAY=:77 $graphical"; app="$PID"
+  child_of "$app" '^sleep 304$' >/dev/null
+  run_in "$ROOT" "$APP_BIN" stop "$OTHER_WT"
+  assert_left "$app" 'window' 'no ss to see the connections'
+  assert_runs "$app" 'no ss to see the connections'
+  stop_all
+}
+
+an_app_with_a_terminal_is_left() {
+  fixture
+  start_app "$WT" bash -c 'script -qfc "sleep 303" /dev/null >/dev/null; :'; local with_shell="$PID"
+  local shell; shell="$(child_of "$with_shell" '^sleep 303$')"
+  # One that opened a terminal without being started in it.
+  start_app "$WT" bash -c 'python3 -c "import pty, time; pty.openpty(); time.sleep(304)"; :'; local with_terminal="$PID"
+  local holder; holder="$(child_of "$with_terminal" '^python3 -c')"
+  for _ in {1..100}; do ls -l "/proc/$holder/fd" | grep -q /dev/pts/ && break; sleep 0.05; done
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_runs "$with_shell" 'the app with a shell in it'
+  assert_runs "$shell" 'the shell'
+  assert_left "$with_shell" 'terminal' 'says why'
+  assert_runs "$with_terminal" 'the app with an open terminal'
+  assert_left "$with_terminal" "terminal.*$holder python3" 'names what holds it'
+  assert_no_out 'ended ' 'nothing was ended'
+  kill "$shell" 2>/dev/null
+  stop_all
+}
+
+an_app_in_a_scope_of_its_own_is_ended() {
+  # An agent caps the memory of what it starts with a systemd scope; without a user systemd there is none to test.
+  systemd-run --user --scope -q true 2>/dev/null || return 0
+  fixture
+  start_app "$WT" bash -c 'systemd-run --user --scope -q sleep 306 | tee log; echo done'; local app="$PID"
+  local scoped; scoped="$(child_of "$app" '^/?[^ ]*sleep 306$')"
+  [[ -n "$scoped" ]] || fail 'the fixture did not come up'
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'nothing was left'
+  assert_ended "$app" 'the app'
+  assert_ended "$scoped" 'what runs in the scope'
   stop_all
 }
 
@@ -326,8 +404,11 @@ test_case 'one bad argument: exit 2, nothing ended and nothing listed' one_bad_a
 test_case 'what was not started through orch-app is named, never ended' what_was_not_started_through_it_is_only_named
 test_case 'what ignores SIGTERM, or outlived its app, is named' what_does_not_end_or_lost_its_app_is_named
 test_case 'the app of another session is out of reach' another_sessions_app_is_out_of_reach
-test_case 'an app with a terminal or a file manager in it is left whole' an_app_the_user_may_work_in_is_left
-test_case 'an app the user opened a desktop app from is left whole' an_app_with_a_desktop_app_of_its_own_is_left
+test_case 'an app with a window that is not its own is left whole, until that closes' an_app_with_a_window_that_is_not_its_own_is_left
+test_case 'an app with a window of its own is ended' an_app_with_a_window_of_its_own_is_ended
+test_case 'a window that would not show counts' a_window_that_would_not_show_counts
+test_case 'an app with a terminal in it is left whole' an_app_with_a_terminal_is_left
+test_case 'a scope the start command made is part of the app' an_app_in_a_scope_of_its_own_is_ended
 test_case 'the app this session itself runs in is left' never_ends_what_it_runs_in
 test_case 'a later process with the PID of an app is left' another_process_with_the_same_pid_is_left
 test_case 'a command line cannot forge a line of the output' a_command_line_cannot_forge_a_line

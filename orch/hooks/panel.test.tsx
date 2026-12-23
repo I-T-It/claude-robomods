@@ -212,8 +212,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
       const items = (await keysOf(ui)).filter(key => /^fold-[a-z]+\//.test(key))
       const markOf = async (key: string): Promise<string | undefined> => (await ui.find({ key }))?.text.trim()[0]
 
-      // The news, four cases, the four things for the user, the agent, the other test, and one in each of the three lists.
-      expect(items.length).toBe(14)
+      // The news, four cases, the approval, the review and the to-do, the agent, the other test, and one in each of the three lists.
+      expect(items.length).toBe(13)
 
       for (const key of items) {
         const before = await markOf(key)
@@ -445,11 +445,31 @@ for (const surface of ['terminal', 'desktop'] as const) {
   })
 
   describe(`${surface}: what waits for the user`, () => {
-    test('an approval shows what Yes does, and Yes or No goes along with Send', async ($, on) => {
+    test('a question is one row with its mark and Answer: nothing of its text, and nothing to unfold', async ($, on) => {
+      const ui = await panel($, host(on), surface)
+      const [first, second] = await under(ui, 'FOR YOU')
+
+      expect(first).toBe('q4 Where the total goes blocks work [ Answer ]')
+      expect(second).toStartWith('▸ q5 ')
+      expect(await keysOf(ui)).not.toContain('fold-you/q4')
+      expect((await linesOf(ui)).join(' ')).not.toMatch(/two places|Above the list|recommended/)
+      await ui.unmount()
+    })
+
+    test('an approval is folded and still says what Yes does, and Yes or No goes along with Send', async ($, on) => {
       const state = host(on)
       const ui = await panel($, state, surface)
 
-      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(['▾ q5 Approve: The new stop commands [ Yes ] [ No ]', 'Yes does: merge the stop commands into main', 'They were reviewed.', 'remark'])
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(['▸ q5 Approve: The new stop commands [ Yes ] [ No ]', 'Yes does: merge the stop commands into main'])
+
+      await ui.press({ key: 'fold-you/q5' })
+      const open = ['▾ q5 Approve: The new stop commands [ Yes ] [ No ]', 'Yes does: merge the stop commands into main', 'They were reviewed.', 'remark']
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(open)
+
+      // The next refresh leaves it open.
+      await state.clock.advance(60_000)
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(open)
+      await ui.press({ key: 'fold-you/q5' })
 
       await ui.press({ key: 'no-q5-stop' })
       expect((await itemLines(ui, 'FOR YOU', 'q5'))[0]).toContain('✗ [ Yes ] [ No ]')
@@ -459,21 +479,41 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       expect(state.prompts).toHaveLength(1)
       expect(state.prompts[0]).toContain('merge the stop commands into main')
-      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(['▸ q5 Approve: The new stop commands sent 14:00'])
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual(['▸ q5 Approve: The new stop commands sent 14:01'])
       expect(await titlesOf(ui)).toContain('▾ FOR YOU (3)')
+
+      await ui.press({ key: 'fold-you/q5' })
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toContain('Yes does: merge the stop commands into main')
       await ui.unmount()
     })
 
-    test('an answer picked in the Questions pane stands at the question, and goes out once, with the one Send', async ($, on) => {
+    test('a folded approval says that its answer was dropped', async ($, on) => {
       const state = host(on)
       const ui = await panel($, state, surface)
+
+      await ui.press({ key: 'yes-q5-stop' })
+      state.files[file('questions', 'q5-stop')] = STOP.replace('into main', 'into the release branch')
+      await state.clock.advance(60_000)
+
+      expect(await itemLines(ui, 'FOR YOU', 'q5')).toEqual([
+        '▸ q5 Approve: The new stop commands [ Yes ] [ No ]',
+        'Changed since your answer, which was dropped.',
+        'Yes does: merge the stop commands into the release branch',
+      ])
+      await ui.unmount()
+    })
+
+    test('an answer picked in the Questions pane shows on the row, goes out once with the one Send, and can be given again', async ($, on) => {
+      const state = host(on)
+      const ui = await panel($, state, surface)
+      const row = async () => (await under(ui, 'FOR YOU'))[0]
 
       await ui.press({ key: 'question-q4-total' })
       const pane = await $.ui.mount({ plugin: 'orch', surface, component: 'Pane', requestId: 'orch-questions', props: { ...PROPS, title: 'Questions' } })
       await pane.press({ key: 'option-q4-total-0' })
       await ui.press({ key: 'ok-c1' })
 
-      expect((await itemLines(ui, 'FOR YOU', 'q4')).slice(0, 2)).toEqual(['▾ q4 Where the total goes blocks work ✓ [ Answer ]', 'Your answer: a) Above the list'])
+      expect(await row()).toBe('q4 Where the total goes blocks work answered [ Answer ]')
       expect(await sendLine(ui)).toBe('2 answers ready [ Send ]')
 
       await ui.press({ key: 'send' })
@@ -482,17 +522,21 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       expect(state.prompts).toHaveLength(1)
       expect(state.prompts[0]).toContain('a) Above the list')
-      expect((await itemLines(ui, 'FOR YOU', 'q4'))[0]).toBe('▸ q4 Where the total goes blocks work sent 14:00')
+      expect(await row()).toBe('q4 Where the total goes blocks work sent 14:00 [ Answer again ]')
+
+      await ui.press({ key: 'again-q4-total' })
+
+      expect(await row()).toEndWith('[ Answer ]')
       await pane.unmount()
       await ui.unmount()
     })
 
-    test('one that has to be typed says what to type and has no Yes', async ($, on) => {
+    test('an approval that has to be typed says what to type and has no Yes', async ($, on) => {
       const state = host(on)
       state.files[file('questions', 'q6-online')] = LAUNCH
       const ui = await panel($, state, surface)
 
-      expect((await itemLines(ui, 'FOR YOU', 'q6')).slice(0, 3)).toEqual(['▾ q6 Approve: Put it online [ No ]', 'Yes does: publish version 2', 'Type in chat: yes q6'])
+      expect(await itemLines(ui, 'FOR YOU', 'q6')).toEqual(['▸ q6 Approve: Put it online [ No ]', 'Yes does: publish version 2', 'Type in chat: yes q6'])
       expect(await keysOf(ui)).not.toContain('yes-q6-online')
       await ui.unmount()
     })
@@ -661,6 +705,52 @@ describe('a narrow terminal', () => {
       expect(await sendLine(ui)).toEndWith(label)
     }
 
+    await ui.unmount()
+  })
+
+  test('a question stays one row down to 40 columns, its label cut and not its mark', async ($, on) => {
+    const label = 'Where the total of a basket goes when it holds more than one book'
+    const state = host(on)
+    state.files[file('questions', 'q4-total')] = TOTAL.replace('Where the total goes', label)
+    const ui = await panel($, state)
+
+    for (const columns of [40, 60, 100]) {
+      await ui.redraw({ ...PROPS, bodyColumns: columns } as never)
+
+      expect((await under(ui, 'FOR YOU'))[0], `${columns}`).toBe(`q4 ${label} blocks work [ Answer ]`)
+      expect((await ui.find({ type: 'Text', text: /^q4 / }))?.props).toMatchObject({ wrap: 'truncate-end' })
+      expect((await ui.find({ type: 'Text', text: 'blocks work' }))?.text).toBe('blocks work')
+    }
+
+    await ui.unmount()
+  })
+
+  test('a sent question has its button below the label at 40 columns, and beside it at 60', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+
+    await ui.press({ key: 'question-q4-total' })
+    const pane = await $.ui.mount({ plugin: 'orch', surface: 'terminal', component: 'Pane', requestId: 'orch-questions', props: { ...PROPS, title: 'Questions' } })
+    await pane.press({ key: 'option-q4-total-0' })
+    await send(ui, state)
+
+    await ui.redraw({ ...PROPS, bodyColumns: 40 } as never)
+    expect((await under(ui, 'FOR YOU')).slice(0, 2)).toEqual(['q4 Where the total goes blocks work', 'sent 14:00 [ Answer again ]'])
+
+    await ui.redraw({ ...PROPS, bodyColumns: 60 } as never)
+    expect((await under(ui, 'FOR YOU'))[0]).toBe('q4 Where the total goes blocks work sent 14:00 [ Answer again ]')
+    await pane.unmount()
+    await ui.unmount()
+  })
+
+  test('an approval keeps its mark when its title is cut off', async ($, on) => {
+    const state = host(on)
+    state.files[file('questions', 'q5-stop')] = STOP.replace('approve:', 'blocking: true\napprove:')
+    const ui = await panel($, state, 'terminal', 40)
+    const lines = await itemLines(ui, 'FOR YOU', 'q5')
+
+    expect(lines.slice(0, 2)).toEqual(['▸ q5 Approve: The new stop commands blocks work', '[ Yes ] [ No ]'])
+    expect((await ui.find({ type: 'Text', text: /^q5 Approve/ }))?.text).not.toContain('blocks work')
     await ui.unmount()
   })
 

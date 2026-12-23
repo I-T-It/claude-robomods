@@ -4,7 +4,7 @@
  * engine follows it no further.
  *
  * From top to bottom: what is new, the test on the test checkout, what waits for the user, and the rest, folded. Below that, always
- * in view, are the one text field and Send. Every section and item folds.
+ * in view, are the one text field and Send. Every section and item folds, but a question, which is one row.
  */
 
 import { atom, read } from 'claude-code'
@@ -78,6 +78,10 @@ const cannotNotify = atom({ plugin: 'orch', key: 'cannotNotify' } as const, fals
 
 /** The least columns the title of an item keeps beside its buttons; with fewer they go on a line of their own below it. */
 const MIN_TITLE = 26
+/** The same for the row of a question, which stays one row as long as its label can still be told. */
+const MIN_LABEL = 12
+/** The mark of a question that blocks work, after its title. */
+const BLOCKS_WORK = 'blocks work'
 
 /** The news the terminal drew last. While the user reads further down, newer items wait above, so that what they read stays where it is. */
 let shownNews: { root: string; items: NewsItem[] } | null = null
@@ -123,8 +127,8 @@ export function keepFocus($: EngineInterface, tree: RenderElement, isFocused: bo
 /** Something at the right end of an item's line, with the columns it takes on the terminal. */
 type Part = { width: number; node: RenderElement; isMark?: true; canWrap?: true }
 
-/** An item that folds: `name` among those of its section, how it starts, and what is at the right end of its line. */
-type Item = { section: PanelSection; name: string; atFirst?: boolean; right?: (Part | null)[]; indent?: number }
+/** An item that folds: `name` among those of its section, how it starts, and what is at the right end of its line. `kept` shows under the title also when folded. */
+type Item = { section: PanelSection; name: string; atFirst?: boolean; right?: (Part | null)[]; indent?: number; kept?: unknown[]; isBlocking?: boolean }
 
 const lengthOf = (text: string): number => [...text].length
 
@@ -307,16 +311,29 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
       </Box>
     </Button>
   )
+  // A title, and after it the mark of one that blocks work, which stays when the title is cut off.
+  const marked = (title: RenderElement, isBlocking: boolean) =>
+    isBlocking ? (
+      <Box flexDirection="row" columnGap={1}>
+        <Box flexShrink={1}>{title}</Box>
+        <Box flexShrink={0}>
+          <Text color="warning">{BLOCKS_WORK}</Text>
+        </Box>
+      </Box>
+    ) : (
+      title
+    )
   // An item: one line when folded, cut off; the whole title with `body` under it when open.
   const item = (given: Item, title: unknown, body: () => unknown[]) => {
-    const { right = [], indent = 1 } = given
+    const { right = [], indent = 1, kept = [], isBlocking = false } = given
+    const under = [...kept, ...(isOpen(given) ? body() : [])]
 
     return (
       <Box flexDirection="column" paddingLeft={indent}>
-        {lineWith(foldButton(keyOf(given), startsFolded(given), isOpen(given), title), right.filter(isHere), indent)}
-        {isOpen(given) && (
+        {lineWith(marked(foldButton(keyOf(given), startsFolded(given), isOpen(given), title), isBlocking), right.filter(isHere), indent)}
+        {under.some(Boolean) && (
           <Box flexDirection="column" paddingLeft={4}>
-            {body() as never}
+            {under as never}
           </Box>
         )}
       </Box>
@@ -794,23 +811,27 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   const forUser = await waitingIn($, data)
   const answers = sentAnswersOf((await read($, questionsSent))[root])
   const { answers: answered } = await answersIn($)
-  const about = (question: Question) => [question.isBlocking ? <Text color="warning"> blocks work</Text> : '']
   const questionText = (question: Question) => [
     ...textBlocks(question.explanation),
     ...question.options.map(option => <Box flexDirection="column">{textBlocks(`${option.letter}) ${option.text}${option.isRecommended ? ' (recommended)' : ''}`)}</Box>),
   ]
+  // One row: a question is read and answered in the Questions pane.
   const questionRow = (question: Question) => {
-    const name = nameOf(question.id)
     const sent = answers[question.id] ?? null
-    const answer = answered.find(other => other.question.id === question.id)?.answer
-    const picked = question.options.find(({ letter }) => letter === answer?.option)
-    const right = sent === null ? [mark(answer === undefined ? ' ' : '✓'), action(`question-${question.id}`, 'Answer', () => openQuestions($, question.id))] : [note(sentText(sent))]
+    const isPicked = answered.some(other => other.question.id === question.id)
+    const right =
+      sent === null
+        ? [isPicked ? note('answered', 'success') : null, action(`question-${question.id}`, 'Answer', () => openQuestions($, question.id))]
+        : [note(sentText(sent)), typeof sent === 'number' ? action(`again-${question.id}`, 'Answer again', () => answerAgain($, root, question.id)) : null]
+    const title = <Text wrap="truncate-end">{`${nameOf(question.id)} ${question.label}`}</Text>
+    const room = MIN_LABEL + (question.isBlocking ? BLOCKS_WORK.length + 1 : 0)
 
-    return item({ section: 'you', name, atFirst: sent !== null, right }, [`${name} ${question.label}`, ...about(question)], () => [
-      typeof sent === 'number' ? line(action(`again-${question.id}`, 'Answer again', () => answerAgain($, root, question.id))) : null,
-      answer === undefined ? null : <Text wrap="wrap"><Text bold>Your answer: </Text>{[picked === undefined ? '' : `${picked.letter}) ${picked.text}`, answer.text.trim()].filter(part => part !== '').join('; ')}</Text>,
-      ...questionText(question),
-    ])
+    // Two columns further in than the other items, which have their fold mark there.
+    return (
+      <Box flexDirection="column" paddingLeft={3}>
+        {lineWith(marked(title, question.isBlocking), right.filter(isHere), 3, { room, below: 2 })}
+      </Box>
+    )
   }
   const approvalRow = (question: Question, { action: does, isTyped }: NonNullable<Question['approval']>) => {
     const name = nameOf(question.id)
@@ -827,16 +848,23 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
             isTyped ? null : choice(`yes-${question.id}`, 'Yes', isYes === true ? 'success' : null, () => collect($, root, answer(true))),
             choice(`no-${question.id}`, 'No', isYes === false ? 'error' : null, () => collect($, root, answer(false))),
           ]
-
-    return item({ section: 'you', name, atFirst: sent !== null, right }, [`${name} Approve: ${question.label}`, ...about(question)], () => [
-      changedLine(key),
-      sendAgainLine(key),
+    // What a yes does, and how to say it: in view for as long as it can be said.
+    const asked = [
       <Text wrap="wrap"><Text bold>Yes does: </Text>{withPrLinks(does)}</Text>,
       isTyped ? warning(`Type in chat: yes ${name}`) : null,
-      ...questionText(question),
-      remarkLine(name, question.label),
-      line(remark(name, question.label)),
-    ])
+    ]
+
+    return item(
+      { section: 'you', name, atFirst: isFoldedAtFirst('you', { isApproval: true }), right, isBlocking: question.isBlocking, kept: [changedLine(key), ...(sent === null ? asked : [])] },
+      `${name} Approve: ${question.label}`,
+      () => [
+        ...(sent === null ? [] : asked),
+        sendAgainLine(key),
+        ...questionText(question),
+        remarkLine(name, question.label),
+        line(remark(name, question.label)),
+      ],
+    )
   }
   const reviewRow = (pr: PullRequest) => {
     const review = (isMarked: boolean): Reaction => ({ kind: 'review', pr: pr.number, sha: shaOf(pr.headRefOid), isMarked })

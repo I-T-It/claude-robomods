@@ -326,11 +326,13 @@ export function itemsAtFirst({ data, news, agents, candidates }: { data: Snapsho
   const groups = data.testGroups ?? []
   const pullRequests = openPullRequestsOf(data).map(pr => `#${pr.number}`)
   const oldCases = [...groups.flatMap(group => group.features.flatMap(feature => feature.cases)), ...(data.testingCases ?? [])]
+  // A question is one row with nothing to fold; an approval has its text behind a fold.
+  const approvals = (data.questionFiles ?? []).filter(question => question.approval !== undefined).map(question => nameOf(question.id))
   const names: Record<PanelSection, string[]> = {
     new: news.fresh.map(newsName),
     earlier: news.earlier.map(newsName),
     live: oldCases.map(item => item.text),
-    you: [...(data.questionFiles ?? []).map(question => nameOf(question.id)), ...pullRequests, ...data.questions, ...data.todo],
+    you: [...pullRequests, ...data.questions, ...data.todo],
     work: [
       ...agents.map(agent => agent.id),
       ...pullRequests,
@@ -346,6 +348,7 @@ export function itemsAtFirst({ data, news, agents, candidates }: { data: Snapsho
 
   return Object.fromEntries([
     ...(Object.keys(names) as PanelSection[]).flatMap(section => names[section].map(name => [foldKey(section, name), isFoldedAtFirst(section)] as const)),
+    ...approvals.map(name => [foldKey('you', name), isFoldedAtFirst('you', { isApproval: true })] as const),
     ...tests.flatMap(test => test.cases.map(item => [foldKey('live', item.id), isFoldedAtFirst('live', { isAccepted: item.result.kind === 'accepted' })] as const)),
   ])
 }

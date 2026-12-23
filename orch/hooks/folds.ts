@@ -10,8 +10,8 @@ const OPEN_AT_FIRST: readonly PanelSection[] = ['new', 'live', 'you']
 /** The key of a section, or of an item in it by a name that stays the same (`c19`, `q204`, `#458`, its text). */
 export const foldKey = (section: PanelSection, item?: string): string => (item === undefined ? section : `${section}/${item}`)
 
-/** How a section and the items in it start. An accepted case is one line until the user opens it. */
-export const isFoldedAtFirst = (section: PanelSection, { isAccepted = false } = {}): boolean => isAccepted || !OPEN_AT_FIRST.includes(section)
+/** How a section and the items in it start. An accepted case is one line until the user opens it, and so is the text of an approval. */
+export const isFoldedAtFirst = (section: PanelSection, { isAccepted = false, isApproval = false } = {}): boolean => isAccepted || isApproval || !OPEN_AT_FIRST.includes(section)
 
 /** The names of a test and of a group of `state.md` among the items of Work. */
 export const testName = ({ id }: { id: string }): string => `test ${id}`

@@ -54,7 +54,10 @@ describe('folds', () => {
       pullRequests: [pr(12)],
       testCheckout: { branch: null, head: 'a', isOnMain: false, pullRequest: pr(30) },
       worktrees: [{ path: '/w/one', branch: 'one', head: 'a' }],
-      questionFiles: [{ id: 'q204-stop', label: 'Stop', pr: null, issue: null, hint: null, isBlocking: false, explanation: '', options: [] }],
+      questionFiles: [
+        { id: 'q204-stop', label: 'Stop', pr: null, issue: null, hint: null, isBlocking: false, explanation: '', options: [] },
+        { id: 'q205-go', label: 'Go', pr: null, issue: null, hint: null, isBlocking: false, explanation: '', options: [], approval: { action: 'go', isTyped: false } },
+      ],
       questions: ['An old question'],
       todo: ['Look'],
       tests: [{ id: 'search', title: 'Search', pullRequests: [], round: 1, waits: null, summary: '', cases: [caseOf('c1', 'todo'), caseOf('c2', 'accepted')] }],
@@ -70,10 +73,10 @@ describe('folds', () => {
     const items = itemsAtFirst({ data, news: { fresh: [item], earlier: [{ ...item, about: 'q1', seenAt: 6 }] }, agents, candidates })
 
     expect(Object.keys(items).filter(key => !items[key]).sort()).toEqual(
-      [`new/${newsName(item)}`, 'live/c1', 'live/Case 1, old', 'live/Case 9, alone', 'you/q204', 'you/#12', 'you/#30', 'you/An old question', 'you/Look'].sort(),
+      [`new/${newsName(item)}`, 'live/c1', 'live/Case 1, old', 'live/Case 9, alone', 'you/#12', 'you/#30', 'you/An old question', 'you/Look'].sort(),
     )
     expect(Object.keys(items).filter(key => items[key]).sort()).toEqual(
-      [`earlier/${newsName({ ...item, about: 'q1' })}`, 'live/c2', 'work/a1', 'work/#12', 'work/#30', 'work/test search', 'work/c1', 'work/c2', 'work/group Basket', 'work/one', 'candidates/h1', 'next/Later', 'only/Renew it', 'saved/Dark mode'].sort(),
+      [`earlier/${newsName({ ...item, about: 'q1' })}`, 'live/c2', 'work/a1', 'work/#12', 'work/#30', 'work/test search', 'work/c1', 'work/c2', 'work/group Basket', 'work/one', 'candidates/h1', 'next/Later', 'only/Renew it', 'saved/Dark mode', 'you/q205'].sort(),
     )
   })
 

@@ -142,7 +142,7 @@ function host(on: On, files: Record<string, string> = FILES, stateMd = ''): Host
 const toAnswer = async (ui: Pick<Mounted, 'findAll'>): Promise<(string | undefined)[]> =>
   (await ui.findAll({ type: 'Button' })).map(button => button.key).filter(key => key?.startsWith('question-'))
 
-/** The titles of the items under For you, each on a line of its own. */
+/** The titles of the items under For you that fold, each on a line of its own. */
 const titlesForYou = async (ui: Pick<Mounted, 'drawn'>): Promise<string[]> => (await under(ui, 'FOR YOU')).filter(line => /^[▾▸]/.test(line))
 
 /** The texts drawn in the Questions pane, in order. */
@@ -156,7 +156,7 @@ async function optionLines(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
-  test(`${surface}: the panel lists each question by its number and label, blocking ones first, and folding one leaves nothing of the explanation or options`, async ($, on) => {
+  test(`${surface}: the panel has one row for each question, its number, label and Answer, blocking ones first`, async ($, on) => {
     host(on)
     await $.command.run(orch(''))
 
@@ -164,23 +164,13 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     expect(await titlesOf(ui)).toContain('▾ FOR YOU (3)')
     // Only the blocking one is marked.
-    expect(await titlesForYou(ui)).toEqual([
-      '▾ q58 When does a song count as started blocks work [ Answer ]',
-      '▾ q44 Audio host select [ Answer ]',
-      '▾ q57 Loading onto a playing deck [ Answer ]',
-    ])
-    expect((await under(ui, 'FOR YOU')).slice(5, 8)).toEqual(['Where does the audio host setting live?', 'a) A small select in the main window', 'b) Strings only, no control (recommended)'])
-    expect(await toAnswer(ui)).toEqual(['question-q58-last-started', 'question-q44-audio-host', 'question-q57-deck-loading'])
-
-    for (const name of ['q58', 'q44', 'q57']) {
-      await ui.press({ key: `fold-you/${name}` })
-    }
-
     expect(await under(ui, 'FOR YOU')).toEqual([
-      '▸ q58 When does a song count as started blocks work [ Answer ]',
-      '▸ q44 Audio host select [ Answer ]',
-      '▸ q57 Loading onto a playing deck [ Answer ]',
+      'q58 When does a song count as started blocks work [ Answer ]',
+      'q44 Audio host select [ Answer ]',
+      'q57 Loading onto a playing deck [ Answer ]',
     ])
+    expect(await toAnswer(ui)).toEqual(['question-q58-last-started', 'question-q44-audio-host', 'question-q57-deck-loading'])
+    expect(await ui.find({ key: 'fold-you/q58' })).toBeUndefined()
     expect(await ui.find({ text: /q57-deck-loading|answered/ })).toBeUndefined()
     await ui.unmount()
   })
@@ -584,7 +574,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     // The panel counts the two still to answer, and the sent one stays, folded, with when it was sent.
     expect(await titlesOf(panel)).toContain('▾ FOR YOU (2)')
     expect(await toAnswer(panel)).toEqual(['question-q44-audio-host', 'question-q57-deck-loading'])
-    expect((await titlesForYou(panel))[0]).toMatch(/^▸ q58 When does a song count as started blocks work sent/)
+    expect((await under(panel, 'FOR YOU'))[0]).toMatch(/^q58 When does a song count as started blocks work sent( \d\d:\d\d)? \[ Answer again \]$/)
     await ui.unmount()
     await panel.unmount()
   })
@@ -725,6 +715,23 @@ test('with one question open, picking an option moves nowhere', async ($, on) =>
   await panel.unmount()
 })
 
+test('a question without a label shows on its row what the pane shows for it', async ($, on) => {
+  host(on, { 'q1-name.md': 'What should the module be called?' })
+  await $.command.run(orch(''))
+
+  const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
+
+  expect(await under(panel, 'FOR YOU')).toEqual(['q1 q1-name [ Answer ]'])
+
+  await panel.press({ key: 'question-q1-name' })
+
+  const ui = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...QUESTIONS })
+
+  expect(await paneTexts(ui)).toContain('q1-name')
+  await ui.unmount()
+  await panel.unmount()
+})
+
 test('a question without options is a free-text question: no option buttons, and its text alone is an answer', async ($, on) => {
   const state = host(on, { 'q1-name.md': '---\nlabel: Name it\n---\nWhat should the module be called?' })
   await $.command.run(orch(''))
@@ -783,7 +790,7 @@ test('a file with sub-questions lists each in the panel, and Send gives each its
 
   const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect(await titlesForYou(panel)).toEqual(['▾ q79#1 dev-inspect limits: Reply when a cap is hit [ Answer ]', '▾ q79#2 dev-inspect limits: Stop stage [ Answer ]'])
+  expect(await under(panel, 'FOR YOU')).toEqual(['q79#1 dev-inspect limits: Reply when a cap is hit [ Answer ]', 'q79#2 dev-inspect limits: Stop stage [ Answer ]'])
 
   await panel.press({ key: 'question-q79-dev-inspect#1' })
 

@@ -97,10 +97,13 @@ const tool = ($: any, name: string, input: Record<string, unknown> = {}) => $.to
 const notify = ($: any, id: string) =>
   $.prompt.submit({ text: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>`, origin: { kind: 'task-notification' }, wait: false } as never)
 
-/** An agent of the session ends its work. */
+/** A loop with an agent id ends: an agent's, or one of the engine's own. */
+const endLoop = ($: any, agentId: string) => $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, reason: 'answer', turnId: 'turn-9', agentId })
+
+/** An agent of the session ends its work: the engine lists it as completed then. */
 async function finishAgent($: any, state: Host, agentId: string): Promise<void> {
-  state.agents = []
-  await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, reason: 'answer', turnId: 'turn-9', agentId })
+  state.agents = [{ ...AGENT, id: agentId, status: 'completed' }]
+  await endLoop($, agentId)
 }
 
 /** The end of a turn of the main session, with the background tasks the engine lists then. */
@@ -240,6 +243,27 @@ test('an agent that finishes while the end of the turn looks what runs keeps the
   state.duringRead = () => finishAgent($, state, 'a1')
   await endTurn($)
   expect(state.duringRead).toBeNull()
+  expect(state.status).not.toBe(SAFE)
+})
+
+test("a loop of the engine's own that ends (a fork for compaction or memory) is no agent and leaves the message; a started agent the list no longer has does not", async ($, on) => {
+  const state = host(on)
+  await stopped($, state)
+  await endLoop($, 'fork-1')
+  expect(state.status).toBe(SAFE)
+  await startTurn($)
+  await endLoop($, 'fork-1')
+  expect((await endTurn($)).block).toBeUndefined()
+  expect(state.status).toBe(SAFE)
+
+  await orch($, '')
+  await spawn($)
+  await stopped($, state)
+  await endLoop($, 'new')
+  expect(state.status).not.toBe(SAFE)
+
+  await stopped($, state)
+  await finishAgent($, state, 'a1')
   expect(state.status).not.toBe(SAFE)
 })
 

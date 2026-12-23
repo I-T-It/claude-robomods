@@ -197,6 +197,8 @@ let isInTurn = false
 let turnVersion: { path: string; version: number } | null = null
 /** Whether the model called `safe_to_quit` in the turn that runs: only then does what still runs send it back. */
 let isSafeAsked = false
+/** The agents that were started, also those the host no longer lists. */
+const startedAgents = new Set<string>()
 /** The background tasks the agents started: they end with their agent, without a word of their own. */
 const agentTasks = new Set<string>()
 /** Runs out the button the panel waits on a second answer from (`pending`). */
@@ -750,6 +752,11 @@ async function noteChange($: EngineInterface, what: string): Promise<void> {
   const lastChange = { at: await $.clock.now(), what }
 
   await changeStop($, current => ({ ...current, lastChange, isSafe: false }))
+}
+
+/** Whether a loop is that of an agent. The engine runs loops of its own under such an id too, as for compaction and memory. */
+async function isAgent($: EngineInterface, agentId: string): Promise<boolean> {
+  return startedAgents.has(agentId) || (await $.agent.list()).some(agent => agent.id === agentId)
 }
 
 /** A background task the main session started. An agent's own go with the agent, whose end counts. */
@@ -2117,6 +2124,10 @@ export const register: Register = on => {
     const started = await next(e)
 
     if (started.deny === undefined) {
+      if (started.agentId !== undefined) {
+        startedAgents.add(started.agentId)
+      }
+
       await noteChange($, `agent "${e.description}" started`)
     }
 
@@ -2267,7 +2278,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
 
-    if (e.agentId !== undefined) {
+    if (e.agentId !== undefined && (await isAgent($, e.agentId))) {
       await noteChange($, `agent ${e.agentId} finished`)
     }
 

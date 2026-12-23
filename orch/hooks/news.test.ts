@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { News, NewsItem } from '../types'
-import { addNews, newsOf, NO_NEWS, recentNews, reportedNews, seeNews, whenOf } from './news'
+import { addNews, newsOf, NO_NEWS, oldestFirst, recentNews, reportedNews, seeNews, whenOf } from './news'
 
 const at = (day: number, hour: number): number => new Date(2026, 11, day, hour).getTime()
 const NOW = at(23, 14)
@@ -58,7 +58,35 @@ describe('what is new', () => {
   })
 })
 
+describe('the order it is read in', () => {
+  test('the oldest first and the newest last, items reported together in the order they were reported, and nothing stored changes', () => {
+    const news = addNews(addNews(addNews(NO_NEWS, [report('#1', 'a')], NOW), [report('#2', 'b'), report('#3', 'c')], NOW + 1), [report('#4', 'd')], NOW + 2)
+    const before = textsOf(news.fresh)
+
+    expect(textsOf(oldestFirst(news.fresh))).toEqual(['#1 a', '#2 b', '#3 c', '#4 d'])
+    expect(textsOf(news.fresh)).toEqual(before)
+  })
+
+  test('also for items that were stored in another order', () => {
+    const items: NewsItem[] = [
+      { about: '#2', text: 'b', urgent: null, at: at(23, 14) },
+      { about: '#1', text: 'a', urgent: 'damage', at: at(22, 23) },
+    ]
+
+    expect(textsOf(oldestFirst(items))).toEqual(['#1 a', '#2 b'])
+  })
+})
+
 describe('Seen', () => {
+  test('moves only the item it was given, and leaves the others new', () => {
+    const news = addNews(NO_NEWS, [report('#1', 'a'), report('#2', 'b'), report('#3', 'c')], NOW)
+    const seen = seeNews(news, news.fresh.filter(item => item.about === '#2'), NOW + 1)
+
+    expect(textsOf(seen.fresh)).toEqual(['#1 a', '#3 c'])
+    expect(textsOf(seen.earlier)).toEqual(['#2 b'])
+    expect(seen.earlier[0]?.seenAt).toBe(NOW + 1)
+  })
+
   test('moves what was on screen to Earlier, the last seen on top', () => {
     const first = addNews(NO_NEWS, [report('#1', 'a')], NOW)
     const second = addNews(seeNews(first, first.fresh, NOW + 1), [report('#2', 'b'), report('#3', 'c')], NOW + 2)

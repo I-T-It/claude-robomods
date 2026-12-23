@@ -5,7 +5,7 @@
 
 import type { BrokenTest, Hold, LiveTest, LiveTestCase, News, PullRequest, Question, TestCheckout } from '../types'
 import { isReady, isToTest, orderedCases, resultText } from './live-tests'
-import { whenOf } from './news'
+import { oldestFirst, whenOf } from './news'
 import { blocksOf, nameOf, orderQuestions } from './questions'
 
 export type ForYouItem =
@@ -149,7 +149,7 @@ export function briefingText({ repoName, now, errors, news, tests, broken, live,
     ...errors,
     news.fresh.length === 0
       ? section('New', 'Nothing new.', [])
-      : section('New', `since ${whenOf(oldest, now)} (${news.fresh.length})`, news.fresh.map(item => said(`${whenOf(item.at, now)} ${item.about} ${item.text}`))),
+      : section('New', `since ${whenOf(oldest, now)} (${news.fresh.length})`, oldestFirst(news.fresh).map(item => said(`${whenOf(item.at, now)} ${item.about} ${item.text}`))),
     section(
       'Live testing',
       live !== undefined

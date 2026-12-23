@@ -143,9 +143,9 @@ something to see are ready at once, it combines them locally, and you test them 
 ```text
 shop · changed just now
 ▾ NEW since 14:00 (2)                                                [ Seen ]
- ▾ 14:00 #43 Built. The click-through found a problem, its agent      remark
-             is fixing it.
- ▾ 14:00 #38 Passed its review. It waits for your code review.        remark
+ ▾ 14:00 #38 Passed its review, waits for your code review.   remark [ Seen ]
+ ▾ 14:09 #43 Built. The click-through found a problem, its    remark [ Seen ]
+             agent is fixing it.
 ▾ LIVE TESTING  Exporting orders                                 2 of 2 to do
    #41                                                  [ Open ] [ All OK ]
    The orders page can save a month of orders as a file.
@@ -173,7 +173,7 @@ nothing to send yet                                                  [ Send ]
 
 | Part | What is in it |
 | --- | --- |
-| New | What happened since you last looked. `Seen` moves it to `Earlier` |
+| New | What happened since you last looked, the oldest first and the newest last. The `Seen` on an item moves that item to `Earlier`, the `Seen` on the heading moves them all |
 | Live testing | The test on your checkout: each case with its steps and what you should see |
 | For you | What waits for you: approvals, questions, pull requests to review, to-dos |
 | Work | Running agents, pull requests, worktrees, and tests waiting their turn (`Test this`) |

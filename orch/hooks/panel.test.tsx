@@ -700,7 +700,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 }
 
 describe('news', () => {
-  test('is on top, newest first, until Seen, which moves it to Earlier', async ($, on) => {
+  test('is on top, oldest first with the newest last, until Seen, which moves it to Earlier', async ($, on) => {
     const state = host(on)
     const ui = await panel($, state)
 
@@ -708,7 +708,7 @@ describe('news', () => {
     await state.clock.advance(60_000)
     await news($, { about: '#40', text: 'is ready to test' })
 
-    expect(await under(ui, 'NEW')).toEqual(['▾ 14:01 #40 is ready to test remark', '▾ 14:00 #30 passed its review remark'])
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 passed its review remark [ Seen ]', '▾ 14:01 #40 is ready to test remark [ Seen ]'])
     expect(state.statuses.at(-1)).toBe('orch · 1 running · 4 for you · 2 new')
 
     await ui.press({ key: 'seen' })
@@ -719,7 +719,53 @@ describe('news', () => {
 
     await ui.press({ key: 'fold-new/Earlier' })
 
-    expect(await under(ui, 'NEW')).toHaveLength(3)
+    expect(await under(ui, 'NEW')).toEqual(['▾ Earlier (2)', '▸ 14:01 #40 is ready to test remark', '▸ 14:00 #30 passed its review remark'])
+    await ui.unmount()
+  })
+
+  test('each item has its own Seen, which moves that item to Earlier and leaves the others, and the one on the header moves the rest', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+    const seenKeys = async () => (await keysOf(ui)).filter(key => key.startsWith('seen-'))
+
+    await news($, { about: '#30', text: 'passed its review' }, { about: '#40', text: 'is ready to test' })
+    await state.clock.advance(60_000)
+    await news($, { about: '#50', text: 'is merged' })
+
+    const [oldest, middle, newest] = await seenKeys()
+
+    expect(await seenKeys()).toHaveLength(3)
+    expect(oldest).toContain('#30')
+    expect(middle).toContain('#40')
+    expect(newest).toContain('#50')
+
+    await ui.press({ key: middle ?? '' })
+
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 passed its review remark [ Seen ]', '▾ 14:01 #50 is merged remark [ Seen ]', '▸ Earlier (1)'])
+    expect((await titlesOf(ui))[0]).toBe('▾ NEW since 14:00 (2) [ Seen ]')
+    expect(state.statuses.at(-1)).toBe('orch · 1 running · 4 for you · 2 new')
+
+    await ui.press({ key: 'fold-new/Earlier' })
+
+    expect((await under(ui, 'NEW')).slice(-2)).toEqual(['▾ Earlier (1)', '▸ 14:00 #40 is ready to test remark'])
+
+    await ui.press({ key: 'seen' })
+
+    expect((await titlesOf(ui))[0]).toBe('▾ NEW nothing new')
+    expect(await under(ui, 'NEW')).toEqual(['▾ Earlier (3)', '▸ 14:01 #50 is merged remark', '▸ 14:00 #30 passed its review remark', '▸ 14:00 #40 is ready to test remark'])
+    expect(await seenKeys()).toEqual([])
+    await ui.unmount()
+  })
+
+  test('an urgent item has its own Seen too, and stays in its place by its time', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+
+    await $.tool.call({ tool: 'mcp__orch__news', tool_use_id: 'news-1', items: [{ about: '#30', text: 'lost work', urgent: 'damage' }] } as never)
+    await state.clock.advance(60_000)
+    await news($, { about: '#40', text: 'is ready to test' })
+
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 damage: #30 lost work remark [ Seen ]', '▾ 14:01 #40 is ready to test remark [ Seen ]'])
     await ui.unmount()
   })
 
@@ -766,7 +812,7 @@ describe('news', () => {
     noteFocus(undefined)
   })
 
-  test('that arrives while the user reads further down waits at the top, so that the text stays where it is', async ($, on) => {
+  test('that arrives while the user reads further down waits at the end of NEW, so that the text stays where it is', async ($, on) => {
     const state = host(on)
     const ui = await panel($, state)
     const scrolled = (offset: number) => ui.redraw({ ...PROPS, scroll: { offset, bodyRows: 40 } } as never)
@@ -774,14 +820,32 @@ describe('news', () => {
     await news($, { about: '#30', text: 'passed its review' })
     await linesOf(ui)
     await scrolled(12)
+    await state.clock.advance(1)
     await news($, { about: '#40', text: 'is ready to test' })
 
-    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 passed its review remark'])
-    expect((await linesOf(ui))[0]).toEndWith('1 more new, at the top')
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 passed its review remark [ Seen ]'])
+    expect((await linesOf(ui))[0]).toEndWith('1 more new, at the bottom of NEW')
 
     await scrolled(0)
 
-    expect(await under(ui, 'NEW')).toHaveLength(2)
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 passed its review remark [ Seen ]', '▾ 14:00 #40 is ready to test remark [ Seen ]'])
+    expect((await linesOf(ui))[0]).not.toContain('more new')
+    await ui.unmount()
+  })
+
+  test('the Seen of an item on screen while the user reads further down takes that item off, and the items that waited come in', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+    const scrolled = (offset: number) => ui.redraw({ ...PROPS, scroll: { offset, bodyRows: 40 } } as never)
+
+    await news($, { about: '#30', text: 'passed its review' })
+    await linesOf(ui)
+    await scrolled(12)
+    await state.clock.advance(1)
+    await news($, { about: '#40', text: 'is ready to test' })
+    await ui.press({ key: (await keysOf(ui)).find(key => key.startsWith('seen-')) ?? '' })
+
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #40 is ready to test remark [ Seen ]', '▸ Earlier (1)'])
     expect((await linesOf(ui))[0]).not.toContain('more new')
     await ui.unmount()
   })
@@ -795,7 +859,7 @@ describe('news', () => {
     await ui.input({ key: 'words', text: 'Which one?' })
     await news($, { about: '#30', text: 'is merged' })
 
-    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 is merged remark', 'Your remark on #30: Which one? [ Take back ]'])
+    expect(await under(ui, 'NEW')).toEqual(['▾ 14:00 #30 is merged remark [ Seen ]', 'Your remark on #30: Which one? [ Take back ]'])
 
     await ui.press({ key: (await keysOf(ui)).find(key => key.startsWith('back-')) ?? '' })
 
@@ -826,6 +890,24 @@ describe('a narrow terminal', () => {
 
       expect(await keysOf(ui), `${columns}`).toEqual(wide)
       expect(await sendLine(ui)).toEndWith(label)
+    }
+
+    await ui.unmount()
+  })
+
+  test('every item of NEW keeps its Seen at 40, 60 and 100 columns, and the Seen of the header', async ($, on) => {
+    const state = host(on)
+    const ui = await panel($, state)
+
+    await news($, { about: '#30', text: 'passed its review and waits for your code review before it can be merged' }, { about: '#40', text: 'is ready to test' })
+
+    for (const columns of [40, 60, 100]) {
+      await ui.redraw({ ...PROPS, bodyColumns: columns } as never)
+
+      const seenKeys = (await keysOf(ui)).filter(key => key.startsWith('seen'))
+
+      expect(seenKeys, `${columns}`).toHaveLength(3)
+      expect(seenKeys[0], `${columns}`).toBe('seen')
     }
 
     await ui.unmount()

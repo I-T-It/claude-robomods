@@ -77,7 +77,10 @@ export function addNews(news: News, reported: readonly Report[], now: number): N
   return recentNews({ fresh: [...added, ...news.fresh.filter(item => !isReplaced(item))], earlier: news.earlier.filter(item => !isReplaced(item)) }, now)
 }
 
-/** Seen, pressed with the items `shown` on screen: they go to Earlier. What came in since stays new, also when it replaced one of them. */
+/** The items as the user reads them: the oldest first, the newest last. Items reported together keep their order. The news itself is stored newest first. */
+export const oldestFirst = (items: readonly NewsItem[]): NewsItem[] => [...items].sort((first, second) => first.at - second.at)
+
+/** Seen, pressed with the items `shown` on screen, one item or all of them: they go to Earlier. What came in since stays new, also when it replaced one of them. */
 export function seeNews(news: News, shown: readonly NewsItem[], now: number): News {
   const isShown = (item: NewsItem): boolean => shown.some(other => other.about === item.about && other.at === item.at && other.text === item.text)
   const seen = news.fresh.filter(isShown).map(item => ({ ...item, seenAt: now }))

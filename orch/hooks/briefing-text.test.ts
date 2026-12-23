@@ -119,8 +119,8 @@ describe('/orch briefing', () => {
 GitHub cannot be reached
 
 **New** since 22 Dec 23:55 (2)
-- 14:09 [#21](https://example.test/21) passed its review
 - 22 Dec 23:55 q204 blocks [#58](https://example.test/58) and #77
+- 14:09 [#21](https://example.test/21) passed its review
 
 **Live testing** Messages in the basket: 1 of 2 to do
 - c19 Closing a message (test again: the others move up)

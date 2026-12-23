@@ -20,7 +20,7 @@ import { collectedOn, NO_DRAFT, reactionKey, sendLabel, unsentOf } from './draft
 import { foldKey, groupName, isFolded, isFoldedAtFirst, newsName, testName } from './folds'
 import type { PanelSection } from './folds'
 import { isReady, isToTest, orderedCases, resultText } from './live-tests'
-import { NO_NEWS, recentNews, whenOf } from './news'
+import { NO_NEWS, oldestFirst, recentNews, whenOf } from './news'
 import { shortOf } from './plan-comments'
 import {
   acceptGroupPrompt,
@@ -571,16 +571,27 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   // ---- New ----
 
   const isReadingBelow = isTerminal && e.props.scroll.offset > 0 && shownNews?.root === root
-  const fresh = isReadingBelow ? (shownNews?.items ?? []) : news.fresh
+  const fresh = isReadingBelow ? (shownNews?.items ?? []) : oldestFirst(news.fresh)
   const waitingAbove = news.fresh.filter(({ about, at }) => !fresh.some(shown => shown.about === about && shown.at === at)).length
 
   if (isTerminal) {
     shownNews = { root, items: fresh }
   }
 
+  // Seen: what is on screen goes to Earlier, and the items that waited while the user read further down come in.
+  const see = (shown: NewsItem[]) => () => {
+    shownNews = null
+
+    return pressSeen($, root, shown)
+  }
   const newsItem = (news: NewsItem, name: 'new' | 'earlier') =>
     textItem(
-      { section: name, name: newsName(news), right: [remark(news.about, news.text)], indent: name === 'new' ? 1 : 2 },
+      {
+        section: name,
+        name: newsName(news),
+        right: [remark(news.about, news.text), name === 'new' ? action(`seen-${newsName(news)}`, 'Seen', see([news])) : null],
+        indent: name === 'new' ? 1 : 2,
+      },
       whenOf(news.at, now),
       `${news.urgent === null ? '' : `${news.urgent}: `}${news.about} ${news.text}`,
       [remarkLine(news.about, news.text), sendAgainLine(reactionKey(remarkOn(news.about, news.text)))],
@@ -613,13 +624,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
     ],
     fresh.length === 0
       ? []
-      : [
-          action('seen', 'Seen', () => {
-            shownNews = null
-
-            return pressSeen($, root, fresh)
-          }),
-        ],
+      : [action('seen', 'Seen', see(fresh))],
   )
 
   // ---- Live testing ----
@@ -1098,7 +1103,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
     <Box flexDirection="column">
       <Text dimColor wrap="truncate-end">
         {data.repoName} · {changedLabel(now - (data.changedAt ?? data.fetchedAt))}
-        {waitingAbove === 0 ? '' : ` · ${waitingAbove} more new, at the top`}
+        {waitingAbove === 0 ? '' : ` · ${waitingAbove} more new, at the bottom of NEW`}
       </Text>
       {data.errors.map(error => (
         <Text color="error" wrap="truncate-end">

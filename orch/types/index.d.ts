@@ -128,7 +128,7 @@ export type BrokenTest = { id: string; missing: string[] }
  */
 export type NewsItem = { about: string; text: string; urgent: 'damage' | 'security' | 'stopped' | null; at: number }
 
-/** The news of a repo, newest first, with one item per `about`: `fresh` until the user presses Seen, then `earlier`. */
+/** The news of a repo, newest first as stored, with one item per `about`: `fresh` until the user presses Seen, then `earlier`. The panel and `/orch briefing` list `fresh` the other way round, the oldest first, the newest last (`oldestFirst`). */
 export type News = { fresh: NewsItem[]; earlier: (NewsItem & { seenAt: number })[] }
 
 /** Which sections and items of the panel are folded (true) or open, by `foldKey`: only those that differ from how they start. */

@@ -33,7 +33,7 @@ There are no skills. The mod does this by itself:
 | --- | --- |
 | Opens the pane | When a session starts. In a window too narrow for it, it stays hidden until you type `/progress` |
 | Reads task lists | From `TodoWrite`, `TaskCreate`, `TaskUpdate` and its own tool |
-| Adds a tool | `mcp__progress__tasks`, so a session without the built-in task tools can keep a list too |
+| Adds a tool | `mcp__progress__tasks`, in every session, so one without the built-in task tools can keep a list too |
 | Asks Claude to keep a list | A short rule in the system prompt, for work of 3 or more steps |
 | Asks each subagent too | One line at the end of its prompt. Forks, workflow agents and `orch:` agents do not get it |
 | Marks finished subagents | It checks every 3 seconds |

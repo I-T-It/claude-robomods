@@ -24,7 +24,7 @@ The user's tests stay as lines under `## Testing now`, and `## Up next` and `## 
 
 ## How to recognise what is there
 
-- **Already the baseline**: every file has a name from the table, or a line in `index.md`, and `state.md` has only the headings above. Then only do step 2 for the PRs, agents and worktrees in `state.md`, step 6 and the checks. Don't rewrite what is fine.
+- **Already the baseline**: every file has a name from the table, or a line in `index.md`, and `state.md` has only the headings above. Then only do step 2 for the PRs, agents and worktrees in `state.md`, steps 6, 8 and 9, and the checks. Don't rewrite what is fine.
 - **Older orch**: known names with older headings, such as `## Questions` in `state.md`, `## Todo`, `## Next (<what it waits for>)`, `## Running agents`, no `questions/` folder, an older `state.md` kept under another name.
 - **Notes by hand**: any names, or a single file with everything in it.
 
@@ -32,7 +32,7 @@ The user's tests stay as lines under `## Testing now`, and `## Up next` and `## 
 
 1. **Look at everything first.** List all files with their sizes and dates, without `archive/`. Read `index.md` and `state.md`, then the other text files, newest first. Read a file under 50 KB whole. Of a larger one read the headings and the newest part, and then what could still matter: a log or an old state is mostly history. Don't open databases, dumps and pictures; their name, size and who cites them tell enough.
 2. **Hold what is called active against the repo**, before you take it over:
-   - PRs: `gh pr list --state all --limit 1000 --json number,state,headRefName`. Merged or closed: finished. When `gh` can't answer, git can still show that a head is in the default branch (`git merge-base --is-ancestor <head> <default branch>`); that it is not there proves nothing, as a PR can be squashed.
+   - PRs: `gh pr list --state all --limit 1000 --json number,state,headRefName`. Merged or closed: finished. When `gh` can't answer, git can still show that one is merged: its head is in the default branch (`git merge-base --is-ancestor <head> <default branch>`), or a commit there names it (`git log --oneline <default branch> | grep -E '#<n>\b'`: `(#<n>)` at the end, or `Merge pull request #<n>`). Finding neither proves nothing.
    - Branches and worktrees: `git branch -a`, `git worktree list`, and for a worktree that is there whether it has work that was never pushed.
    - Tickets: their state, the way the repo's rules say to read them.
    - Agents: every agent of an earlier session is gone. What it left halfway becomes an item under `## In flight` with what is left, the branch, the worktree and `its agent is gone`. One that had finished is no item; its PR stands under `## Open PRs`.
@@ -52,9 +52,9 @@ The user's tests stay as lines under `## Testing now`, and `## Up next` and `## 
    | A choice the user made, or how they want it | `decisions.md`, with its date and their words |
    | How to set up, test or run something, and what went wrong before | `lessons.md` |
    | A plan, a spec, data for one | `plans/`, under a short name; the first line of a plan is `Slug: <its name>` |
-   | What happened, finished work, facts about code that has changed since | nowhere: it stays in the archive |
+   | A plan that was built, with the files of its name; what happened; facts about code that has changed since | nowhere: to the archive with it (step 7) |
 
-   Two decisions that say something different: keep both, the newer one last. A rule about how orch itself works (when to dispatch, how to ask, where files go) is old: the mod has its own rules now. So it stays in the archive, unless the user chose it and it differs from what `<mod>/rules/orch.md` says now. Then it goes to `decisions.md`, and in your summary.
+   What stands in the right file already, such as `decisions.md` or `lessons.md`, stays there as it is, long or not: weeding it out is for `/orch tidy`. Two decisions that say something different: keep both, the newer one last. A rule about how orch itself works (when to dispatch, how to ask, where files go) is old: the mod has its own rules now. So it goes to the archive, also out of `decisions.md`, unless the user chose it and it differs from what `<mod>/rules/orch.md` says now. Then it goes to `decisions.md`, and in your summary.
 4. **Turn questions into files**, `questions/q<number>-<topic>.md`. Keep the numbers the user knows. A question without one gets the next number after the highest. One that was answered gets no file; the answer goes to `decisions.md`.
 
    ```
@@ -74,7 +74,8 @@ The user's tests stay as lines under `## Testing now`, and `## Up next` and `## 
    - `.claude/orch-executor.md`, only when there is none: `<mod>/rules/new-repo.md` says what it holds. Take it from what these files and the repo say, and mark what you could not find. Keep it out of git with a line in `.git/info/exclude`.
    - The setup command of a worktree: when no file names one, say so in your summary. Making it is a job of its own.
 7. **Move the rest to `archive/older/`,** each file under its own path: what is only history, and the old files whose content you took over. A file that something still uses, such as data an open plan cites or a script the rules name, stays.
-8. **Add one line to `log.md`** with today's date: that the files were moved over, and where the old ones are.
+8. **The repo's own rules** (`.claude/orch-*.md`) are the project's. Change nothing in them. Name in your summary each line that points to a path, a command or a heading that is no longer there, or that says the opposite of `<mod>/rules/orch.md`, so the user can be asked. When nothing says whether they review code, name that too: without the line `Code review by the user: no` in `.claude/orch-project.md`, orch shows them each PR to review.
+9. **Add one line to `log.md`** with today's date: that the files were moved over, and where the old ones are.
 
 ## Check
 
@@ -86,4 +87,4 @@ The user's tests stay as lines under `## Testing now`, and `## Up next` and `## 
 
 ## Say in your summary
 
-In at most 15 lines: how many open jobs, PRs, questions, plans and decisions came over; which files went to the archive; what you left out, by group; what you could not check, for the user to say; the user's choices that differ from how orch works now; and whether a setup command is missing.
+In at most 15 lines: how many open jobs, PRs, questions, plans and decisions came over; which files went to the archive; what you left out, by group; what you could not check, for the user to say; the user's choices that differ from how orch works now; the lines of the repo's rules that no longer fit; and whether a setup command is missing.

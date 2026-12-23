@@ -309,13 +309,24 @@ Agents: 3
 - #12: waits
 '
 
-pr_states() { # <n> <state>...: what the fake gh answers, an issue with the state ISSUE
+pr_states() { # <n> <state>...: the PRs the fake gh lists
   local rows=''
   while (($#)); do
-    if [[ "$2" == ISSUE ]]; then rows+="\"p$1\":{\"__typename\":\"Issue\"},"; else rows+="\"p$1\":{\"__typename\":\"PullRequest\",\"state\":\"$2\"},"; fi
+    rows+="{\"number\":$1,\"state\":\"$2\"},"
     shift 2
   done
-  answer api.graphql "{\"data\":{\"repository\":{${rows%,}}}}"
+  answer list.all "[${rows%,}]"
+}
+
+an_old_number_in_a_long_list() {
+  project
+  all_done
+  printf '## Open PRs\n- #501: the menu, after #3\n- #502: the queue, for #700\n- #503: a table\n' >"$O/state.md"
+  # gh is asked for 500 PRs. #3 can be a PR that is not among them; #700 is newer than all of them, so it is none.
+  answer list.all "[$(seq 100 599 | sed 's/.*/{"number":&,"state":"MERGED"}/' | paste -sd,)]"
+  memory tidy "$ROOT"
+  assert_out 'moved #502, #503 (merged or closed)' 'a long list'
+  assert_file "$O/state.md" '#501' 'a number it can not know'
 }
 
 merged_prs_leave_open_prs() {
@@ -324,7 +335,7 @@ merged_prs_leave_open_prs() {
   printf '%s' "$OPEN_PRS" >"$O/state.md"
   mkdir -p "$ROOT/.claude/worktrees/agent-a18" "$ROOT/src/undo" "$SANDBOX/wt/themes"
   echo 'gitdir: x' >"$SANDBOX/wt/themes/.git"
-  pr_states 12 MERGED 13 CLOSED 14 MERGED 15 MERGED 16 OPEN 17 MERGED 18 MERGED 19 MERGED 20 MERGED 21 MERGED 90 ISSUE
+  pr_states 12 MERGED 13 CLOSED 14 MERGED 15 MERGED 16 OPEN 17 MERGED 18 MERGED 19 MERGED 20 MERGED 21 MERGED
   memory start "$ROOT"
   assert_status 0 'open PRs'
   assert_out 'moved #12, #13, #14, #19, #20' 'open PRs'
@@ -610,6 +621,7 @@ test_case 'a new folder has every migration done' new_folder
 test_case 'lines of merged and closed PRs leave Open PRs' merged_prs_leave_open_prs
 test_case 'without gh no PR is judged' without_gh
 test_case 'gh is asked once, and only about PRs that are named' one_question_for_the_prs
+test_case 'a number older than the PRs that are listed is not taken for an issue' an_old_number_in_a_long_list
 test_case 'Done of earlier days leaves state.md' done_of_earlier_days
 test_case 'a Done with a deeper heading below it stays' done_with_a_part_below_it
 test_case 'a heading in a code block is none' headings_in_a_code_block

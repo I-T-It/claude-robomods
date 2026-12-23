@@ -10,7 +10,6 @@
 #   pr comment / pr merge      are logged; merge runs $FAKE_GH/merge.hook (a bash script) if there is one, exits with
 #                              $FAKE_GH/merge.exit and prints $FAKE_GH/merge.err
 #   api .../stacks?...         prints $FAKE_GH/api.stacks (or api.stacks.1 ...): what -q makes of the PR's GitHub stack
-#   api graphql ...            prints $FAKE_GH/api.graphql
 #   stack merge                is logged; exits with $FAKE_GH/stack-merge.exit and prints $FAKE_GH/stack-merge.err
 # Every call is appended to $FAKE_GH/calls.log.
 
@@ -65,7 +64,6 @@ case "$1 $2" in
     [[ -f "$d/merge.exit" ]] && exit "$(<"$d/merge.exit")"
     exit 0 ;;
   "api "*stacks*) answer api.stacks ;;
-  "api graphql") answer api.graphql ;;
   "stack merge")
     [[ -f "$d/stack-merge.err" ]] && cat "$d/stack-merge.err" >&2
     [[ -f "$d/stack-merge.exit" ]] && exit "$(<"$d/stack-merge.exit")"

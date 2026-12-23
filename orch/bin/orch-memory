@@ -58,6 +58,7 @@ import sys
 LARGE = 20 * 1024 * 1024
 KEEP_DAYS = 30
 GH_TIMEOUT_S = 10
+LISTED_PRS = 500
 MIGRATION = re.compile(r'\b\d{4}-[a-z][a-z0-9-]*')
 HEADING = re.compile(r'^ {0,3}(#{1,6})\s+(.*?)[\s#]*$')
 FENCE = re.compile(r'^\s*(?:```|~~~)')
@@ -303,21 +304,20 @@ def open_prs(lines):
 
 
 def states_of(root, numbers):
-    """What GitHub says of each number: OPEN, MERGED or CLOSED for a PR, ISSUE, or nothing when it does not say. Asks for no text."""
-    asked = ' '.join(f'p{n}: issueOrPullRequest(number: {n}) {{ __typename ... on PullRequest {{ state }} }}' for n in numbers)
-    query = f'query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {asked} }} }}'
-
+    """What gh says of each number: OPEN, MERGED or CLOSED for a PR, ISSUE for what is no PR. Leaves out what it does not know."""
     try:
         run = subprocess.run(
-            ['gh', 'api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', f'query={query}'],
-            cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=GH_TIMEOUT_S,
+            ['gh', 'pr', 'list', '--state', 'all', '--limit', str(LISTED_PRS), '--json', 'number,state'],
+            cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=GH_TIMEOUT_S, check=True,
         )
-        # A number that is nothing there fails the call, and the others are still answered.
-        found = json.loads(run.stdout)['data']['repository'] or {}
+        states = {pr['number']: pr['state'] for pr in json.loads(run.stdout)}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return {}
 
-    return {int(key[1:]): item.get('state', 'ISSUE') for key, item in found.items() if item}
+    # These are the newest PRs: with a full list, an older number that is not in it can still be one.
+    oldest = min(states) if len(states) >= LISTED_PRS else 0
+
+    return {n: states.get(n, 'ISSUE') for n in numbers if n in states or n > oldest}
 
 
 def has_worktree(root, text):

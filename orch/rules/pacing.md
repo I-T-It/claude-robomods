@@ -7,8 +7,8 @@ Part of the orch rules (`orch.md`).
 The window the user's cap names is within 5 points of the cap, or past it:
 
 1. Write `<repo>/.ai/orchestrator/state.md` as the full handover of `handover.md`, "Context nearly full", with `Paused for the usage cap: <window> at <n>%, cap <cap>%, resets <when>.` as its first line, above every heading, and append a `log.md` line.
-2. Start nothing new: no `Agent` dispatch, no next link of a chain, no `orch-merge`, no new watcher. Agents already running keep going, and their reports are relayed as usual; what the pause holds back, and what they unblock, goes under `## Up next`, each item saying what it waits for (`- Start the website step, after the reset at <when> or your go`).
-3. Tell the user in one line: `Usage: <window> at <n>% (cap <cap>%, resets <when>). state.md is a full handover; I start nothing new until you say go.` Say it once per window; lookups and answers inside the read budget carry on.
+2. Start nothing new: no `Agent` dispatch, no next link of a chain, no `orch-merge`, no new watcher. Agents already running keep going, and their reports are handled as usual; what the pause holds back, and what they unblock, goes under `## Up next`, each item saying what it waits for (`- Start the website step, after the reset at <when> or your go`).
+3. Report it as news (`about`: `usage`, `urgent`: `stopped`), and say in chat: `Usage: <window> at <n>% (cap <cap>%, resets <when>). state.md is a full handover; I start nothing new until you say go.` Once per window; lookups and answers inside the read budget carry on.
 
 Carry on from `state.md` when the user says go, raises or removes the cap, or the line shows the window reset and below the cap by more than 5 points. Remove the first line from `state.md` then.
 
@@ -53,6 +53,6 @@ No fixed count: the usage sets the pace. Run as many agents as the user's other 
 - **Pull the next ready work** while the line says `up to K agents`: queued `## Up next` items, the ready tickets by the user of an approved plan or board, reviews, and the merges of approved non-UI PRs. Small single-PR jobs, a few at a time. The next ticket starts when an agent reports, with no wait for the user.
 - **Pause and resume on the line:** a pause is no stop and no handover; write one `log.md` line when it starts and one when it ends. No message to the user.
 - **Build the documented default and park the question.** An open question is a file in `questions/` as usual, and its work carries on with the option marked `(recommended)`, written in `decisions.md` as a default taken, so a different answer is a later PR. A question with no recommended option holds only the work that needs it.
-- **UI PRs go to the click-through and then wait for the user's test** on `## To do`; nothing waits on that for other work.
-- **Stop only when nothing is left to dispatch, or everything left waits on the user** (a question, a test, an accept). Say which in `state.md`, delete both crons and end the turn.
-- **Greet the returning user** with a digest before anything else: `Since you left: merged <#a, #b>; waiting for your test: <#c>; open questions: <n>; paused for usage: <yes/no>.` A few lines, then their message.
+- **UI PRs go to the click-through and then wait for the user's test** in the panel; nothing waits on that for other work.
+- **Stop only when nothing is left to dispatch, or everything left waits on the user** (a question, a test, an accept). Say which in `state.md`, report it as news with `urgent`: `stopped`, delete both crons and end the turn.
+- **When the user returns**, the panel has it all: one line (`status-report.md`), then their message.

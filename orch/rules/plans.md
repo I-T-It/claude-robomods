@@ -13,7 +13,7 @@ In the background, without `model` or `isolation`. The brief: the feature in the
 Every question goes in the panel as a question file (`questions.md`), never in a dialog.
 
 - **Ask while it explores.** Write the obvious first-round forks yourself as blocking question files, the agent's default marked `(recommended)`. Then end the turn. The agent's questions arrive as a notification.
-- **Relay each round** the same way: one file per question, its `Options:` as the options, its default marked `(recommended)`, `blocking: true`. When the user sends the answers, `SendMessage` them to the same agent (`questions.md`, "Answers"); they reach it mid-exploration too. It keeps its context. Repeat until it stops asking.
+- **Each round** goes in the same way: one file per question, its `Options:` as the options, its default marked `(recommended)`, `blocking: true`. When the user sends the answers, `SendMessage` them to the same agent (`questions.md`, "Answers"); they reach it mid-exploration too. It keeps its context. Repeat until it stops asking.
 
 ## 3. Write the plan and open it
 
@@ -21,7 +21,7 @@ Every question goes in the panel as a question file (`questions.md`), never in a
 2. Write it to `<repo>/.ai/orchestrator/plans/<slug>.md` (slug from its first line). Write a whole revision in one turn: the panel keeps the file as each of your turns left it as a version, v1 to vN, and needs nothing else from you.
 3. Open it with the tool `mcp__orch__open_plan`, `path` set to the absolute path (load it first with ToolSearch `select:mcp__orch__open_plan` if its schema is not loaded). Do not run `code`.
 4. The tool's result says whether the panel is on screen. If the tool is unavailable, or the panel could not be shown, give the path and tell the user to run `/orch plan` (it opens the plan you opened last, at any width; `/orch plan <path>` opens any other). If that is unavailable too, give the path and ask them to open it.
-5. Ask for the go in one line, e.g. `Plan is open in the Plan panel: <path>. Accept it there, comment on it and press Send, or say go.`
+5. Ask for the go in one line, e.g. `Plan is open in the Plan panel: <path>. Accept it there, comment on it and press Send, or say go.` Until it is settled, `Read the plan <title>: /orch plan` stands in `## To do`.
 
 ## 4. Approval
 

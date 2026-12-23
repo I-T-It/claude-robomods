@@ -29,6 +29,9 @@ and the most N for which it ends at its cap or under fit. The cap is FIVE_HOUR_C
 FIVE_HOUR_CAP_IDLE when they are idle. A 5-hour window with too little data (under 1 h or 2% moved, or agents that
 show no burn) keeps the even-rate check, which limits the agents to one while ahead of the even line.
 
+usage.json is rewritten only when a figure changes, so its percents count as current, however old its updatedAt is: the
+budget line, the hours left and the time to resume are all measured at the current time.
+
 Prints each window's percent used and percent gone, the 7-day line, a fit line per window, `agents that fit`, the
 verdict for N, and one line to act on:
   `dispatch: up to K agents`        K is 1 or more: the smaller of what the 7-day line and the 5-hour cap allow.
@@ -171,11 +174,11 @@ def read_anchor(resets_at):
     return None
 
 
-def start_anchor(resets_at, updated_at, used_percent):
+def start_anchor(resets_at, now, used_percent):
     """The window's start at 0%, or, when the usage is already above the line from there, this moment and percent."""
     start = resets_at - datetime.timedelta(days=7)
-    even_percent = TARGET_7D * hours_between(start, updated_at) / hours_between(start, resets_at)
-    return (updated_at, used_percent) if used_percent > even_percent else (start, 0)
+    even_percent = TARGET_7D * hours_between(start, now) / hours_between(start, resets_at)
+    return (now, used_percent) if used_percent > even_percent else (start, 0)
 
 
 def write_anchor(resets_at_text, anchor):
@@ -219,7 +222,7 @@ def main():
 
     limits = []  # the agents that fit, per window that limits
     not_projected = []
-    pauses = []  # per window that pauses dispatching: why, and the hours from usage.json's time until it no longer does
+    pauses = []  # per window that pauses dispatching: why, and the hours from now until it no longer does
     for key, name, span_seconds, min_hours, min_moved, recent_hours in WINDOWS:
         window = usage[key]
         resets_at = parse_time(window['resetsAt'])
@@ -232,15 +235,15 @@ def main():
         if resets_at <= now:
             print(f"{name}: the reset time has passed and usage.json is not refreshed, not judged")
             continue
-        hours_left = hours_between(updated_at, resets_at)
+        hours_left = hours_between(now, resets_at)
         if key == 'sevenDay':
             anchor = read_anchor(resets_at)
             if anchor is None:
-                anchor = start_anchor(resets_at, updated_at, used_percent)
+                anchor = start_anchor(resets_at, now, used_percent)
                 if agents is not None:
                     write_anchor(window['resetsAt'], anchor)
             rise = (TARGET_7D - anchor[1]) / hours_between(anchor[0], resets_at)
-            line_now = anchor[1] + rise * hours_between(anchor[0], updated_at)
+            line_now = anchor[1] + rise * hours_between(anchor[0], now)
             over_points = used_percent - line_now
             where = f"over the line by {over_points:.1f} points, {SLACK_POINTS} allowed" if over_points > SLACK_POINTS else 'on or under the line'
             print(f"{name} line: {line_now:.1f}% now, rising {rise:.2f}%/h from {anchor[1]}% at {anchor[0]:%Y-%m-%dT%H:%MZ} "
@@ -340,8 +343,8 @@ def main():
         print(f"{count_text}: {'fit' if fits else 'DO NOT FIT'}")
     print(dispatch)
     if allowed == 0:
-        resume = updated_at + datetime.timedelta(hours=max(wait for _, wait in pauses))
-        resume = max(resume, now).replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
+        resume = now + datetime.timedelta(hours=max(wait for _, wait in pauses))
+        resume = resume.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
         local = resume.astimezone()
         print(f"resume at {resume:%Y-%m-%dT%H:%MZ} ({local:%Y-%m-%d %H:%M} local, "
               f"cron {local.minute} {local.hour} {local.day} {local.month} *)")

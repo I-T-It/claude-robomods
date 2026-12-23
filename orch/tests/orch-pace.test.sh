@@ -412,6 +412,34 @@ its_files_are_under_the_home_without_a_config_dir() {
   [[ -s "$SANDBOX/home/.claude/plugins/data/orch/pace-samples.jsonl" ]] || fail 'the sample is not under ~/.claude for an empty CLAUDE_CONFIG_DIR'
 }
 
+# A usage.json that has not been rewritten since 09:55 (it only is when a figure changes): 2 h 5 min old at $NOW. The 7-day
+# anchor is 20% at 02:00, so the line rises 0.4875 %/h: 22.9% at 09:55, 24.9% at $NOW.
+a_stale_usage_file_is_judged_on_the_line_of_now() {
+  anchor_file 10 20
+  usage_file 2026-12-14T09:55:00.000Z 25 7
+  pace
+  assert_status 0 'nothing to fit'
+  assert_out '7-day line: 24.9% now' 'the line is measured now, not at usage.json'"'"'s time'
+  assert_out 'on or under the line' 'the usage has been caught up by the line'
+  assert_out 'dispatch: up to 1 agent' 'no pause'
+  assert_no_out 'resume at' 'no resume time'
+  PACE_NOW=2026-12-14T12:04:00Z pace
+  assert_out 'dispatch: up to 1 agent' 'no pause four minutes later either'
+}
+
+a_pause_on_a_stale_usage_file_resumes_when_the_line_catches_up() {
+  anchor_file 10 20
+  usage_file 2026-12-14T09:55:00.000Z 26 7
+  pace
+  assert_out 'dispatch: pause (7-day: 26% used, 1.1 points over the 24.9% line)' 'over the line of now'
+  assert_out 'resume at 2026-12-14T12:16Z' 'the line gains 0.125 points in 15 minutes'
+  PACE_NOW=2026-12-14T12:04:00Z pace
+  assert_out 'resume at 2026-12-14T12:16Z' 'a later run says the same'
+  PACE_NOW=2026-12-14T12:16:00Z pace
+  assert_out 'dispatch: up to 1 agent' 'the pause is over at the time it named'
+  assert_no_out 'resume at' 'and says no more of it'
+}
+
 test_case 'fits the agents the burn leaves room for' fits_the_agents_the_burn_leaves_room_for
 test_case 'does not fit more agents than the burn leaves room for' does_not_fit_more_agents_than_the_burn_leaves_room_for
 test_case 'keeps the even-rate lines' keeps_the_even_rate_lines
@@ -440,4 +468,6 @@ test_case 'usage errors exit 2' usage_errors
 test_case 'no usage.json: one line, nothing held back' no_usage_file_says_so_in_one_line
 test_case 'its files are under CLAUDE_CONFIG_DIR' its_files_follow_the_config_dir
 test_case 'its files are under ~/.claude without CLAUDE_CONFIG_DIR' its_files_are_under_the_home_without_a_config_dir
+test_case 'a stale usage.json is judged on the line of now' a_stale_usage_file_is_judged_on_the_line_of_now
+test_case 'a pause on a stale usage.json resumes when the line catches up' a_pause_on_a_stale_usage_file_resumes_when_the_line_catches_up
 finish

@@ -89,7 +89,7 @@ describe('stop and continue notes', () => {
     expect(text).toContain(`<mod> is ${ROOT}`)
     expect(text).toContain(`${ROOT}/rules/orch.md`)
 
-    const steps = ['read the memory', 'run the sweep', 'check every item under ## In flight', 'resume the agents that are alive', 'take over the work of the dead ones', 'create the edge wake-ups that apply', 'report what is next']
+    const steps = ['read the memory', 'run the sweep', 'check every item under ## In flight', 'resume the agents that are alive', 'take over the work of the dead ones', 'create the edge wake-ups that apply', 'report as news what finished and what was taken over', 'say in one line what is next']
     const at = steps.map(step => text.indexOf(step))
 
     expect(at).not.toContain(-1)
@@ -131,7 +131,9 @@ describe('agents note', () => {
     expect(text).not.toContain('hold new dispatches')
     expect(text).toContain('park every question as a file instead of waiting')
     expect(text).toContain('UI PRs go to the click-through and then wait for the user')
-    expect(text).toContain("greet the user's return with a short digest")
+    expect(text).toContain('report it as news when all work stopped')
+    expect(text).toContain('when the user returns say in one line what needs them first, as /orch briefing prints the rest')
+    expect(text).not.toContain('digest')
     expect(text).toContain('with more agents running than the line allows stop no agent: each finishes its job and nothing new starts until the line allows another')
     expect(text).not.toContain('the pause message')
     expect(text).not.toContain('TaskStop')

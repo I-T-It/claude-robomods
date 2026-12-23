@@ -2,7 +2,7 @@
 
 Part of the orch rules (`orch.md`).
 
-**The memory folder.** If `.ai/orchestrator/` does not exist, create it with three files before the first dispatch: `index.md`, an empty `state.md`, and a `.gitignore` containing a single `*`. That file lives inside the folder, so the folder ignores itself and the repo's own `.gitignore` stays untouched.
+**The memory folder.** If `.ai/orchestrator/` does not exist, create it before the first dispatch, with an empty `tests/` folder for the user's tests and three files: `index.md`, an empty `state.md`, and a `.gitignore` containing a single `*`. That last one lives inside the folder, so the folder ignores itself and the repo's own `.gitignore` stays untouched.
 
 **The executor rules file.** Every repo gets one local file, `<repo root>/.claude/orch-executor.md`, kept out of git through `.git/info/exclude` unless the team wants it committed. If it is missing, create it before the second executor in that repo. It holds:
 - the setup and teardown commands;

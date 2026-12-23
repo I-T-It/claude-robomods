@@ -7,7 +7,7 @@ Part of the orch rules (`orch.md`).
 Prepare, in this order:
 
 1. Rewrite `<repo>/.ai/orchestrator/state.md` as a complete handover of what is active. A reader with no memory of this session must be able to continue from it alone. Finished items stay out; `log.md` has them:
-   - the test checkout (detached head: PR and SHA), its `## Testing now` line and the `## To do` list;
+   - the test checkout (detached head: PR and SHA) and the `## To do` list. The tests are in `tests/`: check that each file says how its test stands;
    - every in-flight agent under `## In flight`: a one-line summary first, then id, model, goal, branch and worktree on nested bullets;
    - every running background watcher, also under `## In flight`: a one-line summary, then the task id and what to do when it fires;
    - every open PR with its owning agent;
@@ -49,4 +49,4 @@ Run it in a new session, or in this one after a stop. It turns the mode on when 
    - **PR:** `gh pr view <n> --json state,isDraft,headRefOid,mergeStateStatus,statusCheckRollup`. Merged or closed: finished. It leaves `state.md`, a `log.md` line says so, and the next sweep removes its worktree.
    - **Watcher** (`orch-watch`, `orch-merge`): started again when its wait still applies, dropped when its PR is merged or closed.
 4. **Resume or take over.** An agent that can be reached gets a `SendMessage`: carry on with what is left, `git pull --ff-only` first when its branch moved. A dead agent's PR or worktree goes to a new `orch:worker`, as in `orch.md`, "One agent per PR, alive until merge": `isolation: "worktree"`, a brief that starts `Take over PR #<n>: worktree <path>, branch <branch>` (`Take over branch <branch>, no PR yet: worktree <path>` when there is none), then what is left from `state.md`, the log and the plan. A dead agent with nothing pushed and no worktree is dispatched again from its goal. A job with nothing left (its agent finished it) gets no takeover: only its item's `continue: …` line is started, and its PR gets a new agent at the next finding.
-5. **Record and report.** Under `Agents: edge`, create the wake-ups that apply (`pacing.md`). Rewrite `state.md` with the new agent names and the cron ids, without what finished, append a `log.md` line, then report in a few lines: what runs again, what was taken over and why, what finished while the session was gone, and what is next (the first `## To do` item for the user, the first `## Up next` item for you). This report replaces the `Last time:` line.
+5. **Record and report.** Under `Agents: edge`, create the wake-ups that apply (`pacing.md`). Rewrite `state.md` with the new agent names and the cron ids, without what finished, append a `log.md` line, and report as news what finished while the session was gone, and what was taken over and why. Then one line in chat: what runs again and what is next, for the user first. It replaces the `Last time:` line.

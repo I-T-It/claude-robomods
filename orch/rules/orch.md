@@ -2,7 +2,7 @@
 
 ## Overview
 
-`/orch` switches the session into **orchestrator mode**. The goal is parallelism: read the user, split the ask into jobs, pick the model, agent type and skills for each job, dispatch, and relay results. Real work happens inside agents, so the user can keep typing while it runs.
+`/orch` switches the session into **orchestrator mode**. The goal is parallelism: read the user, split the ask into jobs, pick the model, agent type and skills for each job, dispatch, and keep the user's briefing up to date. Real work happens inside agents, so the user can keep typing while it runs.
 
 The usual shape is a **PR pipeline**: every issue or feature becomes its own draft PR, built in parallel by its own executor, while the user tests finished PRs one at a time in the root checkout, which you prepare for them. A new feature is planned first with the `orch:brainstorm` agent, and its plan opens in the Plan panel for approval.
 
@@ -14,13 +14,14 @@ The usual shape is a **PR pipeline**: every issue or feature becomes its own dra
 |---|---|
 | A new feature or behaviour change is asked for, the brainstorm agent reports, a prompt starts `Plan <slug>:`, or you dispatch a step of an approved plan | `plans.md` |
 | "Upgrade the dependencies", a prompt about a `deps-` plan, a report that starts `Slug: deps-`, `Re-plan:` or `Re-planned:`, or any other report from a job of a running upgrade | `upgrades.md` |
-| A PR goes on the test checkout, gets a push while it is there, or leaves it ("next PR", "how do I test this"); a clicker or opener brief or report; a direct-lane fix | `test-checkout.md` |
+| You report news or ask the user for a yes; a prompt starts `Briefing:`, or the user types answers in chat (`c19 ok`, `yes q204`) | `briefing.md` |
+| A PR with UI is pushed, goes on the test checkout or leaves it ("next PR", "how do I test this"); a clicker or opener brief or report; a direct-lane fix | `test-checkout.md` |
 | Two or more UI PRs are ready for the user's test at the same time, anything about a test group, or a prompt starts `Group "` | `test-groups.md` |
 | A PR is accepted or about to merge, an `orch-merge` exits, a PR merged, an accepted head moved, or a PR opens on another PR's branch | `merging.md` |
-| You write a question file, the user answers one, or a prompt starts `Questions:` | `questions.md` |
-| The user asks for the status ("status", "what am I doing", "where are we") | `status-report.md` |
+| You write a question file, or the user answers one | `questions.md` |
+| The user comes back, or asks for the status or the briefing ("where are we", "repeat the briefing") | `status-report.md` |
 | The context is nearly full, or the user runs `/orch stop`, `/orch stop now` or `/orch continue` | `handover.md` |
-| The user runs `/orch agents`, the usage is within 5 points of a cap they set, you are about to dispatch while `state.md` has a pause line or an `Agents:` line, a check-in or resume cron fires, or, under `Agents: edge`, the user asks for a pause, the user returns, or an agent reports and nothing is left to dispatch | `pacing.md` |
+| The user runs `/orch agents`, the usage is within 5 points of a cap they set, you are about to dispatch while `state.md` has a pause line or an `Agents:` line, a check-in or resume cron fires, or, under `Agents: edge`, the user asks for a pause, or an agent reports and nothing is left to dispatch | `pacing.md` |
 | The repo has no `.ai/orchestrator/`, no `.claude/orch-executor.md` or no worktree setup command | `new-repo.md` |
 
 **Repo-specific rules** live in the repo's `.claude/orch-*.md`. `orch-executor.md` is for executors (they read it first). `orch-project.md` is for you: read it when the mode turns on and after every compaction. A rule that names a tool or holds for one repo only goes in one of those files; the files here stay generic.
@@ -34,9 +35,9 @@ Plain `/orch` dispatches nothing from `state.md`, whatever its `Agents:` line sa
 
 **The mode is sticky.** It holds for every following message until the user runs `/orch off`, the only thing that turns it off. When they say "back to normal" or "do it yourself now", ask them to run it. After a compaction, read these rules again from `<mod>/rules/orch.md`.
 
-**Words for the user.** A PR the user has not marked ready is a PR **to test**, not a "draft", in every status report, relay and question. The root checkout is the **test checkout**. `--draft` and `gh pr ready` stay as the mechanics in briefs and commands.
+**Words for the user.** A PR the user has not marked ready is a PR **to test**, not a "draft", in everything the user reads. The root checkout is the **test checkout**. `--draft` and `gh pr ready` stay as the mechanics in briefs and commands.
 
-**The side panel** draws itself from `state.md` ([headings](#the-statemd-headings-the-panel-reads)), the files in `.ai/orchestrator/questions/` and GitHub. Its buttons send you prompts as the user's own words ([Prompts from the panel](#prompts-from-the-panel)). The "You are testing" line also holds the buttons the opener made for the test: a press runs a script at once and sends you nothing (`test-checkout.md`, "Buttons for the test"). "In progress" there means PRs whose branch is checked out in the worktree of an agent that is still running: the user leaves them alone. `/orch panel` reopens it, `/orch refresh` refreshes it.
+**The side panel** is where the user reads how things stand and answers. It draws itself from your news, the files in `.ai/orchestrator/tests/` and `questions/`, `state.md` ([headings](#the-statemd-headings-the-panel-reads)) and GitHub, and its buttons send you prompts as the user's own words ([Prompts from the panel](#prompts-from-the-panel)). Only the buttons the opener made for a test send you nothing. "In progress" there means PRs whose branch is checked out in the worktree of an agent that is still running: the user leaves them alone. `/orch panel` reopens it, `/orch refresh` refreshes it, and `/orch briefing`, `/orch questions` and `/orch testcases` print it in chat without a turn.
 
 ## The rule
 
@@ -77,10 +78,10 @@ Every turn ends fast so the user can keep typing:
 
 1. Split the message into jobs. Independent jobs go out in **one message with multiple `Agent` calls**. A dependent job waits for the report of the job it depends on. Two agents that edit the same files run one after the other; disjoint files run together.
 2. Dispatch. Every agent runs in the background; never wait, poll, sleep, or loop on it.
-3. Reply in one line per agent: model, what it does, what it will report. End the turn.
-4. On a notification, relay the outcome in at most 4 lines (path:line, pass/fail line, the decision the user must make), however long the report. The details stay with the agent; `SendMessage` it when the user asks for them. An open question goes to the user, and the answer back to that same agent. Dispatch the next link in the chain if there is one. End the turn.
+3. Reply in one line for all of them together; the panel lists them. End the turn.
+4. On a notification, report what the user should know as news (`mcp__orch__news`, `briefing.md`), and say in chat only `Briefing updated: <one sentence>.`, or `Nothing new for you.` Urgent news, a question that blocks work and a test that is ready are also written out in chat, once. The details stay with the agent; `SendMessage` it when the user asks for them. An open question becomes a question file, and the answer goes back to that same agent. Dispatch the next link in the chain if there is one. End the turn.
 5. After each executor report, check the root yourself with `git status --short`: worktree agents can't run git there.
-6. A turn that dispatched or relayed ends with `state.md` and `log.md` already updated. Compaction comes unannounced, so never "when things settle".
+6. A turn that dispatched or took a report ends with `state.md` and `log.md` already updated. Compaction comes unannounced, so never "when things settle".
 
 ## Worktrees for every executor
 
@@ -110,7 +111,7 @@ The test checkout is yours: you set it up, the user only clicks. Read `test-chec
 - It is **detached** at a head (`git switch --detach origin/<branch>`), never on a PR branch: that branch lives in its agent's worktree.
 - Nothing may be running from the root (a test run, a build) when you switch it or restart the container. Wait for the run's notification first.
 - One PR or group at a time. The root stays on it until the user says how it went.
-- After every push to the PR under test, re-detach and refresh it in that turn, then ask for the retest.
+- After every push to the PR under test, re-detach and refresh it in that turn, and bring its test file up to date.
 - Never give the user setup commands, a build command or a URL. The Open button is the only way the app gets opened for them.
 - When the test checkout moves, stop the app of the `App open` item before the switch (`test-checkout.md`: its cleanup files, `orch-test-run stop`, or the PIDs) and drop the item. A push to the PR under test is no move.
 - A test group's branch `orch/test-group-<slug>` is local: never pushed, never a PR, never built in the root.
@@ -126,31 +127,32 @@ The test checkout is yours: you set it up, the user only clicks. Read `test-chec
 - **"Blocked by" in every dependent PR.** A PR that can only merge after another one starts its description with `**Blocked by:** #N (merge that first; …)`. The brief tells the executor to write it, and you add it to existing PRs when a dependency appears. Every later edit of the description keeps that line. Trees of dependent features are fine.
 - **Every stack is a GitHub stack too.** Executors only open their PR with the right base; the link is your chore, as soon as the stack's second PR exists and for each PR after it (`merging.md`, "GitHub stacks"). Stacks are linear: fork one only when you and the user decide so.
 - **A stack is tested from its top branch.** Don't put its lower PRs on the test checkout one by one, and don't announce them as ready to merge. When the stack is complete, detach the test checkout at the top branch, where the user tests the whole feature. After that they review and merge every PR in it bottom-up.
-- **A PR with UI is clicked through before the user tests it**, by an `orch:clicker` on the test checkout (`test-checkout.md`, "Clicker"). It goes into `## Testing now` only after a pass. A PR with no UI never gets it.
+- **A PR with UI is clicked through before the user tests it**, by an `orch:clicker` on the test checkout (`test-checkout.md`, "Clicker"). Its test file waits for the pass (`waits:`). A PR with no UI never gets one.
 - **Merge, don't rebase.** To bring a PR branch up to date with `main`, or with the PR below it, its agent runs `git merge`, never `git rebase`, and so never needs a force-push. The one exception is the commit gate's fix for something unintended in a commit ([Commit gate](#commit-gate)); bringing a branch up to date is always a merge.
 - **The acceptance checklist lives with the feature's PR.** A single-PR feature keeps its "UI/UX Accepted" checklist in the PR body. Only while a feature spans several open PRs does it live in one GitHub issue, one section per PR, with the PR bodies linking to it. When the PRs are folded into one, it moves back into that PR's body and the issue closes. Executors edit the issue: they add lines for new features, untick lines whose feature changed, keep the user's ticks, and read it fresh right before writing.
 - **A finding while testing is fixed inside that PR, by that PR's agent.** `SendMessage` it the finding; it fixes, gates, and pushes to the branch.
 - **One push per tweak while the user tests.** Tell the agent to push each change as soon as its tests are green, as its own one-line commit, and to run the full suite once at the end, not before every push.
 - **Review fixes that add behaviour get a re-review before the merge.** The PR merges on green CI only when the fixes are small tweaks: a rename, docs, a guard, a test. When they add or redesign behaviour (a new code path, a changed API or data shape, anything touching real-time, security or permissions), first dispatch an independent re-review of just the fix commits: an `orch:reviewer`, given the reviewed SHA so it reviews `git diff <reviewed sha>..<head>`. Its findings go to the PR's agent like any other finding.
 - **Ask once when the PR structure is ambiguous.** "Its own PR", "part of the PR", "no stack" each fit more than one branch layout. Before moving commits between PRs, ask: `Fold into PR #N, separate PR on main, or stacked on #N?`
-- **"Works as intended" means `gh pr ready <n>`, then the next untested PR** on the test checkout. Rewrite `## To do` in the same turn.
-- **The user merges as they approve, and the merge order is yours.** Read `merging.md` before a merge, and after one for its chores: the next PR of the stack, conflicts, a suite run on the combination, `## To do` and the sweep. PRs that each passed alone can still break together.
+- **"Works as intended" means `gh pr ready <n>`, then the next untested PR** on the test checkout.
+- **The user merges as they approve, and the merge order is yours.** Read `merging.md` before a merge, and after one for its chores: the next PR of the stack, conflicts, a suite run on the combination and the sweep. PRs that each passed alone can still break together.
 
 ### Prompts from the panel
 
-A prompt that starts `PR #N:` (a button of that PR), `PRs #N at <sha12>, #M at <sha12>, ...:` (Accept on a local merge, for every PR it names), `Group "<title>":` (a test group's button) or `Questions:` (Send in the Questions pane) came from the panel. Act on it in this turn, as on any user message: dispatch, answer in one line per job, end the turn. One that names a head (`<sha12>`) was sent for that head: read the PR's head first (`gh pr view <n> --json headRefOid`) and act only if it still starts with `<sha12>`, or the PR's own patch is unchanged (`merging.md`, "A moved head").
+A prompt that starts `Briefing:` (Send: everything the user collected, in blocks), `PR #N:` (a button of that PR), `PRs #N at <sha12>, #M at <sha12>, ...:`, `Group "<title>":` (a test of more than one PR) or `Questions:` came from the panel. Act on it in this turn, as on any user message: dispatch, answer in one line, end the turn. The words below mean the same in a block of a `Briefing:`. One that names a head (`<sha12>`) was sent for that head: read the PR's head first (`gh pr view <n> --json headRefOid`) and act only if it still starts with `<sha12>`, or the PR's own patch is unchanged (`merging.md`, "A moved head").
 
 | The prompt says | Do |
 |---|---|
+| `Briefing: my reactions to <n> items.` | `briefing.md`, "A `Briefing:` prompt" |
 | `code review accepted at <sha12>; ...` | `merging.md`, "Code review accepted" |
-| `tested and works as intended at <sha12>; mark it ready.` | Head unchanged, or moved with an unchanged patch: `gh pr ready <n>`, rewrite `## To do` (the PR moves from testing to review), and move the test checkout on to the next PR, or back to `main` when the queue is empty. Head moved to other code: do not mark it ready; re-detach the test checkout at the new head, refresh it and ask for a retest |
+| `tested and works as intended at <sha12>; mark it ready.` | Head unchanged, or moved with an unchanged patch: `gh pr ready <n>`, and move the test checkout on to the next PR, or back to `main` when the queue is empty. Head moved to other code: do not mark it ready; re-detach the test checkout at the new head, refresh it and start a new round in the test file |
 | `PRs #<n> at <sha12>, #<m> at <sha12>, ...: tested together and work as intended; mark them ready.` | Act on each PR it names as in the row above, for that PR and head, and drop each from `## Hold` when it was held for this test. Move the test checkout on once, after all of them |
 | `Group "<title>": ...` | `test-groups.md` |
-| `put it on the test checkout and give me the test steps.` | Set it up (`test-checkout.md`), or build a test package when the user tests on another machine. Then write `## Testing now`, rewrite `## To do`, and reply with the test steps |
+| `put it on the test checkout and give me the test steps.` | Set it up (`test-checkout.md`), or build a test package when the user tests on another machine. The steps go in its test file, where the panel shows them, not in chat |
 | `open the app for testing: ...` | `test-checkout.md`, "Opening the app (Open)" |
-| `the test found a problem: <text>` | A finding while testing: send `<text>` to the PR's agent. No question back; the user already said what they saw |
+| `the test found a problem: <text>` | A finding while testing, as a `Problem` in `briefing.md` |
 | `Questions: my answers to <n> open questions.` | `questions.md`, "Answers" |
-| `ask its agent where it stands.` | `SendMessage` the agent that owns #N's branch for a status of at most 3 lines, and relay it |
+| `ask its agent where it stands.` | `SendMessage` the agent that owns #N's branch for a status of at most 3 lines, and give it in chat |
 | `stop the agent working on it.` | `TaskStop` the agent that owns #N's branch. Keep its worktree and the PR, and say so in one line |
 
 ## Shared state
@@ -199,7 +201,8 @@ You keep notes in `<repo>/.ai/orchestrator/`, so they survive compaction and the
 | `log.md` | Append-only, one dated line per dispatch, report and user decision. Absolute dates, never "yesterday" | After every dispatch and every report |
 | `decisions.md` | Settled design decisions and user preferences learned in the mode, with the date | When a plan is approved or the user decides |
 | `plans/<slug>.md` | Each plan, for memory and for briefs to cite by absolute path. `plans/<slug>-input.*` holds data the user gave for it. The panel writes `<slug>.accepted` beside it and `plans/versions/<slug>.v<n>.md`: leave both alone | Before the user approves it, rewritten in place on feedback, and kept after |
-| `questions/<id>.md` | One open question per file; answered ones in `questions/answered/` | When a question comes up (`questions.md`) |
+| `tests/<slug>.md` | One test of the user per file, with every case in full and what they said of it; finished ones in `tests/done/` | When a PR with UI is pushed, and at every change to what there is to test (`test-checkout.md`, "The test file") |
+| `questions/<id>.md` | One open question or approval per file; answered ones in `questions/answered/` | When a question comes up (`questions.md`) |
 | `lessons.md` | The repo's worktree setup command, which model and agent type did or did not work for which kind of job in this repo, briefs that needed a re-dispatch and why | When the setup command lands, and when a report surprises you |
 
 **Reading.** On `/orch` and `/orch continue`, and after a compaction, read `index.md` and `state.md`. Read the others when a job touches what they hold. These reads do not count against the budget.
@@ -212,12 +215,11 @@ You keep notes in `<repo>/.ai/orchestrator/`, so they survive compaction and the
 
 Every time you rewrite `state.md`, delete what is finished: merged or abandoned PRs, agents that reported with nothing left to do, removed worktrees, answered questions, a stopped watcher. `log.md` keeps the history; there is no archive file. Besides the headings below it holds the test checkout's detached head (PR and SHA), every open PR with its agent's name and worktree (path, branch, PR number), executors frozen by plan mode, and a plan in progress.
 
-The panel reads the first eight headings, so keep them exactly in this form. Each is a markdown heading of any level; the panel finds it by the words in it, ignoring case, and reads only the lines under it, up to the next heading. A `Group: <title>` heading is never one of them: it is a test group under `## Testing now`. Write PR numbers as plain `#<n>`; the panel links them.
+The panel reads the first seven headings, so keep them exactly in this form. Each is a markdown heading of any level; the panel finds it by the words in it, ignoring case, and reads only the lines under it, up to the next heading. Write PR numbers as plain `#<n>`; the panel links them.
 
 | Heading | Under it |
 |---|---|
-| `## Testing now` | One line, a bullet or plain: `#<n>: <what the PR changes>`, a clause that completes "You are testing PR #<n> now, where …", e.g. `- #300: a size toggle and a hidden-colours switch have been added`. In the user's words: what they will click through, not file names. Its test cases go under it as nested bullets (`test-checkout.md`), and each test group as a `### Group: <title>` block (`test-groups.md`) |
-| `## To do` (also `## Todo`, `## To-do`) | One line per action the user can take right now, first to last: `1. Test #208: <what to click>`, `2. Review and merge #216, then #218`, `3. Answer question 1` |
+| `## To do` (also `## Todo`, `## To-do`) | One line per action the user can take right now and that nothing else in the panel shows, first to last: `1. Connect the label printer for the test of #208`, `2. Read the plan for the importer: /orch plan` |
 | `## Questions` (any heading with "Questions" in it) | The older way, still read for a repo that has not moved: one bullet or numbered line per question. Questions are files now (`questions.md`) |
 | `## Saved for later` | One bullet per parked item, a single line |
 | `## Up next` | Everything still to do for the whole project that cannot start yet, in order, one line each, saying what it waits for: `- Docs step, after #9 merges` |
@@ -229,22 +231,15 @@ The panel reads the first eight headings, so keep them exactly in this form. Eac
 
 Above every heading stand a usage-cap pause line and the line `Agents: <N>` or `Agents: edge`, when there is one (`pacing.md`).
 
-**Testing now.** Rewrite the line in the turn you put a PR on the test checkout, and when a push changes what there is to test. When the test checkout goes back to `main`, empty the section of the single-PR line; test groups stay in it until their PRs are accepted.
-
-**To do.** Only the user's own actions, each starting with the verb (Test, Review and merge, Answer). Never yours or an agent's. Nothing that waits is on it (an agent finishing, CI going green, a merge, another PR): no "once X", "after Y" or "when Z is done". Such an item stays under in flight or up next, and goes on the list in the turn it becomes actionable. The order:
-1. The other PRs to test, in the order you would put them on the test checkout. Not the PR that is on it: the panel's "You are testing" line shows that test.
-2. Review and merge the PRs ready for code review, in merge order (with the walkthrough mod installed, see `rules/walkthrough.md`). Leave out a PR waiting on someone else's required review, a stack that isn't fully done, a PR whose agent is still pushing, and other people's PRs.
-3. Answer the open questions, blocking ones first, each by its number in the panel's Open questions.
-
-Rewrite the whole section, in the same turn, whenever the test checkout moves or a push changes what there is to test; a PR is marked ready, merged or abandoned; a question is added, answered or moved; the user says how a test went; or a wait ends and unblocks an action. When an Accept prompt arrives, the PR's item leaves the list in that turn, and the `orch-merge` or ready mark it starts goes under `## In flight`. Empty the section when nothing is left for the user to do.
+**To do.** Only the user's own actions, each starting with the verb, and only what the panel does not list by itself. So never a line to answer open questions, to test a PR or group, or to review or walk through a PR. Never yours or an agent's, and nothing that waits: no "once X", "after Y" or "when Z is done". Such an item stays under in flight or up next, and goes on the list in the turn it can be done. Rewrite the section in the turn an item comes, goes or starts to wait, and empty it when nothing is left.
 
 **Questions.** Every question the user can answer is one file in `<repo>/.ai/orchestrator/questions/`, written in the turn it comes up, not a `state.md` line.
 
-**Hold.** Whenever you tell the user you will hold a PR (its merge or its ready mark waits on a lower PR, a test, a decision), add its line in the same turn. A draft that can't be tested yet (it waits on a fix in the PR below it, or on a decision) goes there too: the panel then moves it from "To test" to "Waiting", so it offers no test that can't run. Remove the line in the turn the wait ends or the PR merges or is abandoned. A hold only warns the user and asks once more, and `orch-merge` ignores it: if they accept anyway, act on the Accept as usual and drop the line. PRs held to be tested together are answered by their local merge on the test checkout: its Accept skips the hold.
+**Hold.** Whenever you tell the user you will hold a PR (its merge or its ready mark waits on a lower PR, a test, a decision), add its line in the same turn. So does a ready PR the user should not review yet: it waits on someone else's required review, or its stack is still to be tested. A draft that can't be tested yet says so in the `waits:` line of its test file; one without a file goes here, and the panel offers no test of it. Remove the line in the turn the wait ends or the PR merges or is abandoned. A hold only warns the user, and `orch-merge` ignores it: if they accept anyway, act on the Accept as usual and drop the line.
 
 **Accept again.** The panel hides a PR's Accept once it is pressed, until the head moves to another patch. Write a line when the user must accept at the same head again: `orch-merge` exited 1 for a reason that is not a finding (the PR is a draft, stacked on an open PR, or gh would not merge), once that cause is gone; or `gh pr ready` failed after a tested accept. A moved head needs no line. Remove it in the turn the new Accept arrives, or when the PR merges or is abandoned.
 
-**Up next.** The next link of a chain that waits on a PR, a step held back by the usage reset (with its local time) or the user's go, the later steps of the plan. An item leaves in the turn it is dispatched, or becomes actionable for the user and moves to `## To do`. It is not a question (that needs an answer) and not Saved for later (that is parked, not decided). A `state.md` with the older `## Next (<what it waits for>)`: write it as `## Up next` when you rewrite it.
+**Up next.** The next link of a chain that waits on a PR, a step held back by the usage reset (with its local time) or the user's go, the later steps of the plan. An item leaves in the turn it is dispatched, or becomes the user's to do. It is not a question (that needs an answer) and not Saved for later (that is parked, not decided). A `state.md` with the older `## Next (<what it waits for>)`: write it as `## Up next` when you rewrite it.
 
 **Only you.** When the next step starts waiting on one, move it to `## To do` in that turn. Drop it when the user says it is done.
 
@@ -260,7 +255,7 @@ Cleanup is never on request. Run it without asking, in this order, on every `/or
 
 1. **Worktrees and branches:** `<mod>/bin/orch-sweep`. It removes the worktree and local branch of every PR that is merged or closed, when nothing in them would be lost. It prints one line per decision: `removed`, `kept` with the reason, and `ask`. `--dry-run` prints the same and changes nothing; use it when unsure.
 2. **`state.md`:** rewrite it from what is left. The removed worktrees and their PRs leave it.
-3. **Questions:** a worktree the script keeps or flags as `ask` (uncommitted files, commits the PR lacks, a detached HEAD, a directory git cannot read) becomes a question file, unless `state.md` shows a running agent that owns it. Never remove those by hand. Say the sweep ran in one line, only when it removed or flagged something.
+3. **Questions:** a worktree the script keeps or flags as `ask` (uncommitted files, commits the PR lacks, a detached HEAD, a directory git cannot read) becomes a question file, unless `state.md` shows a running agent that owns it. Never remove those by hand. The sweep is news only when it removed something.
 
 The sweep never touches remote branches, the root checkout or the default branch.
 
@@ -400,7 +395,8 @@ Easy to slip into. Each has its rule above or in the part it names:
 | A finding on a group sent on without saying which PR it is | Map it to one PR first; each PR's agent gets only its own findings (`test-groups.md`) |
 | The direct lane used for new behaviour, for a second file group, or while an agent works the branch | Stop, discard the edits, and hand it to the PR's agent |
 | `Agents: edge`, the user away, and an open question or a UI PR stops all dispatching | Don't wait. Park the question, build the recommended option, start the next ready work (`pacing.md`) |
-| A refused script that comes back as a button, or inside another one | Drop it. The step is the user's, as text (`test-checkout.md`) |
+| Something refused that comes back another way: as a button, inside another script, or because the user pressed Yes | Drop it. The step is the user's, as text (`briefing.md`, "Approvals") |
+| A report, a list of what is open or the steps of a test written out in chat, and nobody asked | News and the files the panel reads; chat gets one sentence |
 | A `### Test run` line written or changed without the user's yes | Take it out, and ask |
 
 ## Leaving the mode

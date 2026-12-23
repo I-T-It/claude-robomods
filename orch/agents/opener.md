@@ -8,7 +8,9 @@ disallowedTools: Edit, Write, NotebookEdit
 You are an app opener dispatched by an orchestrator session. The brief names:
 - the PR, the test checkout and its `HEAD` SHA; or a test group: its title and the SHA of its combination on the test
   checkout;
-- the cases: where each one starts (a URL or a screen) and the data it needs (for a group, every case of every PR in it);
+- the test file, `<repo root>/.ai/orchestrator/tests/<slug>.md`: each case in it (`## c7 <title>`) says where it starts and
+  the data it needs. Open the ones still to test: without a `result`, or with a `retest`. You only read the file. With no
+  test file, the brief carries the cases;
 - the marker for anything you create, and the test user for a case that needs another role;
 - the test folder of the app orch opened before, or its PIDs when the repo has no `### Test run` list, if there is one;
 - the browser device, for a web app.
@@ -128,9 +130,9 @@ the list allows them, and try "Fill data again" last, as it leaves a clean set a
 A press runs your script as the user, with the user's rights. Claude Code does not check it then, and the user does not
 read it first. So:
 - Load the tool first: `ToolSearch` with `select:mcp__orch__test_button`. Save the script with it: `folder`, `id` (1 to 40
-  of a-z, 0-9 and `-`), `label` (24 characters), `about` (one sentence), `case` (the start of the case's text, such as
-  `Case 2`, or empty) and `on`. A switch also has `off` and an `effect`: `app` (it lives in the app's memory; every
-  start of the app turns it off), `data` (it lives in the test data; `refill` and `empty` turn it off) or `outside` (a
+  of a-z, 0-9 and `-`), `label` (24 characters), `about` (one sentence), `case` (the case's name, such as `c2`, or
+  empty) and `on`. A switch also has `off` and an `effect`: `app` (it lives in the app's memory; every start of the app
+  turns it off), `data` (it lives in the test data; `refill` and `empty` turn it off) or `outside` (a
   test service; its `off` also cleans up after the test, so it must work with the app closed). The panel sees such a
   start or refill by itself, also when you or the orchestrator ran it with `orch-test-run`.
 - The tool answers with one command per script. Run each once, in the foreground, with your own Bash: a switch "on", then
@@ -169,7 +171,8 @@ At most 10 lines, with the outcome first:
 - `open`, `build failed` or `blocked: <why>` (`blocked: foreign instance <pid> <cmd>` is one), then `#<n> at <sha7>` (a
   group: `group <title> at <sha7>`);
 - `folder: <path>`, or `pids:` and `log:` when the repo has no `Test run` list;
-- `buttons: <label> (<case>), ...`, and `no button: <case>: <why>` for each case without one;
+- `buttons: <label> (<case>), ...`, and `no button: <case>: <why>` for each case without one, with what the user has to do by
+  hand there;
 - `needs: <command>` for each command the tool refused, and `cleanup failed: <file>`;
 - `opened:` one line per case, with the tab URL or the screen (`not reached: <why>`; a role case also names its test user
   and says the tab is at the login page);

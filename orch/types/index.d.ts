@@ -196,10 +196,13 @@ export type AgentHome = { cwd: string | null; isWorktree: boolean }
 
 /**
  * The last `/orch stop` or `/orch stop now` (`isNow`) of this session, run `at` (milliseconds), until work is picked up again.
- * `handover` is `state.md` as it was when the model called `safe_to_quit`; null before that, and again once it no longer
- * holds. `isSafe` is that the status line says it is safe to quit.
+ * `lastChange` is when an agent or background task last started or ended since, and which: a handover written before that is
+ * outdated. `isSafe` is that the status line says it is safe to quit.
  */
-export type Stop = { isNow: boolean; at: number; handover: string | null; isSafe: boolean }
+export type Stop = { isNow: boolean; at: number; handover: Handover | null; lastChange: { at: number; what: string } | null; isSafe: boolean }
+
+/** `state.md` as the model handed it over with `safe_to_quit`, and when it was written (milliseconds). */
+export type Handover = { text: string; writtenAt: number }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -217,6 +220,8 @@ declare module 'claude-code' {
       pending: PendingButton | null
       /** Null when no stop ran, and once work was picked up again. */
       stop: Stop | null
+      /** The ids of the background tasks that ran when the main session's last turn ended, or that it started since; not the agents' own. */
+      backgroundTasks: string[]
       agentHomes: Record<string, AgentHome>
       /** Whether the Up next list is folded, by repo root; the store key `upNextFolded:<root>` keeps it across sessions. */
       upNextFolded: Record<string, boolean>

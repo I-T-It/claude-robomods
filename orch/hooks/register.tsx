@@ -118,7 +118,7 @@ import {
   testingSummary,
   withChangedAt,
 } from './status'
-import { notSafeText, SAFE_TO_QUIT, SAFE_TO_QUIT_NOTED, SAFE_TO_QUIT_TOOL, stopBlockersOf } from './stop'
+import { isOutdated, notifiedTaskOf, notSafeText, SAFE_TO_QUIT, SAFE_TO_QUIT_NOTED, SAFE_TO_QUIT_TOOL, stopBlockersOf } from './stop'
 import type { RunningTask } from './stop'
 import { isTypedToOrchAgent, sendOrHold, TYPED_TO_AGENT_WARNING } from './typed'
 import type { HeldMessages } from './typed'
@@ -134,6 +134,7 @@ const planOffer = atom({ plugin: 'orch', key: 'planOffer' } as const, null)
 const planAsksAccept = atom({ plugin: 'orch', key: 'planAsksAccept' } as const, false)
 const pending = atom({ plugin: 'orch', key: 'pending' } as const, null)
 const stop = atom({ plugin: 'orch', key: 'stop' } as const, null)
+const backgroundTasks = atom({ plugin: 'orch', key: 'backgroundTasks' } as const, [])
 const agentHomes = atom({ plugin: 'orch', key: 'agentHomes' } as const, {})
 const upNextFolded = atom({ plugin: 'orch', key: 'upNextFolded' } as const, {})
 const accepts = atom({ plugin: 'orch', key: 'accepts' } as const, {})
@@ -196,6 +197,8 @@ let isInTurn = false
 let turnVersion: { path: string; version: number } | null = null
 /** Whether the model called `safe_to_quit` in the turn that runs: only then does what still runs send it back. */
 let isSafeAsked = false
+/** The background tasks the agents started: they end with their agent, without a word of their own. */
+const agentTasks = new Set<string>()
 /** Runs out the button the panel waits on a second answer from (`pending`). */
 let pendingTimer: Timer | null = null
 /** Whether the panel was seen holding the keyboard since `pending` was set: then it losing it (Esc, a click elsewhere) closes the question. */
@@ -736,20 +739,51 @@ async function setStop($: EngineInterface, next: Stop | null): Promise<void> {
   await showStatus($)
 }
 
+/** Changes the stop as it is now, if there is one: other hooks change it while this one waits. */
+async function changeStop($: EngineInterface, change: (current: Stop) => Stop): Promise<void> {
+  await update($, stop, current => (current === null ? null : change(current)))
+  await showStatus($)
+}
+
+/** An agent or background task started or ended: a handover written before that is outdated, and the status line stops saying it is safe to quit. */
+async function noteChange($: EngineInterface, what: string): Promise<void> {
+  const lastChange = { at: await $.clock.now(), what }
+
+  await changeStop($, current => ({ ...current, lastChange, isSafe: false }))
+}
+
+/** A background task the main session started. An agent's own go with the agent, whose end counts. */
+async function noteTaskStart($: EngineInterface, taskId: string | undefined, agentId: string | undefined): Promise<void> {
+  if (taskId === undefined) {
+    return
+  }
+
+  if (agentId !== undefined) {
+    agentTasks.add(taskId)
+
+    return
+  }
+
+  await update($, backgroundTasks, ids => [...ids, taskId])
+  await noteChange($, `task ${taskId} started`)
+}
+
+async function noteTaskEnd($: EngineInterface, taskId: string, how: string): Promise<void> {
+  await update($, backgroundTasks, ids => ids.filter(id => id !== taskId))
+  await noteChange($, `task ${taskId} ${how}`)
+}
+
 /** What keeps the stop that has a handover from being complete now (`stopBlockersOf`); empty when there is none. */
 async function stopBlockers($: EngineInterface, running: RunningAgent[], tasks: readonly RunningTask[]): Promise<string[]> {
-  const { isNow = false, handover = null } = (await read($, stop)) ?? {}
+  const stateMd = await readText($, stateMdOf(await repoRoot($)))
+  const { isNow = false, handover = null, lastChange = null } = (await read($, stop)) ?? {}
 
-  return handover === null ? [] : stopBlockersOf({ isNow, handover }, { stateMd: await readText($, stateMdOf(await repoRoot($))), agents: running, tasks })
+  return handover === null ? [] : stopBlockersOf({ isNow, handover }, { stateMd, lastChange, agents: running, tasks })
 }
 
 /** The handover no longer holds: the status line stops saying it is safe to quit, until the model calls `safe_to_quit` again. */
 async function endHandover($: EngineInterface): Promise<void> {
-  const current = await read($, stop)
-
-  if (current !== null && current.handover !== null) {
-    await setStop($, { ...current, handover: null, isSafe: false })
-  }
+  await changeStop($, current => ({ ...current, handover: null, isSafe: false }))
 }
 
 /**
@@ -770,7 +804,13 @@ async function takeHandover($: EngineInterface): Promise<{ deny: string } | { re
     return { deny: `${path} was not written since the stop: write it as a full handover first, then call this again.` }
   }
 
-  await setStop($, { ...current, handover: await readText($, path), isSafe: false })
+  const handover = { text: await readText($, path), writtenAt: Math.floor(written.mtimeMs) }
+
+  if (isOutdated(handover, current.lastChange)) {
+    return { deny: `${path} was written before this: ${current.lastChange?.what}. Bring it up to date first, then call this again.` }
+  }
+
+  await changeStop($, now => ({ ...now, handover, isSafe: false }))
   isSafeAsked = true
 
   return { result: SAFE_TO_QUIT_NOTED }
@@ -781,12 +821,20 @@ async function takeHandover($: EngineInterface): Promise<{ deny: string } | { re
  * complete. The answer says what is left, for the model that called `safe_to_quit` in this turn too early; null otherwise.
  */
 async function settleStop($: EngineInterface, tasks: readonly RunningTask[]): Promise<string | null> {
-  const current = await read($, stop)
   const wasAsked = isSafeAsked
 
   isSafeAsked = false
 
-  if (current === null || current.handover === null) {
+  const ids = tasks.filter(task => task.type !== 'subagent' && !agentTasks.has(task.id)).map(task => task.id)
+  const gone = (await read($, backgroundTasks)).filter(id => !ids.includes(id))
+
+  await update($, backgroundTasks, () => ids)
+
+  if (gone.length > 0) {
+    await noteChange($, `task ${gone.join(' and ')} ended`)
+  }
+
+  if (((await read($, stop))?.handover ?? null) === null) {
     return null
   }
 
@@ -798,7 +846,8 @@ async function settleStop($: EngineInterface, tasks: readonly RunningTask[]): Pr
     return wasAsked ? notSafeText(blockers) : null
   }
 
-  await setStop($, { ...current, isSafe: true })
+  // What started or ended while this looked is a change the handover does not know.
+  await changeStop($, now => ({ ...now, isSafe: now.handover !== null && !isOutdated(now.handover, now.lastChange) }))
 
   return null
 }
@@ -1933,7 +1982,7 @@ export const register: Register = on => {
 
       const isNow = stopArg[1] !== undefined
 
-      await setStop($, { isNow, at: await $.clock.now(), handover: null, isSafe: false })
+      await setStop($, { isNow, at: await $.clock.now(), handover: null, lastChange: null, isSafe: false })
       startCommandTurn($, isNow ? '/orch stop now' : '/orch stop', isNow ? STOP_NOW_PROMPT : STOP_PROMPT)
 
       return {
@@ -2068,7 +2117,7 @@ export const register: Register = on => {
     const started = await next(e)
 
     if (started.deny === undefined) {
-      await endHandover($)
+      await noteChange($, `agent "${e.description}" started`)
     }
 
     if (e.resume === undefined && started.deny === undefined && started.agentId !== undefined) {
@@ -2128,9 +2177,12 @@ export const register: Register = on => {
       // A guard is a safety net, not a gate: the command goes on.
     }
 
-    return withContext(await next(e), warning)
-  })
+    const result = await next(e)
 
+    await noteTaskStart($, (result.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId, e.agentId)
+
+    return withContext(result, warning)
+  })
 
   // The orchestrator opens a feature plan in the Plan pane with this tool.
   on('tool.call', { tool: 'mcp__orch__open_plan' }, async ($, e) => {
@@ -2143,6 +2195,33 @@ export const register: Register = on => {
     const opened = await openPlan($, path.trim())
 
     return opened.view.error === null ? { result: planOpenedText(path.trim(), opened, opened.view.isAccepted) } : { deny: opened.view.error }
+  })
+
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const result = await next(e)
+
+    await noteTaskStart($, (result.result as { taskId?: string } | undefined)?.taskId, e.agentId)
+
+    return result
+  })
+
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const result = await next(e)
+
+    if (e.tool === 'TaskStop' && result.deny === undefined && result.isError !== true) {
+      await noteTaskEnd($, e.task_id ?? e.shell_id ?? 'of the session', 'was stopped')
+    }
+
+    return result
+  })
+
+  // The engine tells the model that an agent or a background task is done, possibly after it wrote state.md.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') {
+      await noteTaskEnd($, notifiedTaskOf(e.text) ?? 'of the session', 'reported')
+    }
+
+    return next(e)
   })
 
   // The orchestrator completes a stop with this tool; the end of the turn, below, puts "It's safe to quit" on the status line.
@@ -2178,7 +2257,7 @@ export const register: Register = on => {
       const current = await read($, stop)
 
       if (current !== null && current.isSafe) {
-        await setStop($, { ...current, isSafe: false })
+        await changeStop($, now => ({ ...now, isSafe: false }))
       }
     }
 
@@ -2187,6 +2266,10 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+
+    if (e.agentId !== undefined) {
+      await noteChange($, `agent ${e.agentId} finished`)
+    }
 
     if (e.agentId === undefined) {
       await followPlan($).catch(() => undefined)

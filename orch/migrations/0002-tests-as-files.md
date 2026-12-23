@@ -31,7 +31,7 @@ Older ones can have no numbers, no groups, no `PRs:` line, or steps as plain tex
 
 Work only in `.ai/orchestrator/`. Change nothing in the repo or on GitHub, and leave the test checkout as it is.
 
-1. **Keep the original.** Copy `state.md` to `archive/before-0002-tests-as-files/state.md`, unless that copy is there. It is what you check against.
+1. **The original** is in `archive/before-0002-tests-as-files/`: `orch-memory begin` made that copy. It is what you check against. Without it, stop: run `begin` first (`README.md`, beside this file).
 2. **List what there is:** each single line and each group, with its PRs, their heads and every case with its marks. Ask GitHub for the state of each PR (its number and state are enough). A test of which every PR is merged or closed is over: write no file, and name it in your summary.
 3. **Write one file per test.**
    - `title`: the group's title, or what the single line says, short and in the user's words. The rest of what the lines of its PRs say goes below the frontmatter.
@@ -51,7 +51,7 @@ Work only in `.ai/orchestrator/`. Change nothing in the repo or on GitHub, and l
    - The steps, for every case that is not accepted. The old form has none, so look for them in this order: in the rest of `state.md` (often under `## Up next`, `## In flight` or notes), in `log.md` and `plans/` by the case or the PR, and in the PR's own text (read it the way the repo's rules say). Write them out one action per number, and what should happen after `See:`. Where you find nothing, write only what the case itself says, and name the case in your summary: never make up what the user should see.
 4. **Take the tests out of `state.md`:** the heading and everything under it, up to the next heading that is no `Group:`. What is left over there and is no case (a note about the data, an app that is open) moves to the case or test it is about, or to `## In flight`. Steps you found elsewhere in `state.md` go from there too, once the test file has all of them; what else that line says stays.
 5. **Shorten `## To do`:** out goes every line to test a PR or group that has a file, to review, walk through or merge an open PR, and to answer questions that have a file, also in general words (`Answer the open questions`). When such a line says more than that, such as an order or a reason, the extra goes with it: on a `## Hold` line, or in the test or question file. Everything else stays word for word.
-6. **`index.md`** gets a line for `tests/`, when it has none.
+6. **`index.md`** gets a line for `tests/`, when it has none, or is made when there is none.
 7. **The repo's own rules** (`.claude/orch-*.md`) are the project's. Change nothing in them. Name in your summary each line that speaks of `## Testing now` or of test steps in chat, so the user can be asked.
 
 ## Check

@@ -27,7 +27,7 @@ Every question goes in the panel as a question file (`questions.md`), never in a
 
 The go is the Accept button in the panel or the user's go in chat. The panel sends its answers as prompts that start `Plan <slug>:` (the plan file's name without `.md`):
 
-- `Plan <slug>: accepted. Start execution.` is the go. In this turn, log the approval in `decisions.md` and `log.md`, then dispatch wave 1 (below). The panel keeps the acceptance in `plans/<slug>.accepted`; feedback sent from the panel takes it back, and the revised plan is accepted again.
+- `Plan <slug>: accepted. Start execution.` is the go. In this turn, log the approval in the decisions and in `log.md`, then dispatch wave 1 (below). The panel keeps the acceptance in `plans/<slug>.accepted`; feedback sent from the panel takes it back, and the revised plan is accepted again.
 - `Plan <slug>: feedback: <text>` is a rejection with feedback. After the general feedback (or `N comments on the plan.` when there is none) comes each comment: `Comment 1 of 3, on v2, in section "<heading>", line <n>:`, the text it is on as a quote (`>`), and what the user says about it. The version, section and line are those the text was selected in, so look the quote up in the plan as it is now. `on v1 (v3 no longer has this text)` means the newest version, v3, does not have that text. `SendMessage` the whole prompt to the brainstorm agent, every comment with its quote, write its revision over the same file, and ask again in one line. The panel shows the new version once your turn ends; call `open_plan` again only if the user closed it.
 
 A go or feedback typed in chat means the same. The user may edit the file themselves; once they say go, build from the file as it is on disk.
@@ -40,3 +40,4 @@ A go or feedback typed in chat means the same. The user may edit the file themse
 - **A plan that says "one executor" for a track** means one track of stacked PRs, one agent per ticket. One agent across several PRs only with the user's explicit go.
 - Each brief cites the plan's absolute path and its step (the folder is git-ignored, so worktrees lack it) and carries "TDD: write the test, watch it fail, make it pass".
 - **The next wave** goes out as soon as the one before it reports, not when its PRs merge: a step that builds on an unmerged PR branches off it and targets it as base. Waves chain where possible, so each step has one PR to sit on.
+- **A finished plan**, with every step merged or dropped, moves to `plans/done/` with all that has its name: `<slug>.*`, `<slug>-input.*`, and `versions/<slug>.v*` to `plans/done/versions/`.

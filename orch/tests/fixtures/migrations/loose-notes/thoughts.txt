@@ -1,0 +1,6 @@
+scale model of the harbour, notes
+
+- the crane prints in 3 parts, glue comes off at the base. use the wider base (decided 12 january)
+- still open: do we paint before or after gluing?
+- next: the lighthouse, then the small boats
+- printer profile for the fine parts is in printer-fine.ini

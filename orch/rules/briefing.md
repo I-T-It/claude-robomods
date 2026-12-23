@@ -68,7 +68,3 @@ The invoices of release 2 are a cent off as well. The branch is shared, so every
   For these only the user's own words in chat count, never a press.
 - **Yes:** do exactly the action in the block and nothing beside it, then move the file to `questions/answered/`. **No:** leave it, move the file, and tell the agent that waits for it.
 - **A yes never works around a refusal.** When a deny rule, a guard or auto mode refuses the action, stop. Say in chat what was refused and what the user can type or run themselves. Do not try it another way, in another form, or as another approval.
-
-## A project without a `tests/` folder
-
-It keeps the older form until its migration ran (`<mod>/migrations/0002-tests-as-files.md`): its tests stay under `## Testing now` in `state.md` as they are written there, a test the user can do also has its line in `## To do` (`Test #208: the price list`), and the buttons send at once, with the words above behind `PR #<n>:` or `Group "<title>":`.

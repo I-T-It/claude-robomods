@@ -1,6 +1,6 @@
 # Question files
 
-Part of the orch rules (`orch.md`). Each question is one file in `<repo>/.ai/orchestrator/questions/`, named for its number and topic (`q57-deck-loading.md`). The panel shows each under For you as one short row, blocking ones first: its number, its `label` and Answer (`q57 Loading onto a playing deck`). Answer opens the Questions pane, with the full text and the options, where the user picks one, types, or both. `/orch questions` prints the full text too. The number stays the question's name, so no two files share one, answered ones included.
+Part of the orch rules (`orch.md`). Each question is one file in `<repo>/.ai/orchestrator/questions/`, named for its number and topic (`q57-deck-loading.md`). The panel shows each under For you as one short row, blocking ones first: its number, its `label` and Answer (`q57 Loading onto a playing deck`). Answer opens the Questions pane, with the full text and the options, where the user picks one, types, or both. `/orch questions` prints the full text too. The number stays the question's name, so no two files share one, those in `questions/answered/` and `archive/questions/` included.
 
 ## Format
 
@@ -45,7 +45,7 @@ PR #616 caps the debug-only dev-inspect server.
 
 An answer comes in a `Briefing:` prompt, or with Send in the Questions pane, which sends the answers alone: `Questions: my answers to <n> open questions.` Either has one block per answered question: its file id (`<file id>#<n>` for a part) and label, then `Picked: <letter>) <option text>` and/or `Text: <free text>`. Only the questions named are answered; the others stay open. The picked option and the text together are the answer: the text changes or adds to the option. For each, in this turn:
 
-1. Read its file, and write the answer into the issue it belongs to (or `decisions.md` when it has none).
+1. Read its file, and write the answer into the issue it belongs to (or the decisions, by topic, when it has none).
 2. A question an agent waits on gets the answer by `SendMessage`.
 3. Move the file to `questions/answered/`. A file with numbered sections moves once every part of it is answered; until then leave it as it is.
 4. A follow-up question is a new file.

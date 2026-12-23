@@ -12,7 +12,7 @@ Prepare, in this order:
    - every running background watcher, also under `## In flight`: a one-line summary, then the task id and what to do when it fires;
    - every open PR with its owning agent;
    - decisions pending with the user;
-   - everything still to do that cannot start yet, under `## Up next`.
+   - everything still to do that cannot start yet, under `## Up next` in `next.md`.
 2. Append a `<repo>/.ai/orchestrator/log.md` line saying a handover was written, with the absolute date.
 3. Check every in-progress plan is saved under `<repo>/.ai/orchestrator/plans/`. Copy any that is not.
 
@@ -41,7 +41,7 @@ Do not say it is safe before every agent has reported, or been stopped and recor
 
 Run it in a new session, or in this one after a stop. It turns the mode on when it is off, the same as `/orch`. Run these in order:
 
-1. **Read the memory:** `<repo>/.ai/orchestrator/index.md`, `state.md` and the repo's `.claude/orch-project.md`, then the `plans/` files and `decisions.md` lines that the in-flight jobs cite. A `state.md` with nothing active: say so in one line and stop. A `state.md` that starts with a usage-cap pause line: the cap still rules (`pacing.md`), and nothing is dispatched until it says to carry on.
+1. **Read the memory:** `<repo>/.ai/orchestrator/index.md`, `state.md`, `next.md` and the repo's `.claude/orch-project.md`, then the `plans/` and `decisions/` files that the in-flight jobs cite. A `state.md` with nothing active: say so in one line and stop. A `state.md` that starts with a usage-cap pause line: the cap still rules (`pacing.md`), and nothing is dispatched until it says to carry on.
 2. **Run the sweep.** The worktree of an in-flight item that the sweep keeps or flags (uncommitted files, a detached HEAD) is no question: it is where the takeover below continues. Do not ask about it.
 3. **Check every item under `## In flight`**, and every open PR with its owning agent in `state.md`:
    - **Agent:** listed by `ListAgents`, or reached by `SendMessage` (also after it reported or was stopped)? "No transcript found" or not listed: it is dead. After a restart every agent is.

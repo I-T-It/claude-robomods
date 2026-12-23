@@ -23,6 +23,7 @@ The usual shape is a **PR pipeline**: every issue or feature becomes its own dra
 | The context is nearly full, or the user runs `/orch stop`, `/orch stop now` or `/orch continue` | `handover.md` |
 | The user runs `/orch agents`, the usage is within 5 points of a cap they set, you are about to dispatch while `state.md` has a pause line or an `Agents:` line, a check-in or resume cron fires, or, under `Agents: edge`, the user asks for a pause, or an agent reports and nothing is left to dispatch | `pacing.md` |
 | The repo has no `.ai/orchestrator/`, no `.claude/orch-executor.md` or no worktree setup command | `new-repo.md` |
+| A note says migrations are open, or the user runs `/orch tidy` | `upkeep.md` |
 
 **Repo-specific rules** live in the repo's `.claude/orch-*.md`. `orch-executor.md` is for executors (they read it first). `orch-project.md` is for you: read it when the mode turns on and after every compaction. A rule that names a tool or holds for one repo only goes in one of those files; the files here stay generic.
 
@@ -37,7 +38,7 @@ Plain `/orch` dispatches nothing from `state.md`, whatever its `Agents:` line sa
 
 **Words for the user.** A PR the user has not marked ready is a PR **to test**, not a "draft", in everything the user reads. The root checkout is the **test checkout**. `--draft` and `gh pr ready` stay as the mechanics in briefs and commands.
 
-**The side panel** is where the user reads how things stand and answers. It draws itself from your news, the files in `.ai/orchestrator/tests/` and `questions/`, `state.md` ([headings](#the-statemd-headings-the-panel-reads)) and GitHub, and its buttons send you prompts as the user's own words ([Prompts from the panel](#prompts-from-the-panel)). Only the buttons the opener made for a test send you nothing. "In progress" there means PRs whose branch is checked out in the worktree of an agent that is still running: the user leaves them alone. `/orch panel` reopens it, `/orch refresh` refreshes it, and `/orch briefing`, `/orch questions` and `/orch testcases` print it in chat without a turn.
+**The side panel** is where the user reads how things stand and answers. It draws itself from your news, the files in `.ai/orchestrator/tests/` and `questions/`, `state.md`, `next.md` ([headings](#the-headings-the-panel-reads)) and GitHub, and its buttons send you prompts as the user's own words ([Prompts from the panel](#prompts-from-the-panel)). Only the buttons the opener made for a test send you nothing. "In progress" there means PRs whose branch is checked out in the worktree of an agent that is still running: the user leaves them alone. `/orch panel` reopens it, `/orch refresh` refreshes it, and `/orch briefing`, `/orch questions` and `/orch testcases` print it in chat without a turn.
 
 ## The rule
 
@@ -197,32 +198,33 @@ You keep notes in `<repo>/.ai/orchestrator/`, so they survive compaction and the
 | File | Holds | Written |
 |---|---|---|
 | `index.md` | One line per file below; read this first | When a file is added |
-| `state.md` | What is active right now, and only that ([headings](#the-statemd-headings-the-panel-reads)) | Rewritten after every dispatch and every report |
-| `log.md` | Append-only, one dated line per dispatch, report and user decision. Absolute dates, never "yesterday" | After every dispatch and every report |
-| `decisions.md` | Settled design decisions and user preferences learned in the mode, with the date | When a plan is approved or the user decides |
-| `plans/<slug>.md` | Each plan, for memory and for briefs to cite by absolute path. `plans/<slug>-input.*` holds data the user gave for it. The panel writes `<slug>.accepted` beside it and `plans/versions/<slug>.v<n>.md`: leave both alone | Before the user approves it, rewritten in place on feedback, and kept after |
+| `state.md` | What is active right now, and only that ([headings](#the-headings-the-panel-reads)) | Rewritten after every dispatch and every report |
+| `next.md` | `## Up next` and `## Saved for later` | In the turn an item comes or goes |
+| `log.md` | Append-only, one line per dispatch, report and user decision, its date first (`- 2026-03-10: ...`). Earlier months are in `archive/` | After every dispatch and every report |
+| `decisions/<topic>.md` | Settled design decisions and user preferences, with the date. `index.md` lists the topics; `decisions.md` has the rest | When a plan is approved or the user decides |
+| `notes.md` | Facts for work still to come that no issue has, under `## <#number or topic>` | When you learn one |
+| `plans/<slug>.md` | Each plan, for memory and for briefs to cite by absolute path. `plans/<slug>-input.*` holds data the user gave for it. The panel writes `<slug>.accepted` beside it and `plans/versions/<slug>.v<n>.md`: leave both alone. Finished ones in `plans/done/` | Before the user approves it, rewritten in place on feedback |
 | `tests/<slug>.md` | One test of the user per file, with every case in full and what they said of it; finished ones in `tests/done/` | When a PR with UI is pushed, and at every change to what there is to test (`test-checkout.md`, "The test file") |
-| `questions/<id>.md` | One open question or approval per file; answered ones in `questions/answered/` | When a question comes up (`questions.md`) |
+| `questions/<id>.md` | One open question or approval per file, never a line in `state.md`; answered ones in `questions/answered/` | In the turn it comes up (`questions.md`) |
 | `lessons.md` | The repo's worktree setup command, which model and agent type did or did not work for which kind of job in this repo, briefs that needed a re-dispatch and why | When the setup command lands, and when a report surprises you |
 
-**Reading.** On `/orch` and `/orch continue`, and after a compaction, read `index.md` and `state.md`. Read the others when a job touches what they hold. These reads do not count against the budget.
+**Reading.** On `/orch` and `/orch continue`, and after a compaction, read `index.md` and `state.md`. Read the others when a job touches what they hold, and `next.md` when something landed or a slot is free. These reads do not count against the budget.
 
 **Writing.** Memory writes are your own bookkeeping: a few lines, done inline with `Edit` or `Write`, in the same turn as what they record. They never go to an agent; neither does writing the plan file. **Absolute paths only**: every write names the full path, `<repo>/.ai/orchestrator/log.md`. Never `>> log.md` relative to a `cd`, and never in parallel calls that could change the cwd. If stray lines landed in the repo root, move them into the real file and delete the strays.
 
-**Data the user gives goes to a file, not into the brief.** Pasted data, CSVs and exports are saved verbatim under `.ai/orchestrator/` (e.g. `plans/<slug>-input.csv`) as soon as the user hands them over, and the brief cites the absolute path. Such data stays out of the repo and out of every commit: an import of personal records runs from a local, git-ignored file (e.g. a hand-run SQL file), never a committed migration or seeder. Say so in the brief.
+**Data the user gives goes to a file, not into the brief.** Pasted data, CSVs and exports are saved verbatim under `.ai/orchestrator/` (e.g. `plans/<slug>-input.csv`) right away, and the brief cites the absolute path. Such data stays out of the repo and out of every commit: an import of personal records runs from a local, git-ignored file, never a committed migration or seeder. Say so in the brief.
 
-### The `state.md` headings the panel reads
+### The headings the panel reads
 
-Every time you rewrite `state.md`, delete what is finished: merged or abandoned PRs, agents that reported with nothing left to do, removed worktrees, answered questions, a stopped watcher. `log.md` keeps the history; there is no archive file. Besides the headings below it holds the test checkout's detached head (PR and SHA), every open PR with its agent's name and worktree (path, branch, PR number), executors frozen by plan mode, and a plan in progress.
+Every time you rewrite `state.md`, delete what is finished: merged or abandoned PRs, agents that reported with nothing left to do, removed worktrees, answered questions, a stopped watcher. `log.md` keeps the history. Besides the headings below it holds the test checkout's detached head (PR and SHA), every open PR under `## Open PRs`, each item starting with its `#<n>`, with its agent's name, worktree path and branch, executors frozen by plan mode, and a plan in progress.
 
-The panel reads the first seven headings, so keep them exactly in this form. Each is a markdown heading of any level; the panel finds it by the words in it, ignoring case, and reads only the lines under it, up to the next heading. Write PR numbers as plain `#<n>`; the panel links them.
+The panel reads the first six headings, the first two in `next.md`, so keep them exactly in this form. Each is a markdown heading of any level; the panel finds it by the words in it, ignoring case, and reads only the lines under it, up to the next heading. Write PR numbers as plain `#<n>`; the panel links them.
 
 | Heading | Under it |
 |---|---|
+| `## Up next` | What is still to do and cannot start yet, in order, one line each with what it waits for: `- Docs step, after #9 merges` |
+| `## Saved for later` | One line per parked item |
 | `## To do` (also `## Todo`, `## To-do`) | One line per action the user can take right now and that nothing else in the panel shows, first to last: `1. Connect the label printer for the test of #208`, `2. Read the plan for the importer: /orch plan` |
-| `## Questions` (any heading with "Questions" in it) | The older way, still read for a repo that has not moved: one bullet or numbered line per question. Questions are files now (`questions.md`) |
-| `## Saved for later` | One bullet per parked item, a single line |
-| `## Up next` | Everything still to do for the whole project that cannot start yet, in order, one line each, saying what it waits for: `- Docs step, after #9 merges` |
 | `## Only you` | One bullet per step only the user can take, outside the PR pipeline and with no deadline: a signing key, repo homepage and topics, a social preview, an external application, a reboot |
 | `## Accept again` | One line per PR the user must accept again at the same head: `#<n>: <why>`, e.g. `- #55: merge refused, retry` |
 | `## Hold` (also `## On hold`) | One line per held PR: `#<n>: <reason>`, what it waits for in a few words, e.g. `- #9: waiting on #12 to be tested` |
@@ -233,21 +235,19 @@ Above every heading stand a usage-cap pause line and the line `Agents: <N>` or `
 
 **To do.** Only the user's own actions, each starting with the verb, and only what the panel does not list by itself. So never a line to answer open questions, to test a PR or group, or to review or walk through a PR. With the line `Code review by the user: no` in the repo's `.claude/orch-project.md`, a PR without UI merges after the independent review and green required checks, and no walk or review goes on `## To do`. Never yours or an agent's, and nothing that waits: no "once X", "after Y" or "when Z is done". Such an item stays under in flight or up next, and goes on the list in the turn it can be done. Rewrite the section in the turn an item comes, goes or starts to wait, and empty it when nothing is left.
 
-**Questions.** Every question the user can answer is one file in `<repo>/.ai/orchestrator/questions/`, written in the turn it comes up, not a `state.md` line.
-
 **Hold.** Whenever you tell the user you will hold a PR (its merge or its ready mark waits on a lower PR, a test, a decision), add its line in the same turn. So does a ready PR the user should not review yet: it waits on someone else's required review, or its stack is still to be tested. A draft that can't be tested yet says so in the `waits:` line of its test file; one without a file goes here, and the panel offers no test of it. Remove the line in the turn the wait ends or the PR merges or is abandoned. A hold only warns the user, and `orch-merge` ignores it: if they accept anyway, act on the Accept as usual and drop the line.
 
 **Accept again.** The panel hides a PR's Accept once it is pressed, until the head moves to another patch. Write a line when the user must accept at the same head again: `orch-merge` exited 1 for a reason that is not a finding (the PR is a draft, stacked on an open PR, or gh would not merge), once that cause is gone; or `gh pr ready` failed after a tested accept. A moved head needs no line. Remove it in the turn the new Accept arrives, or when the PR merges or is abandoned.
 
-**Up next.** The next link of a chain that waits on a PR, a step held back by the usage reset (with its local time) or the user's go, the later steps of the plan. An item leaves in the turn it is dispatched, or becomes the user's to do. It is not a question (that needs an answer) and not Saved for later (that is parked, not decided). A `state.md` with the older `## Next (<what it waits for>)`: write it as `## Up next` when you rewrite it.
+**Up next.** The next link of a chain that waits on a PR, a step held back by the usage reset (with its local time) or the user's go, the later steps of the plan. An item leaves in the turn it is dispatched, or becomes the user's to do. When an issue explains it, its number and a few words are enough. A question or a parked idea is not up next.
 
 **Only you.** When the next step starts waiting on one, move it to `## To do` in that turn. Drop it when the user says it is done.
 
-**Saved for later.** When the user parks something ("save it for later", "keep it for later", "park it", "not now, remember it"), add a bullet in the same turn, in their words; create the section if it is missing. Do not dispatch it and do not ask about it again. Drop it when the user picks it up or drops it; one that becomes a real question becomes a question file.
+**Saved for later.** When the user parks something ("save it for later", "park it", "not now, remember it"), add a bullet in the same turn, in their words. Do not dispatch it or ask about it again. Drop it when the user picks it up or drops it; a real question becomes a question file.
 
 **In flight.** Remove an item in the turn its job reports or exits. An app the opener left open is an item too, as long as it runs.
 
-**Done.** When a milestone-level outcome lands (a merge that completes a feature, a site going live), add one bullet in that turn, the PRs of one feature grouped into one outcome. Not one line per PR, and not work still in progress. The first write of a new day replaces the whole section, or drops it when nothing finished today.
+**Done.** When a milestone-level outcome lands (a merge that completes a feature, a site going live), add one bullet in that turn, the PRs of one feature grouped into one outcome. Not one line per PR, and not work still in progress. A new day starts a new section.
 
 ## Sweep
 
@@ -278,7 +278,7 @@ When the user sets a cap in words ("stop at 80% of the 5-hour window", "keep the
 ## Agent count
 
 `/orch agents <N>` and `/orch agents edge` set how many agents run at once; until the user runs one, the mod sets no count. The steps are in `<mod>/rules/pacing.md`, "Agent count". With an `Agents:` line in `state.md`:
-- `Agents: <N>`: with N agents running, a new job waits under `## Up next`; stop none.
+- `Agents: <N>`: with N agents running, a new job waits under Up next; stop none.
 - `Agents: edge`: run `<mod>/bin/orch-pace --agents N` before every dispatch and act on its `dispatch:` line. Never a burst after a reset.
 - Both only pace work that is already queued or approved. They never invent work to fill a free slot, never start a plan the user has not approved, and never skip a question, a Hold or a test the user has to do.
 

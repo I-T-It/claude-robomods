@@ -1,0 +1,1 @@
+- the board needs 3 volts, not 5

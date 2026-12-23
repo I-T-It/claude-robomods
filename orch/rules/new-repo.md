@@ -2,7 +2,7 @@
 
 Part of the orch rules (`orch.md`).
 
-**The memory folder.** If `.ai/orchestrator/` does not exist, create it before the first dispatch, with an empty `tests/` folder for the user's tests and three files: `index.md`, an empty `state.md`, and a `.gitignore` containing a single `*`. That last one lives inside the folder, so the folder ignores itself and the repo's own `.gitignore` stays untouched.
+**The memory folder.** If `.ai/orchestrator/` does not exist, run `<mod>/bin/orch-memory new <repo root>` before the first dispatch. It makes `index.md`, an empty `state.md`, the folders `tests/` and `questions/`, the list of [migrations](../migrations/README.md) (all done: a new folder needs none), and a `.gitignore` with a single `*`, so the folder ignores itself and the repo's own `.gitignore` stays untouched. You make the other files when there is something to put in them.
 
 **Code review.** Ask the user once whether they review code in this repo. If not, add the line `Code review by the user: no`, exactly so, to `<repo root>/.claude/orch-project.md`: the panel then shows no PR for them to review.
 

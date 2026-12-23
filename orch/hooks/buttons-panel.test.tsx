@@ -3,6 +3,7 @@ import type { On } from 'claude-code'
 
 import type { ButtonSet, ButtonState, SavedButton } from '../types'
 import { buttonsToShow, KEPT_LINES, keptOutputOf, labelWidthOf, withInterrupted } from './buttons-panel'
+import { SAFE_TO_QUIT } from './stop'
 
 const ROOT = '/repo'
 const FOLDER = '/home/u/.cache/orch-opener/shop_12'
@@ -64,6 +65,8 @@ type Host = {
   stored: Record<string, unknown>
   opened: string[]
   closed: string[]
+  /** What the status line of the mod holds now. */
+  status: string | undefined
   /** Whether a pane that is opened gets a place on the screen. */
   isPlaced: boolean
   toasts: string[]
@@ -84,6 +87,7 @@ function host(on: On, set: ButtonSet | null, stateMd = GROUP): Host {
     stored: set === null ? {} : { [`buttons:${ROOT}`]: set },
     opened: [],
     closed: [],
+    status: undefined,
     isPlaced: true,
     toasts: [],
     isReplaced: false,
@@ -120,7 +124,11 @@ function host(on: On, set: ButtonSet | null, stateMd = GROUP): Host {
   })
   on('ui.panes', () => ({ value: [] }))
   on('ui.focus', () => ({ value: {} }) as never)
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.status', (_$, e) => {
+    state.status = e.text
+
+    return { value: undefined }
+  })
   on('ui.toast', (_$, e) => {
     state.toasts.push(e.text)
 
@@ -360,6 +368,47 @@ describe('a press', () => {
     await pressed
     expect(await statusOf(ui, 'poke')).toBe('ok 14:00')
     expect(await statusOf(ui, 'slow')).toBe('not run yet')
+    await ui.unmount()
+  })
+
+  test('while a script runs, safe_to_quit is refused and the status line does not say it is safe to quit; after it, both work', async ($, on) => {
+    const state = host(on, setOf([button('poke')]))
+    const safeToQuit = (): Promise<any> => $.tool.call({ tool: 'mcp__orch__safe_to_quit', tool_use_id: 'quit-1' } as never)
+    const endTurn = (): Promise<any> => $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)
+
+    on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: state.clock.now(), isLink: false } }) as never)
+    on('classic.Stop', () => ({}))
+    const ui = await panel($)
+
+    await orch($, 'stop')
+    state.answer = () => null
+    const pressed = ui.press({ key: 'press-poke' })
+
+    await state.clock.settle()
+    expect((await safeToQuit()).deny).toContain('the test button "Do poke"')
+    state.scripts[0]?.end(0)
+    await pressed
+    await state.clock.settle()
+
+    expect((await safeToQuit()).deny).toBeUndefined()
+    const pressedInTurn = ui.press({ key: 'press-poke' })
+
+    await state.clock.settle()
+    await endTurn()
+    expect(state.status).not.toBe(SAFE_TO_QUIT)
+    state.scripts[1]?.end(0)
+    await pressedInTurn
+    await state.clock.settle()
+    expect(state.status).toBe(SAFE_TO_QUIT)
+
+    const pressedLater = ui.press({ key: 'press-poke' })
+
+    await state.clock.settle()
+    expect(state.status).not.toBe(SAFE_TO_QUIT)
+    state.scripts[2]?.end(1)
+    await pressedLater
+    await state.clock.settle()
+    expect(state.status).toBe(SAFE_TO_QUIT)
     await ui.unmount()
   })
 

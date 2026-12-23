@@ -252,7 +252,7 @@ export type SeenButton = { root: string; id: string; howTo: string | null }
 /**
  * The last `/orch stop` or `/orch stop now` (`isNow`) of this session, run `at` (milliseconds), until work is picked up again.
  * `lastChange` is when an agent or background task last started or ended since, and which: a handover written before that is
- * outdated. `isSafe` is that the status line says it is safe to quit.
+ * outdated. `isSafe` is that the status line says it is safe to quit, except while the script of a test button runs.
  */
 export type Stop = { isNow: boolean; at: number; handover: Handover | null; lastChange: { at: number; what: string } | null; isSafe: boolean }
 

@@ -143,7 +143,7 @@ import {
   testingSummary,
   withChangedAt,
 } from './status'
-import { isOutdated, notifiedTaskOf, notSafeText, SAFE_TO_QUIT, SAFE_TO_QUIT_NOTED, SAFE_TO_QUIT_TOOL, stopBlockersOf } from './stop'
+import { isOutdated, notifiedTaskOf, notSafeText, pressRunsText, SAFE_TO_QUIT, SAFE_TO_QUIT_NOTED, SAFE_TO_QUIT_TOOL, stopBlockersOf } from './stop'
 import type { RunningTask } from './stop'
 import { isTypedToOrchAgent, sendOrHold, TYPED_TO_AGENT_WARNING } from './typed'
 import type { HeldMessages } from './typed'
@@ -755,7 +755,8 @@ async function showStatus($: EngineInterface): Promise<void> {
     return
   }
 
-  if ((await read($, stop))?.isSafe === true) {
+  // Quitting would cut the script of a test button off.
+  if ((await read($, stop))?.isSafe === true && pressUnderWay === null) {
     $.ui.status(SAFE_TO_QUIT)
 
     return
@@ -839,6 +840,10 @@ async function takeHandover($: EngineInterface): Promise<{ deny: string } | { re
 
   if (current === null) {
     return { deny: 'No /orch stop ran since work was last picked up, so there is no stop to complete.' }
+  }
+
+  if (pressUnderWay !== null) {
+    return { deny: pressRunsText(pressUnderWay) }
   }
 
   const path = stateMdOf(await repoRoot($))
@@ -2330,6 +2335,8 @@ async function pressButton($: EngineInterface, root: string, id: string): Promis
   pressUnderWay = button.label
 
   try {
+    await showStatus($)
+
     const head = await $.process.run(['git', 'rev-parse', 'HEAD'], { cwd: root }).catch(() => null)
     const refusal = head === null || head.exitCode !== 0 ? 'cannot read the commit of the test checkout' : head.stdout.trim() !== button.commit ? CHECKOUT_MOVED : null
 
@@ -2341,6 +2348,11 @@ async function pressButton($: EngineInterface, root: string, id: string): Promis
     }
   } finally {
     pressUnderWay = null
+
+    // A newer load has presses of its own.
+    if (!(await isReplaced($))) {
+      await showStatus($)
+    }
   }
 }
 

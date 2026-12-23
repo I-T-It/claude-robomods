@@ -8,7 +8,7 @@ export const SAFE_TO_QUIT_TOOL = {
   description:
     'Orchestrator mode: the last step of /orch stop and /orch stop now, called after state.md was written as a full handover. When the turn ends ' +
     `with nothing left running, the status line shows "${SAFE_TO_QUIT}". It goes away when an agent, merge or watcher starts or ends or state.md changes: ` +
-    'bring state.md up to date then, and call this again.',
+    'bring state.md up to date then, and call this again. It is hidden while the script of a test button runs, and back when that is over.',
   inputSchema: { type: 'object', properties: {} },
 } as const
 
@@ -61,6 +61,10 @@ export function stopBlockersOf(
 
   return [...running, ...tasks, ...outdated, ...(found.stateMd === handover.text ? [] : ['state.md changed since the handover'])]
 }
+
+/** What the model reads when it called the tool while the script of a test button runs, which ends by itself. */
+export const pressRunsText = (label: string): string =>
+  `The user pressed the test button "${label}" and its script still runs: quitting would cut it off. It takes at most 5 minutes; call this again once it is over.`
 
 /** What the model reads when it called the tool too early. */
 export function notSafeText(blockers: readonly string[]): string {

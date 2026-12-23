@@ -33,6 +33,8 @@ export type QuestionOption = { letter: string; text: string; isRecommended: bool
  * An open question, read from a file in `.ai/orchestrator/questions/`: `id` is the file name without `.md`, `label` the
  * short text shown collapsed, `hint` what the free-text field says to type, `isBlocking` that it holds up an agent or a
  * wave. `explanation` is the body before the first option, with its line breaks and indentation as written; so is an option's text.
+ * `approval` makes it an approval: `action` is exactly what a yes lets the orchestrator do, `isTyped` that the user types that yes
+ * in chat, so there is no button for it.
  */
 export type Question = {
   id: string
@@ -43,6 +45,7 @@ export type Question = {
   isBlocking: boolean
   explanation: string
   options: QuestionOption[]
+  approval?: { action: string; isTyped: boolean }
 }
 
 /** What the user answered to a question in the Questions pane, as Send takes it: the letter of the option picked (null: none) and the free text. */

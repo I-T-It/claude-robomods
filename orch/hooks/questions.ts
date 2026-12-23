@@ -56,12 +56,19 @@ function optionOf(letter: string, line: string): QuestionOption {
   }
 }
 
+/** The approval a file asks for (`approve`, `typed`): none without an action. A `typed` that says anything but no asks to type the yes. */
+function approvalOf(fields: ReadonlyMap<string, string>): Pick<Question, 'approval'> {
+  const action = fields.get('approve')?.trim() ?? ''
+
+  return action === '' ? {} : { approval: { action, isTyped: !/^(?:|false|no)$/i.test(fields.get('typed')?.trim() ?? '') } }
+}
+
 /**
  * One question file: `text` is the file, `id` its name without `.md`. The frontmatter has `label` (the id when missing),
- * `pr`, `issue`, `hint` and `blocking: true`. The body is the explanation, then the options, one per line as `- a) text`;
- * an option may say `(recommended)`, and so may several. A line after an option that is no option goes on that option's
- * text. Both texts keep their line breaks and indentation, for `blocksOf`. A file with nothing in it is no question (null);
- * one with no options is a question for free text only.
+ * `pr`, `issue`, `hint`, `blocking: true`, and for an approval `approve` and `typed: true`. The body is the explanation, then
+ * the options, one per line as `- a) text`; an option may say `(recommended)`, and so may several. A line after an option that
+ * is no option goes on that option's text. Both texts keep their line breaks and indentation, for `blocksOf`. A file with
+ * nothing in it is no question (null); one with no options is a question for free text only.
  */
 export function parseQuestion(id: string, text: string): Question | null {
   if (text.trim() === '') {
@@ -98,6 +105,7 @@ export function parseQuestion(id: string, text: string): Question | null {
     // Not `trim`: the first line may be a sketch's, and keeps its indent.
     explanation: explanation.join('\n').replace(/^\n+|\n+$/g, ''),
     options: rawOptions.map(option => optionOf(option.letter, option.text)),
+    ...approvalOf(fields),
   }
 }
 
@@ -185,8 +193,8 @@ const SECTION = /^#{1,6}\s+(\d+)[.)]\s+(.*\S)\s*$/
 /**
  * The questions of one file. A file whose body has numbered sections (`## 1. <label>`, see `SECTION`) holds one question
  * per section: id `<file id>#<n>`, label `<file label>: <section label>`, the file's frontmatter fields, the text before
- * the first section as a shared explanation ahead of the section's own, and the section's own options. Any other file is
- * the one question `parseQuestion` reads; a blank file is none.
+ * the first section as a shared explanation ahead of the section's own, and the section's own options, but no approval: one
+ * yes would not say which part it is for. Any other file is the one question `parseQuestion` reads; a blank file is none.
  */
 export function parseQuestionFile(id: string, text: string): Question[] {
   const question = parseQuestion(id, text)
@@ -202,12 +210,14 @@ export function parseQuestionFile(id: string, text: string): Question[] {
   // A fence left open above the first section ends there, not in a section's own text.
   const shared = openFence === null ? above : `${above}\n${openFence}`
 
+  const { approval: _approval, ...fileFields } = question
+
   return starts.map((start, index) => {
     const [, number, label] = SECTION.exec(lines[start] ?? '') ?? []
     const part = parseQuestion(id, lines.slice(start + 1, starts[index + 1]).join('\n'))
 
     return {
-      ...question,
+      ...fileFields,
       id: `${id}#${number}`,
       label: `${question.label}: ${(label ?? '').replace(/\*\*/g, '')}`,
       explanation: [shared, part?.explanation ?? ''].filter(paragraph => paragraph !== '').join('\n\n'),
@@ -215,6 +225,9 @@ export function parseQuestionFile(id: string, text: string): Question[] {
     }
   })
 }
+
+/** A question's short, fixed name, in the panel and in chat: `q204` for `q204-stop-commands`, with its part `q204#2`; an id without a number is its own. */
+export const nameOf = (id: string): string => id.replace(/^(q\d+)-[^#]*/i, '$1')
 
 /** Two ids in natural order: `q9` before `q10`. */
 export function compareIds(a: string, b: string): number {
@@ -283,7 +296,7 @@ export function answeredQuestions(
   questions: readonly Question[],
   picks: Record<string, string>,
   texts: Record<string, string>,
-): { question: Question; answer: QuestionAnswer }[] {
+): Answered[] {
   return questions.flatMap(question => {
     const answer = { option: picks[question.id] ?? null, text: texts[question.id] ?? '' }
 
@@ -294,30 +307,29 @@ export function answeredQuestions(
 /** The question the Questions pane shows: the one with id `id`, else the first. */
 export const shownQuestion = (questions: readonly Question[], id: string | null): Question | undefined => questions.find(question => question.id === id) ?? questions[0]
 
-/**
- * The prompt Send sends, as the rules read it: it starts `Questions:` and gives each answered question as a block of
- * its file id and label, the picked option (letter and text) and the text typed. Null when nothing is answered.
- */
-export function answersPrompt(answered: readonly { question: Question; answer: QuestionAnswer }[]): string | null {
-  if (answered.length === 0) {
-    return null
+/** A question with the user's answer to it. */
+export type Answered = { question: Question; answer: QuestionAnswer }
+
+/** An answered question as a block of a prompt: its file id and label, the picked option (letter and text) and the text typed. */
+export function answerBlock({ question, answer }: Answered): string {
+  const picked = question.options.find(option => option.letter === answer.option)
+  const lines = [`${question.id} (${question.label})`]
+
+  if (answer.option !== null) {
+    // An option's lines are one line in the prompt.
+    lines.push(`Picked: ${picked === undefined ? answer.option : `${answer.option}) ${picked.text.replace(/\s*\n\s*/g, ' ')}`}`)
   }
 
-  const blocks = answered.map(({ question, answer }) => {
-    const picked = question.options.find(option => option.letter === answer.option)
-    const lines = [`${question.id} (${question.label})`]
+  if (answer.text.trim() !== '') {
+    lines.push(`Text: ${answer.text.trim()}`)
+  }
 
-    if (answer.option !== null) {
-      // An option's lines are one line in the prompt.
-      lines.push(`Picked: ${picked === undefined ? answer.option : `${answer.option}) ${picked.text.replace(/\s*\n\s*/g, ' ')}`}`)
-    }
+  return lines.join('\n')
+}
 
-    if (answer.text.trim() !== '') {
-      lines.push(`Text: ${answer.text.trim()}`)
-    }
-
-    return lines.join('\n')
-  })
-
-  return `Questions: my answers to ${answered.length} open ${answered.length === 1 ? 'question' : 'questions'}.\n\n${blocks.join('\n\n')}`
+/** The prompt Send sends, as the rules read it: it starts `Questions:` and has a block for each answered question. Null when nothing is answered. */
+export function answersPrompt(answered: readonly Answered[]): string | null {
+  return answered.length === 0
+    ? null
+    : `Questions: my answers to ${answered.length} open ${answered.length === 1 ? 'question' : 'questions'}.\n\n${answered.map(answerBlock).join('\n\n')}`
 }

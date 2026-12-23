@@ -2,10 +2,12 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Question } from '../types'
 import {
+  answerBlock,
   answeredQuestions,
   answersPrompt,
   blocksOf,
   isAnswered,
+  nameOf,
   nextQuestionId,
   orderQuestions,
   parseQuestion,
@@ -52,6 +54,45 @@ const question = (id: string, extra: Partial<Question> = {}): Question => ({
     { letter: 'b', text: 'drop it', isRecommended: false },
   ],
   ...extra,
+})
+
+describe('an approval', () => {
+  const approval = (fields: string, body = 'The commands end the running agents.') => parseQuestion('q210-stop', `---\nlabel: The new stop commands\n${fields}\n---\n${body}`)?.approval
+
+  test('is a question file with the exact action to approve; what has to be typed is marked', () => {
+    expect(approval('approve: merge stop-details into the local main')).toEqual({ action: 'merge stop-details into the local main', isTyped: false })
+    expect(approval('approve: "delete the folder build/old"\ntyped: true')).toEqual({ action: 'delete the folder build/old', isTyped: true })
+    expect(approval('approve: x\ntyped: false')?.isTyped).toBe(false)
+    expect(approval('approve: x\ntyped: no')?.isTyped).toBe(false)
+    expect(approval('approve: x\ntyped:')?.isTyped).toBe(false)
+  })
+
+  test('a mark to type the yes that is written another way still asks to type it', () => {
+    for (const value of ['yes', 'True', '1', 'true (it is deleted for good)']) {
+      expect(approval(`approve: x\ntyped: ${value}`)?.isTyped, value).toBe(true)
+    }
+  })
+
+  test('without an action it is a plain question, so there is nothing to say yes to', () => {
+    expect(approval('approve:')).toBeUndefined()
+    expect(approval('approve: ""\ntyped: true')).toBeUndefined()
+    expect(approval('typed: true')).toBeUndefined()
+    expect(approval('blocking: true')).toBeUndefined()
+  })
+
+  test('a file with parts asks no approval: each part is a question of its own', () => {
+    const parts = parseQuestionFile('q210-stop', '---\napprove: delete the logs\n---\n## 1. When\n- a) now\n\n## 2. Which\n- a) all')
+
+    expect(parts.map(part => part.approval)).toEqual([undefined, undefined])
+  })
+})
+
+test('the short name of a question: its number, with the part', () => {
+  expect(['q204-stop-commands', 'q204-stop-commands#2', 'q204', 'stop-commands'].map(nameOf)).toEqual(['q204', 'q204#2', 'q204', 'stop-commands'])
+})
+
+test('one answer as a block of a prompt', () => {
+  expect(answerBlock({ question: question('q1', { label: 'Loading' }), answer: { option: 'b', text: ' after the song ' } })).toBe('q1 (Loading)\nPicked: b) drop it\nText: after the song')
 })
 
 describe('parsing a question file', () => {

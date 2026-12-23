@@ -330,6 +330,45 @@ an_app_in_a_scope_of_its_own_is_ended() {
   stop_all
 }
 
+# A program whose open files nobody can read, as one with file capabilities is, such as the kwin_wayland of a headless display:
+# HIDE makes the process undumpable, so its /proc/<pid>/fd is not for its own user either.
+HIDE='import ctypes; ctypes.CDLL(None).prctl(4, 0)'
+# read_stat <pid>: sets TERMINAL, the controlling terminal of the process (0 for none).
+read_stat() {
+  local stat='' fields
+  { IFS= read -rd '' stat <"/proc/$1/stat"; } 2>/dev/null
+  read -ra fields <<<"${stat##*) }"
+  TERMINAL="${fields[4]:-0}"
+}
+until_hidden() { for _ in {1..100}; do [[ -r "/proc/$1/fd" ]] || return 0; sleep 0.05; done; fail "$1 did not hide its files"; }
+
+a_headless_display_it_started_is_ended_and_none_it_did_not() {
+  fixture
+  start_app "$WT" python3 -c "$HIDE; import time; time.sleep(305)"; local display="$PID"
+  until_hidden "$display"
+  start_other "$WT" python3 -c "$HIDE; import time; time.sleep(306)"; local unrecorded="$PID"
+  until_hidden "$unrecorded"
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 0 'nothing was left'
+  assert_ended "$display" 'the display of the agent'
+  assert_out "ended $display: " 'says so'
+  assert_runs "$unrecorded" 'a display nobody recorded'
+  stop_all
+}
+
+an_app_that_hides_its_files_is_left_with_a_terminal_open() {
+  fixture
+  start_app "$WT" python3 -c "$HIDE; import os, pty, time; _, slave = pty.openpty(); os.open(os.ttyname(slave), os.O_RDWR); time.sleep(307)"
+  local app="$PID"
+  until_hidden "$app"
+  for _ in {1..100}; do read_stat "$app" && [[ "$TERMINAL" != 0 ]] && break; sleep 0.05; done
+  run_in "$ROOT" "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_runs "$app" 'the app with a terminal of its own'
+  assert_left "$app" 'terminal' 'says why'
+  stop_all
+}
+
 never_ends_what_it_runs_in() {
   fixture
   # A session can be started from an app: then the app is above orch-app itself.
@@ -409,6 +448,8 @@ test_case 'an app with a window of its own is ended' an_app_with_a_window_of_its
 test_case 'a window that would not show counts' a_window_that_would_not_show_counts
 test_case 'an app with a terminal in it is left whole' an_app_with_a_terminal_is_left
 test_case 'a scope the start command made is part of the app' an_app_in_a_scope_of_its_own_is_ended
+test_case 'a headless display it started is ended, one it did not start is not' a_headless_display_it_started_is_ended_and_none_it_did_not
+test_case 'an app that hides its files is left with a terminal open' an_app_that_hides_its_files_is_left_with_a_terminal_open
 test_case 'the app this session itself runs in is left' never_ends_what_it_runs_in
 test_case 'a later process with the PID of an app is left' another_process_with_the_same_pid_is_left
 test_case 'a command line cannot forge a line of the output' a_command_line_cannot_forge_a_line

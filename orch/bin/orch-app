@@ -6,7 +6,8 @@
 #   orch-app stop <worktree|pid>...       ends the apps recorded in those agent worktrees, or with those PIDs
 #
 # Only what `start` recorded is ever ended: its process, while it is still the same one, with what runs below it or in its
-# session. An app stays whole when the user may work in it: a terminal is open in it, or a window that is not its own, such
+# session. That includes a headless display an agent started through `start`; one it started any other way is not touched. An
+# app stays whole when the user may work in it: a terminal is open in it, or a window that is not its own, such
 # as that of an editor opened from a link. It also stays when this session runs in it. `stop` prints a line for each
 # process: "ended <pid>: <command>", or "left <pid>: <why>: <command>", also for what else this session has running in those
 # worktrees.
@@ -64,7 +65,9 @@ scan() {
 
 # Why the app of $MEMBERS stays; empty when it can go. Nobody works in a process without a terminal or a window, whatever its
 # program is: a shell, a compiler, a helper of a web engine. A window is the app's own when it is that of the recorded process,
-# or of a program in the folder it was started in. In doubt the app stays.
+# or of a program in the folder it was started in. In doubt the app stays: that is a process whose open files cannot be read,
+# but not the recorded process itself, which `start` ran without a terminal and which is judged by its terminal and its own
+# window: a headless display (a virtual kwin_wayland) hides its files, having file capabilities, and nobody works in it.
 reason_to_leave() {
   local pid files name
   read_displays
@@ -73,7 +76,7 @@ reason_to_leave() {
     read_stat "$pid" || continue
     name="$pid $({ one_line <"/proc/$pid/comm"; } 2>/dev/null)"
     files="$(find "/proc/$pid/fd" -mindepth 1 -printf '%l\n' 2>/dev/null)"
-    [[ -r "/proc/$pid/fd" ]] || ! read_stat "$pid" || { echo "nothing shows what runs in it ($name)"; return; }
+    [[ -r "/proc/$pid/fd" || "$pid" == "${MEMBERS[0]}" ]] || ! read_stat "$pid" || { echo "nothing shows what runs in it ($name)"; return; }
     [[ "$TERMINAL" == 0 ]] && ! grep -qE '^/dev/(pts/|tty)' <<<"$files" || { echo "a terminal is open in it ($name)"; return; }
     [[ "$pid" != "${MEMBERS[0]}" && "$(readlink "/proc/$pid/exe")" != "$FOLDER/"* ]] || continue
     ! has_window "$pid" "$files" || { echo "a window that is not its own is open in it ($name)"; return; }

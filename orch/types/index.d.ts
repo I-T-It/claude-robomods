@@ -120,6 +120,18 @@ export type LiveTest = {
 /** A file in the tests folder that is no test, with what it lacks. */
 export type BrokenTest = { id: string; missing: string[] }
 
+/**
+ * Something the orchestrator reported: `about` is what it is about (`#754`, `q204`, a test), `at` when it came in, and `urgent`
+ * why the user has to know at once: damage or lost work, security, or all work stopped.
+ */
+export type NewsItem = { about: string; text: string; urgent: 'damage' | 'security' | 'stopped' | null; at: number }
+
+/** The news of a repo, newest first, with one item per `about`: `fresh` until the user presses Seen, then `earlier`. */
+export type News = { fresh: NewsItem[]; earlier: (NewsItem & { seenAt: number })[] }
+
+/** Which sections and items of the panel are folded (true) or open, by `foldKey`: only those that differ from how they start. */
+export type Folds = Record<string, boolean>
+
 /** Everything the panel shows that comes from git, gh and state.md, read in one refresh. */
 export type Snapshot = {
   repoRoot: string

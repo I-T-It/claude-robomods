@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# orch-started: lists what stopped agents left running, so /orch stop now can end that and nothing else.
+#
+#   orch-started <worktree|pid>...
+#
+# Give each stopped agent's own worktree, and any PID the agent said it started. It lists a process as "<pid><tab><command>"
+# when this Claude session started it (its environment has this session's CLAUDE_CODE_SESSION_ID), and it runs in one of
+# those worktrees (also one that was removed by now) or in the process group of one of those PIDs. So it never lists a
+# process of the user or of another session. The main checkout is refused: the app opened for the user's test runs there.
+# It stops nothing.
+#
+# Exit 0: listed, or nothing runs. 2: usage, a folder that is no agent worktree, or a machine where it cannot tell who
+# started a process (no /proc).
+
+set -uo pipefail
+
+usage() {
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'
+}
+
+die() {
+  printf 'orch-started: %s\n' "$*" >&2
+  exit 2
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "" | -*) die "give the worktrees or PIDs of the stopped agents (--help for usage)" ;;
+esac
+[[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]] || die "no CLAUDE_CODE_SESSION_ID in the environment: run it from the session that started the agents"
+[[ -r /proc/self/environ ]] || die "no /proc here, so it cannot tell who started a process"
+
+# The process group of a PID; the PID itself once it is gone.
+group_of() {
+  local group
+  group="$(ps -o pgid= -p "$1" 2>/dev/null | tr -d ' ')"
+  echo "${group:-$1}"
+}
+
+mapfile -t ours < <(grep -lzxF -- "CLAUDE_CODE_SESSION_ID=$CLAUDE_CODE_SESSION_ID" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+
+worktrees=() groups=" "
+for arg in "$@"; do
+  if [[ "$arg" =~ ^[0-9]+$ ]]; then
+    # A PID that is gone may have led the group. One that another program has by now is not ours, and adds no group.
+    groups+="$arg "
+    [[ " ${ours[*]} " != *" $arg "* ]] || groups+="$(group_of "$arg") "
+    continue
+  fi
+  # A worktree without changes is removed when its agent stops. Nothing but what was left running there has it as its folder.
+  if [[ ! -e "$arg" ]]; then
+    worktrees+=("$(realpath -m -- "$arg")")
+    continue
+  fi
+  top="$(git -C "$arg" rev-parse --show-toplevel 2>/dev/null)" || die "$arg is no worktree"
+  [[ "$(git -C "$top" rev-parse --absolute-git-dir)" != "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)" ]] ||
+    die "$arg is the main checkout: nothing there can be tied to one agent"
+  worktrees+=("$(cd "$top" && pwd -P)")
+done
+
+found=0
+for pid in "${ours[@]}"; do
+  [[ "$pid" != "$$" && "$pid" != "$PPID" ]] || continue
+  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || continue
+  cwd="${cwd% (deleted)}"
+  is_theirs=0
+  [[ "$groups" != *" $(group_of "$pid") "* ]] || is_theirs=1
+  for worktree in "${worktrees[@]}"; do
+    [[ "$cwd/" != "$worktree/"* ]] || is_theirs=1
+  done
+  ((is_theirs)) || continue
+  printf '%s\t%s\n' "$pid" "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
+  found=1
+done
+((found)) || echo "orch-started: nothing runs that this session started there"

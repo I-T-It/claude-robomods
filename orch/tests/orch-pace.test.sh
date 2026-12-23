@@ -379,6 +379,39 @@ no_usage_file_says_so_in_one_line() {
   [[ ! -e "$SANDBOX/samples.jsonl" && ! -e "$SANDBOX/pace-anchor.json" ]] || fail 'a run with no usage.json wrote a sample or an anchor'
 }
 
+# config_dir_run [<CLAUDE_CONFIG_DIR>]: its own files, with the test hooks unset and a home with nothing in it
+# (an empty CLAUDE_CONFIG_DIR is none).
+config_dir_run() {
+  mkdir -p "$SANDBOX/home"
+  run_in "$SANDBOX" env -u ORCH_PACE_USAGE -u ORCH_PACE_SAMPLES -u CLAUDE_CONFIG_DIR HOME="$SANDBOX/home" \
+    ${1+CLAUDE_CONFIG_DIR="$1"} ORCH_PACE_NOW="$NOW" "$PACE" --agents 1
+}
+
+its_files_follow_the_config_dir() {
+  make_week >/dev/null
+  mkdir -p "$SANDBOX/config/plugins/data/usage-line"
+  cp "$SANDBOX/usage.json" "$SANDBOX/config/plugins/data/usage-line/usage.json"
+  config_dir_run "$SANDBOX/config"
+  assert_status 0 'one agent fits'
+  assert_out 'dispatch: up to ' 'usage.json is read from under CLAUDE_CONFIG_DIR'
+  [[ -s "$SANDBOX/config/plugins/data/orch/pace-samples.jsonl" ]] || fail 'the sample is not under CLAUDE_CONFIG_DIR'
+  [[ -s "$SANDBOX/config/plugins/data/orch/pace-anchor.json" ]] || fail 'the anchor is not under CLAUDE_CONFIG_DIR'
+  [[ ! -e "$SANDBOX/home/.claude" ]] || fail 'it wrote under the home as well'
+}
+
+its_files_are_under_the_home_without_a_config_dir() {
+  make_week >/dev/null
+  mkdir -p "$SANDBOX/home/.claude/plugins/data/usage-line"
+  cp "$SANDBOX/usage.json" "$SANDBOX/home/.claude/plugins/data/usage-line/usage.json"
+  config_dir_run
+  assert_out 'dispatch: up to ' 'usage.json is read from under ~/.claude'
+  [[ -s "$SANDBOX/home/.claude/plugins/data/orch/pace-samples.jsonl" ]] || fail 'the sample is not under ~/.claude'
+  rm -r "$SANDBOX/home/.claude/plugins/data/orch"
+  config_dir_run ''
+  assert_out 'dispatch: up to ' 'an empty CLAUDE_CONFIG_DIR is none'
+  [[ -s "$SANDBOX/home/.claude/plugins/data/orch/pace-samples.jsonl" ]] || fail 'the sample is not under ~/.claude for an empty CLAUDE_CONFIG_DIR'
+}
+
 test_case 'fits the agents the burn leaves room for' fits_the_agents_the_burn_leaves_room_for
 test_case 'does not fit more agents than the burn leaves room for' does_not_fit_more_agents_than_the_burn_leaves_room_for
 test_case 'keeps the even-rate lines' keeps_the_even_rate_lines
@@ -405,4 +438,6 @@ test_case 'the 5-hour window may reach 100% while the user is idle' five_hour_gu
 test_case 'late in the week allows more agents' late_in_the_week_allows_more
 test_case 'usage errors exit 2' usage_errors
 test_case 'no usage.json: one line, nothing held back' no_usage_file_says_so_in_one_line
+test_case 'its files are under CLAUDE_CONFIG_DIR' its_files_follow_the_config_dir
+test_case 'its files are under ~/.claude without CLAUDE_CONFIG_DIR' its_files_are_under_the_home_without_a_config_dir
 finish

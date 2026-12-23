@@ -31,7 +31,7 @@ No fixed count: the usage sets the pace. Run as many agents as the user's other 
 - **`dispatch: up to K agents`:** dispatch more of the queued work, a few jobs at a time, while the agents working stay under K. The cheapest model that fits, as always.
 - **`dispatch: 1 agent (catching up)`:** keep one agent working and start no second one: with none running, start one; when it reports, start the next job. Scale up at the first `dispatch: up to K agents` with K at 2 or more.
 - **`dispatch: pause (<why>)`**, followed by `resume at <UTC time> (<local time> local, cron <minute> <hour> <day> <month> *)`: start nothing new, even with work queued. The running agents finish their job; start the next one when orch-pace stops saying `pause` (at its `resume at`), then ramp up again.
-- **`dispatch: unknown ...`:** no window has enough data yet; do what the line itself says.
+- **`dispatch: unknown ...`:** no window has enough data yet, or there is no `usage.json` (no usage-line mod); do what the line itself says.
 
 **More agents running than the line allows** (1, or 0 on a pause): stop no agent. Each finishes its job, and nothing new starts until the line allows another.
 

@@ -39,7 +39,8 @@ verdict for N, and one line to act on:
                                     than FIVE_HOUR_RUNOUT_MARGIN_H hours before its reset: start nothing new, running
                                     agents finish. A `resume at` line follows: the earliest time none of its reasons
                                     holds any more (UTC, local time and the one-shot cron fields).
-  `dispatch: unknown ...`           no window has data yet.
+  `dispatch: unknown ...`           no window has data yet, or no usage.json at all (the usage-line mod is not installed
+                                    or has not written it yet): then it is the only line, and nothing is held back.
 Without --agents there is no count to test and nothing is recorded, the anchor included.
 
 Exit 0: the --agents count fits what the dispatch line allows (no count: 0 agents). 1: it does not. 2: usage error.
@@ -198,7 +199,12 @@ def main():
     if agents is not None and agents < 0:
         parser.error('--agents cannot be negative')
 
-    usage = json.loads(USAGE_FILE.read_text())
+    try:
+        usage = json.loads(USAGE_FILE.read_text())
+    except FileNotFoundError:
+        print(f"dispatch: unknown (no usage.json at {USAGE_FILE}: the usage-line mod writes it, and without it there is "
+              "no usage to pace on), nothing is held back")
+        sys.exit(0)
     now = datetime.datetime.now(datetime.timezone.utc)
     if 'ORCH_PACE_NOW' in os.environ:
         now = parse_time(os.environ['ORCH_PACE_NOW'])

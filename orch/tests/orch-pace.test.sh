@@ -370,6 +370,15 @@ usage_errors() {
   assert_out 'orch-pace [--agents N]' 'usage text'
 }
 
+no_usage_file_says_so_in_one_line() {
+  pace --agents 2
+  assert_status 0 'with no usage.json nothing is held back'
+  assert_out "dispatch: unknown (no usage.json at $SANDBOX/usage.json" 'the line names what is missing'
+  assert_no_out 'Traceback' 'no traceback'
+  [[ "$(wc -l <<<"$OUT")" == 1 ]] || fail 'more than one line'
+  [[ ! -e "$SANDBOX/samples.jsonl" && ! -e "$SANDBOX/pace-anchor.json" ]] || fail 'a run with no usage.json wrote a sample or an anchor'
+}
+
 test_case 'fits the agents the burn leaves room for' fits_the_agents_the_burn_leaves_room_for
 test_case 'does not fit more agents than the burn leaves room for' does_not_fit_more_agents_than_the_burn_leaves_room_for
 test_case 'keeps the even-rate lines' keeps_the_even_rate_lines
@@ -395,4 +404,5 @@ test_case 'the 5-hour window keeps its 85% cap while the user is active' five_ho
 test_case 'the 5-hour window may reach 100% while the user is idle' five_hour_guard_lets_an_idle_user_reach_100
 test_case 'late in the week allows more agents' late_in_the_week_allows_more
 test_case 'usage errors exit 2' usage_errors
+test_case 'no usage.json: one line, nothing held back' no_usage_file_says_so_in_one_line
 finish

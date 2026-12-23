@@ -54,7 +54,7 @@ load the MCP tools it names in one ToolSearch call.
 | Android, not Flutter | `adb` through Bash: `uiautomator dump` for the element bounds, `input tap`, `input text` and `input keyevent` to act, `exec-out screencap -p` to look. The rea tools `start_adb_app`, `capture_adb_screen` and `read_adb_logcat` launch, look and read logs, but cannot tap | `adb` and a device in `adb devices` |
 | Electron | rea `capture_electron_scenario`: it starts the app itself and runs click and wait actions, but cannot attach to one already running. Playwright's `_electron.launch` with `firstWindow()` when Playwright is installed | The app's executable and its app path |
 | Native desktop, macOS | rea `capture_native_ui_scenario` (press, scroll, text and wait steps in one window by pid and window id) and `observe_native_ui` | The app's binary opened in rea; macOS only |
-| Native desktop, other | `anthropic-skills:computer-use`: tools `mcp__computer-use__*` or `mcp__remote-devices__computer_*` | Real input on the user's own display, so not for a click-through ("Leave the user's screen alone"); it is here for the opener. The user must approve each app in the desktop app, and you cannot ask: without the grant, `blocked: needs computer-use access to <app>`. Terminals and IDEs allow clicks only, browsers read only |
+| Native desktop, other | `anthropic-skills:computer-use`: tools `mcp__computer-use__*` or `mcp__remote-devices__computer_*` | Real input on the user's own display, so in a click-through only on the user's yes ("Leave the user's screen alone"); else it is here for the opener. The user must approve each app in the desktop app, and you cannot ask: without the grant, `blocked: needs computer-use access to <app>`. Terminals and IDEs allow clicks only, browsers read only |
 | Tauri | WebDriver through `tauri-driver` and a WebDriver client | `WebKitWebDriver` on Linux (Debian: `webkit2gtk-driver`), `msedgedriver` on Windows; no driver for macOS |
 | Java Swing | AT-SPI through the Java access bridge, from a Python script (`pyatspi`, `dogtail`) | Unproven: this is the investigation |
 | CLI or TUI | `tmux`: `new-session -d -s <marker> -x 120 -y 40` (a shell, so the last screen survives the app), `send-keys '<cmd>' Enter` to start the app and `send-keys` to act, `capture-pane -p` to look, then `kill-session` | `tmux` on the PATH |
@@ -68,12 +68,15 @@ which in the report (`engine: new: <what and how>`) so the orchestrator records 
 `blocked`, with what you tried.
 
 ## Leave the user's screen alone
-The user may be at work on this machine. You never take the focus, the keyboard or the mouse from them.
+The user may be at work on this machine. You never take the focus, the keyboard or the mouse from them on your own.
 - **A display of its own** when the repo's rules name a way to run the app on one: use it, for every check.
 - **Without one**, use only what sends no real input to the user's display: a driver that talks to the app itself, a tab of
   your own in the browser, a device, a terminal session. Never move a pointer, press keys on the display, or raise a window.
   Start the app so that its window stays behind, when the repo's rules name a way.
-- A check that needs real input then: `SKIP <case> needs a display of its own`. Do not try it the other way.
+- A check you can't do without the user's screen: skip it and report
+  `needs the user's screen: <check>, <how long, what it takes over>`. Do not try it the other way.
+- Only when the brief names such checks and quotes the user's yes do you use their display, for those checks alone. You
+  never decide this yourself.
 
 ## Rules for every engine
 - **Guard the target.** Before the first click, and after every step that may leave the app, check that you are driving

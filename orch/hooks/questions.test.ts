@@ -4,6 +4,7 @@ import type { Question } from '../types'
 import {
   answeredQuestions,
   answersPrompt,
+  blocksOf,
   isAnswered,
   nextQuestionId,
   orderQuestions,
@@ -66,7 +67,7 @@ describe('parsing a question file', () => {
       options: [
         { letter: 'a', text: 'Keep playing the old song until the new one is ready', isRecommended: true },
         { letter: 'b', text: 'Refuse the load while the deck plays', isRecommended: false },
-        { letter: 'c', text: 'Ask first and only then load', isRecommended: false },
+        { letter: 'c', text: 'Ask first\n  and only then load', isRecommended: false },
       ],
     })
   })
@@ -360,5 +361,96 @@ describe('a question file with sub-questions', () => {
     const ids = orderQuestions([question('q80-x'), question('q79-x#10'), question('q79-x#2')]).map(item => item.id)
 
     expect(ids).toEqual(['q79-x#2', 'q79-x#10', 'q80-x'])
+  })
+})
+
+/** A real question file, cut down: a sketch in an indented block, then numbered parts with options. */
+const SKETCH = [
+  '    NEW since 13:42 (3)                      [ Seen ]',
+  '      14:09  #754 passed its review',
+  '    LIVE TESTING  #724 messages in the Deck window       [ Open ]',
+  '      c19 closing a message        [ OK ] [ Problem ]',
+  '          1. drop broken.mp3 on the Deck three times',
+  '    > Work: 3 agents, 7 PRs     > Up next (59)     > Later',
+]
+const INTRO = ['Already settled: cases and questions keep fixed names (`c19`, `q204`).', '', 'A sketch of the panel:', '', ...SKETCH]
+const BRIEFING = [
+  '---',
+  'label: Briefing in the orch panel',
+  'blocking: true',
+  '---',
+  ...INTRO,
+  '',
+  '## 1. Where the briefing lives',
+  '- a) In the Orchestrator panel (recommended)',
+  '- b) In a separate Briefing pane',
+  '',
+  '## 2. How your reactions go out',
+  'OK or Problem per test case,',
+  'or a remark on any item.',
+  '- a) One Send sends them all',
+  '- b) Each press goes out at once',
+  '',
+].join('\n')
+
+describe('the line breaks of a question', () => {
+  test('the explanation keeps each line break and the spaces of a sketch, in every part', () => {
+    const [first, second] = parseQuestionFile('q206-orch-briefing', BRIEFING)
+
+    expect(first?.explanation).toBe(INTRO.join('\n'))
+    expect(first?.options.map(option => [option.letter, option.text, option.isRecommended])).toEqual([
+      ['a', 'In the Orchestrator panel', true],
+      ['b', 'In a separate Briefing pane', false],
+    ])
+    expect(second?.explanation).toBe([...INTRO, '', 'OK or Problem per test case,', 'or a remark on any item.'].join('\n'))
+  })
+
+  test('a sketch that opens the body keeps its indent', () => {
+    expect(parseQuestion('q1', '---\nlabel: x\n---\n\n    a  b\n    c\n\n')?.explanation).toBe('    a  b\n    c')
+  })
+
+  test('lines under an option keep their breaks and spaces, blank ones too, and (recommended) on one of them takes no break with it', () => {
+    const parsed = parseQuestion('q1', 'Which?\n- a) Keep it  \n  until the new one is ready\n  (recommended) and say so\n\n  in the log\n\n- b) Drop it\n')
+
+    expect(parsed?.options).toEqual([
+      { letter: 'a', text: 'Keep it\n  until the new one is ready\n and say so\n\n  in the log', isRecommended: true },
+      { letter: 'b', text: 'Drop it', isRecommended: false },
+    ])
+  })
+
+  test('the prompt that Send makes joins an option\'s lines with a space', () => {
+    const parsed = parseQuestion('q1', '- a) Like this:\n\n      [ OK ]  [ No ]\n  **only** then (recommended)\n- b) no')
+    const prompt = answersPrompt([{ question: question('q1', { options: parsed?.options ?? [] }), answer: { option: 'a', text: '' } }])
+
+    expect(prompt).toContain('\nPicked: a) Like this: [ OK ]  [ No ] only then')
+  })
+})
+
+describe('the blocks of a question text', () => {
+  const paragraph = (text: string, isApart = false) => ({ text, isPreformatted: false, isApart })
+  const written = (text: string, isApart = false) => ({ text, isPreformatted: true, isApart })
+
+  test('a single line break stays in its paragraph, and blank lines, however many, start the next one', () => {
+    expect(blocksOf('one\ntwo\n\n\n\nthree **bold**\n1. first\n  - nested')).toEqual([paragraph('one\ntwo'), paragraph('three bold\n1. first\n  - nested', true)])
+    expect(blocksOf('')).toEqual([])
+  })
+
+  test('a block indented by four spaces after a blank line is as written, its blank lines and ** too', () => {
+    expect(blocksOf('See:\n\n    a   b\n\n\n      ** c\n\nAfter')).toEqual([paragraph('See:'), written('    a   b\n\n\n      ** c', true), paragraph('After', true)])
+    expect(blocksOf('    at the start')).toEqual([written('    at the start')])
+  })
+
+  test('indented lines with no blank line before them belong to the paragraph', () => {
+    expect(blocksOf('- one\n    - deeper')).toEqual([paragraph('- one\n    - deeper')])
+  })
+
+  test('a fenced block is as written, every space kept, without its fences', () => {
+    expect(blocksOf('See:\n  ```sh\n  a  **\n    b\n~~~\n  ```\nAfter')).toEqual([paragraph('See:'), written('  a  **\n    b\n~~~'), paragraph('After')])
+  })
+
+  test('a fence closes only on as many of its own mark, one never closed runs to the end, and an empty one is nothing', () => {
+    expect(blocksOf('````\n```\nx\n````')).toEqual([written('```\nx')])
+    expect(blocksOf('~~~\nx\n\ny')).toEqual([written('x\n\ny')])
+    expect(blocksOf('a\n\n```\n```\nb')).toEqual([paragraph('a'), paragraph('b', true)])
   })
 })

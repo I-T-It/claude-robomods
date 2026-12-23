@@ -32,7 +32,7 @@ export type QuestionOption = { letter: string; text: string; isRecommended: bool
 /**
  * An open question, read from a file in `.ai/orchestrator/questions/`: `id` is the file name without `.md`, `label` the
  * short text shown collapsed, `hint` what the free-text field says to type, `isBlocking` that it holds up an agent or a
- * wave. `explanation` is the body before the first option, as plain paragraphs split by a blank line.
+ * wave. `explanation` is the body before the first option, with its line breaks and indentation as written; so is an option's text.
  */
 export type Question = {
   id: string

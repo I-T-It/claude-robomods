@@ -53,7 +53,9 @@ import { offerOf, piecesOf, shortOf, spotOf } from './plan-comments'
 import {
   answeredQuestions,
   answersPrompt,
+  blocksOf,
   nextQuestionId,
+  optionParts,
   orderQuestions,
   parseQuestionFile,
   previousQuestionId,
@@ -64,6 +66,7 @@ import {
   unsentQuestions,
   withoutIds,
   withPick,
+  type TextBlock,
 } from './questions'
 import {
   acceptGroupPrompt,
@@ -2597,7 +2600,7 @@ export const register: Register = on => {
   // back, and Send sends only the questions that have an answer.
   on('ui.render', { component: 'Pane', requestId: QUESTIONS_PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
-    const { Box, Text, Button } = elements
+    const { Box, Text, Button, Code } = elements
     // A surface without text input (the phone app) can pick but not type.
     const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
 
@@ -2617,6 +2620,10 @@ export const register: Register = on => {
     const text = questionTexts[root]?.[question.id] ?? ''
     const answeredCount = answeredQuestions(open, picks, questionTexts[root] ?? {}).length
     const references = [question.pr === null ? null : `PR #${question.pr}`, question.issue === null ? null : `issue #${question.issue}`].filter(Boolean)
+    // A paragraph wraps; a block keeps its lines and spaces, each line cut at the pane's edge.
+    const piece = (block: TextBlock, isApart = block.isApart) => (
+      <Box marginTop={isApart ? 1 : 0}>{block.isPreformatted ? <Code source={block.text} wrap="truncate-end" /> : <Text wrap="wrap">{block.text}</Text>}</Box>
+    )
 
     return (
       <Box flexDirection="column">
@@ -2628,25 +2635,26 @@ export const register: Register = on => {
         <Text bold wrap="wrap">
           {question.label}
         </Text>
-        {question.explanation.split('\n\n').map(paragraph => (
-          <Box marginTop={1}>
-            <Text wrap="wrap">{paragraph}</Text>
-          </Box>
-        ))}
+        {blocksOf(question.explanation).map((block, at) => piece(block, at === 0 || block.isApart))}
         {question.options.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
-            {question.options.map((option, index) => (
-              <Button
-                key={`option-${question.id}-${index}`}
-                plain
-                onPress={() => void pickOption($, question.id, option.letter)}
-              >
-                <Text bold={picked === option.letter} wrap="wrap">
-                  {`${picked === option.letter ? '●' : '○'} ${option.letter}) ${option.text}`}
-                </Text>
-                {option.isRecommended && <Text color="success"> recommended</Text>}
-              </Button>
-            ))}
+            {question.options.flatMap((option, index) => {
+              const { head, rest } = optionParts(option.text)
+
+              return [
+                <Button
+                  key={`option-${question.id}-${index}`}
+                  plain
+                  onPress={() => void pickOption($, question.id, option.letter)}
+                >
+                  <Text bold={picked === option.letter} wrap="wrap">
+                    {`${picked === option.letter ? '●' : '○'} ${option.letter}) ${head}`}
+                  </Text>
+                  {option.isRecommended && <Text color="success"> recommended</Text>}
+                </Button>,
+                ...rest.map(block => piece(block)),
+              ]
+            })}
           </Box>
         )}
         <Box flexDirection="column" marginTop={1}>

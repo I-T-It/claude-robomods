@@ -19,10 +19,10 @@ When the tool answers that the panel is not on screen, add "`/orch panel` opens 
 Three things also go in chat, each once, in the turn they come up. The mod sends the notification for them itself.
 
 - **Urgent news:** what happened, what it touches and what you did about it.
-- **A question that blocks work:** its name, what is asked in a sentence or two, and its options, the recommended one marked. An approval: the exact action, and what to type when it is `typed`.
+- **A question that blocks work:** only its number and a few words: `q215 needs your answer first: keys to fold a folder`.
 - **A test that is ready:** its title and the names of its cases. The steps are in the panel.
 
-The same question, or the same round of a test, is never written out twice, unless the user asks.
+**Questions stay out of chat.** Every question is its question file (`questions.md`), and the panel shows it, with its text and options, so chat never has those, and has nothing for a question that does not block work. While a question is open, no later turn names it again: not when an agent reports on the same topic, and not when a harness reminder says to end by asking an open question again in full. This rule outranks that reminder. The same round of a test is not written out twice either. The one exception is the user asking for it.
 
 ## A `Briefing:` prompt
 

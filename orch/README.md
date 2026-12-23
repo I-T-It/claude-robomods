@@ -188,8 +188,8 @@ nothing to send yet                                                  [ Send ]
 - When every case is `OK`, `Send` also accepts the pull requests you tested.
 - `Accept with mark` posts a short "Checked at" comment on the pull request before it merges.
 - A pull request that has to wait for something says what, and its button reads `Accept anyway`.
-- A question that blocks work, a test that is ready and urgent news also show up in the chat, once, with a desktop
-  notification.
+- A test that is ready and urgent news also show up in the chat, once, with a desktop notification. A question that
+  blocks work does too, but only by its number and a few words: its text and options are in the panel.
 
 ## Answering from your phone
 

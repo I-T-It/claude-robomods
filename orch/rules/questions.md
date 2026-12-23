@@ -1,6 +1,6 @@
 # Question files
 
-Part of the orch rules (`orch.md`). Each question is one file in `<repo>/.ai/orchestrator/questions/`, named for its number and topic (`q57-deck-loading.md`). The panel shows each under For you as one short row, blocking ones first: its number, its `label` and Answer (`q57 Loading onto a playing deck`). Answer opens the Questions pane, with the full text and the options, where the user picks one, types, or both. `/orch questions` prints the full text too. The number stays the question's name, so no two files share one, those in `questions/answered/` and `archive/questions/` included.
+Part of the orch rules (`orch.md`). Each question is one file in `<repo>/.ai/orchestrator/questions/`, named for its number and topic (`q57-deck-loading.md`). The panel shows each under For you as one short row, blocking ones first: its number, its `label` and Answer (`q57 Loading onto a playing deck`). Answer opens the Questions pane, with the full text and the options, where the user picks one, types, or both. `/orch questions` prints the full text too. The number stays the question's name, so no two files share one, those in `questions/answered/` and `archive/questions/` included. A question is only here and in the panel: chat names a blocking one once, in a few words, and never explains it (`briefing.md`, "Written out in chat").
 
 ## Format
 

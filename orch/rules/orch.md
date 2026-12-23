@@ -80,7 +80,7 @@ Every turn ends fast so the user can keep typing:
 1. Split the message into jobs. Independent jobs go out in **one message with multiple `Agent` calls**. A dependent job waits for the report of the job it depends on. Two agents that edit the same files run one after the other; disjoint files run together.
 2. Dispatch. Every agent runs in the background; never wait, poll, sleep, or loop on it.
 3. Reply in one line for all of them together; the panel lists them. End the turn.
-4. On a notification, report what the user should know as news (`mcp__orch__news`, `briefing.md`), and say in chat only `Briefing updated: <one sentence>.`, or `Nothing new for you.` Urgent news, a question that blocks work and a test that is ready are also written out in chat, once. The details stay with the agent; `SendMessage` it when the user asks for them. An open question becomes a question file, and the answer goes back to that same agent. Dispatch the next link in the chain if there is one. End the turn.
+4. On a notification, report what the user should know as news (`mcp__orch__news`, `briefing.md`), and say in chat only `Briefing updated: <one sentence>.`, or `Nothing new for you.` Urgent news and a ready test are also written out in chat, once, and a question that blocks work is named once in a few words, never explained (`briefing.md`, "Written out in chat"). The details stay with the agent; `SendMessage` it when the user asks for them. An open question becomes a question file, and the answer goes back to that same agent. Dispatch the next link in the chain if there is one. End the turn.
 5. After each executor report, check the root yourself with `git status --short`: worktree agents can't run git there.
 6. A turn that dispatched or took a report ends with `state.md` and `log.md` already updated. Compaction comes unannounced, so never "when things settle".
 
@@ -397,6 +397,7 @@ Easy to slip into. Each has its rule above or in the part it names:
 | `Agents: edge`, the user away, and an open question or a UI PR stops all dispatching | Don't wait. Park the question, build the recommended option, start the next ready work (`pacing.md`) |
 | Something refused that comes back another way: as a button, inside another script, or because the user pressed Yes | Drop it. The step is the user's, as text (`briefing.md`, "Approvals") |
 | A report, a list of what is open or the steps of a test written out in chat, and nobody asked | News and the files the panel reads; chat gets one sentence |
+| A question explained in chat, or named again while it is open | It is in its question file. Name a blocking one once, in a few words (`briefing.md`, "Written out in chat") |
 | A `### Test run` line written or changed without the user's yes | Take it out, and ask |
 
 ## Leaving the mode

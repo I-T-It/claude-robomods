@@ -638,7 +638,7 @@ export function splitPullRequests(
   pullRequests: PullRequest[],
   worktrees: Worktree[],
   runningAgents: Pick<RunningAgent, 'id' | 'isWaitOver'>[],
-  holds: Pick<Hold, 'pr'>[] = [],
+  holds: Hold[] = [],
 ): { inProgress: PullRequest[]; ready: PullRequest[]; toTest: PullRequest[]; waiting: PullRequest[] } {
   const names = new Set(runningAgents.filter(agent => agent.isWaitOver !== true).map(agent => `agent-${agent.id}`))
   const branches = new Set(

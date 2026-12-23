@@ -1,10 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, ProcessRunResult, Register, Timer } from 'claude-code'
 
-import type { Accept, AgentHome, ButtonRun, ButtonSet, Candidate, ClosedButton, Draft, LiveTest, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Snapshot, Stop, TestButton, TestCheckout, TestGroup } from '../types'
+import type { Accept, AgentHome, ButtonRun, ButtonSet, ClosedButton, Draft, LiveTest, NotedRun, PendingButton, PlanComment, PlanNotes, PlanView, PullRequest, Question, RunningAgent, SavedButton, SeenBlock, Snapshot, Stop, TestButton, TestCheckout, TestGroup } from '../types'
 import {
   acceptedRecord,
-  acceptedText,
   acceptsOf,
   againSeenAtOf,
   carriedKey,
@@ -31,8 +30,8 @@ import {
   sourcesOf,
 } from './briefing-actions'
 import { briefingText, forYou, questionsText, testCasesText } from './briefing-text'
-import { buttonLabel, isCaseNamed, lastLineOf, NEW_BUTTON_STATE, placeButtons, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff, timeOf } from './buttons'
-import { buttonsToShow, CHECKOUT_MOVED, keptOutputOf, labelWidthOf, paddedLabel, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
+import { isCaseNamed, lastLineOf, NEW_BUTTON_STATE, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff, timeOf } from './buttons'
+import { CHECKOUT_MOVED, keptOutputOf, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
 import {
   afterTry,
   BUTTON_TOOL,
@@ -71,6 +70,7 @@ import type { TestAccept } from './draft'
 import { APPROVE_BLOCK, approvesTestRun, checkoutActionsOf, placementsOf, ramWarningOf, rootBlockOf } from './guards'
 import { importsOf, instructionPathsOf, MAX_IMPORT_DEPTH, MAX_INSTRUCTION_FILES, normalizeText } from './instructions'
 import { addNews, NEWS_TOOL, newsNotedText, recentNews, reportedNews } from './news'
+import { drawPanel } from './panel'
 import {
   acceptedMarker,
   acceptedPathOf,
@@ -104,26 +104,9 @@ import {
   withPick,
   type TextBlock,
 } from './questions'
+import { reviewAcceptedMarkedPrompt, reviewAcceptedPrompt, shaOf, stopPrompt } from './prompts'
 import {
-  acceptGroupPrompt,
-  groupProblemPrompt,
-  openPrompt,
-  problemFoundPrompt,
-  reviewAcceptedMarkedPrompt,
-  reviewAcceptedPrompt,
-  shaOf,
-  statusPrompt,
-  stopPrompt,
-  testedPrompt,
-  testedTogetherPrompt,
-  testGroupPrompt,
-  testThisPrompt,
-} from './prompts'
-import {
-  agentCountOf,
   backgroundOutputsOf,
-  changedLabel,
-  groupOnCheckout,
   hasCommandEnded,
   isOnMain,
   isWaitOver,
@@ -144,7 +127,6 @@ import {
   parseUpNext,
   parseWorktrees,
   PR_FIELDS,
-  pullRequestFor,
   pullRequestOfCheckout,
   pullRequestOfMergeCheckout,
   pullRequestsTestedTogether,
@@ -152,7 +134,6 @@ import {
   rootCheckoutOf,
   splitPullRequests,
   stackBasesOf,
-  taskLineOf,
   testingNowText,
   testingPullRequest,
   testingSummary,
@@ -162,7 +143,7 @@ import { isOutdated, notifiedTaskOf, notSafeText, pressRunsText, SAFE_TO_QUIT, S
 import type { RunningTask } from './stop'
 import { isTypedToOrchAgent, sendOrHold, TYPED_TO_AGENT_WARNING } from './typed'
 import type { HeldMessages } from './typed'
-import { hasCommand, walkedHeadsOf, walkedLabelOf } from './walked'
+import { hasCommand, walkedHeadsOf } from './walked'
 
 const isOn = atom({ plugin: 'orch', key: 'isOn' } as const, false)
 const snapshot = atom({ plugin: 'orch', key: 'snapshot' } as const, null)
@@ -323,7 +304,7 @@ async function readText($: EngineInterface, path: string): Promise<string> {
  * the read fails, this is `undefined` and the section draws as it did before. Read while the panel
  * draws, it also redraws the panel whenever the mod updates a list.
  */
-async function progressLists($: EngineInterface): Promise<unknown> {
+export async function progressLists($: EngineInterface): Promise<unknown> {
   try {
     return (await $.state.get({ plugin: 'progress', key: 'agents' } as never)).value
   } catch {
@@ -337,7 +318,7 @@ async function progressLists($: EngineInterface): Promise<unknown> {
  * `undefined` and no row gets a mark. Read while the panel draws, it also redraws the panel whenever the
  * mod records a walk.
  */
-async function walkedMarks($: EngineInterface): Promise<unknown> {
+export async function walkedMarks($: EngineInterface): Promise<unknown> {
   try {
     return (await $.state.get({ plugin: 'walkthrough', key: 'walked' } as never)).value
   } catch {
@@ -355,7 +336,7 @@ async function walkthroughInstalled($: EngineInterface): Promise<boolean> {
 }
 
 /** Starts the walkthrough of a PR, as if `/walkthrough <n>` was typed. */
-async function startWalk($: EngineInterface, number: number): Promise<void> {
+export async function startWalk($: EngineInterface, number: number): Promise<void> {
   try {
     await $.command.run({ command: 'walkthrough', args: String(number) })
   } catch {
@@ -941,7 +922,7 @@ async function settleStop($: EngineInterface, tasks: readonly RunningTask[]): Pr
 }
 
 /** Starts work nobody awaits. Work that fails, as when the session ends or the load is unloaded under it, is dropped: the next run reads afresh. */
-function background(work: Promise<void>): void {
+export function background(work: Promise<void>): void {
   work.catch(() => undefined)
 }
 
@@ -1017,7 +998,7 @@ async function storeAccepts($: EngineInterface, root: string, records: Accept[])
  * the head moves (with another patch than the accepted one) or the PR is listed under "Accept again". The store keeps it for the next session; when that cannot be
  * written the mark holds for this load, and a toast says so.
  */
-async function recordAccept($: EngineInterface, root: string, pr: { number: number; headRefOid: string }, kind: AcceptKind): Promise<void> {
+export async function recordAccept($: EngineInterface, root: string, pr: { number: number; headRefOid: string }, kind: AcceptKind): Promise<void> {
   const record: Accept = { pr: pr.number, kind, sha: shaOf(pr.headRefOid), at: await $.clock.now() }
   let records: Accept[] = []
 
@@ -1108,7 +1089,7 @@ async function pruneAcceptRecords($: EngineInterface, root: string, openPrs: num
 }
 
 /** The title of Up next folds it or unfolds it, and the store keeps the choice for the next session; the fold holds for this load even when the store cannot be written. */
-async function toggleUpNext($: EngineInterface, root: string): Promise<void> {
+export async function toggleUpNext($: EngineInterface, root: string): Promise<void> {
   const isFolded = (await read($, upNextFolded))[root] !== true
 
   await update($, upNextFolded, current => ({ ...current, [root]: isFolded }))
@@ -1184,7 +1165,7 @@ async function loadCandidates($: EngineInterface): Promise<void> {
   }
 }
 
-async function dismissCandidate($: EngineInterface, hash: string): Promise<void> {
+export async function dismissCandidate($: EngineInterface, hash: string): Promise<void> {
   const root = await repoRoot($)
 
   if (root !== null) {
@@ -1516,7 +1497,7 @@ async function setPlanAccepted($: EngineInterface, path: string, isAccepted: boo
  * Sends the prompt of a PR button as the user's own words, like the Plan panel's buttons and the walkthrough mod's do.
  * Whether it was sent: an Accept is noted only then.
  */
-async function sendPanelPrompt($: EngineInterface, number: number, text: string): Promise<boolean> {
+export async function sendPanelPrompt($: EngineInterface, number: number, text: string): Promise<boolean> {
   try {
     await $.prompt.submit({ text, asUser: true })
 
@@ -1544,7 +1525,7 @@ function startCommandTurn($: EngineInterface, typed: string, text: string): void
  * Arms (or, with null, disarms) the one button that waits on a second answer. It lapses by itself, so a
  * button is never left asking: Stop after `STOP_CONFIRM_MS`, the Accept questions after `MARK_ASK_MS` and `HOLD_ASK_MS`.
  */
-async function setPending($: EngineInterface, next: PendingButton | null): Promise<void> {
+export async function setPending($: EngineInterface, next: PendingButton | null): Promise<void> {
   pendingTimer?.cancel()
   pendingTimer = null
   pendingSawFocus = false
@@ -1558,6 +1539,23 @@ async function setPending($: EngineInterface, next: PendingButton | null): Promi
   }
 }
 
+/** The button waiting on a second answer, for the panel that draws now. A panel that held the keyboard and lost it (Esc, a click elsewhere) stops asking. */
+export async function pendingIn($: EngineInterface, isFocused: boolean): Promise<PendingButton | null> {
+  const waiting = await read($, pending)
+
+  if (waiting !== null && isFocused) {
+    pendingSawFocus = true
+  } else if (waiting !== null && pendingSawFocus) {
+    $.clock.after(0, () => {
+      void read($, pending).then(now => (now?.kind === waiting.kind && now.pr === waiting.pr ? setPending($, null) : undefined))
+    })
+
+    return null
+  }
+
+  return waiting
+}
+
 /** The `key`s of the buttons that answer a pending button: moving the focus onto one of them leaves it asking. */
 const pendingKeys = (waiting: PendingButton): string[] =>
   waiting.kind === 'stop'
@@ -1569,7 +1567,7 @@ const pendingKeys = (waiting: PendingButton): string[] =>
         : [`mark-yes-${waiting.pr}`, `mark-no-${waiting.pr}`]
 
 /** Stop: the first press asks, a second one while it asks stops the PR's agent. */
-async function pressStop($: EngineInterface, number: number): Promise<void> {
+export async function pressStop($: EngineInterface, number: number): Promise<void> {
   const waiting = await read($, pending)
 
   if (waiting?.kind === 'stop' && waiting.pr === number) {
@@ -1586,14 +1584,14 @@ async function pressStop($: EngineInterface, number: number): Promise<void> {
  * What the user saw while testing, from the field Problem found opens, as `prompt` puts it (the PR's, or the group's on the
  * testing line). Empty text sends nothing; the field closes once the prompt is sent.
  */
-async function sendProblem($: EngineInterface, number: number, text: string, prompt: string): Promise<void> {
+export async function sendProblem($: EngineInterface, number: number, text: string, prompt: string): Promise<void> {
   if (text.trim() !== '' && (await sendPanelPrompt($, number, prompt))) {
     await setPending($, null)
   }
 }
 
 /** Yes or No to "Add mark?": either way the code review is accepted, Yes asks for the comment too. The accept is noted once its prompt is sent. */
-async function answerMark($: EngineInterface, root: string, pr: PullRequest, isMarked: boolean): Promise<void> {
+export async function answerMark($: EngineInterface, root: string, pr: PullRequest, isMarked: boolean): Promise<void> {
   await setPending($, null)
 
   const text = isMarked ? reviewAcceptedMarkedPrompt(pr) : reviewAcceptedPrompt(pr)
@@ -1741,7 +1739,7 @@ async function unsentQuestionsOf($: EngineInterface): Promise<{ root: string; op
 }
 
 /** A click on a question of the panel opens the Questions pane at it. The press has to wait for this, as in `seeButton`. */
-async function openQuestions($: EngineInterface, id: string): Promise<void> {
+export async function openQuestions($: EngineInterface, id: string): Promise<void> {
   await update($, questionAt, () => id)
 
   try {
@@ -2577,7 +2575,7 @@ async function runPress($: EngineInterface, root: string, { opener, buttons: all
 }
 
 /** A press of a test button. Nothing runs while another press does, or when the test checkout is not at the commit the button was made for. */
-async function pressButton($: EngineInterface, root: string, id: string): Promise<void> {
+export async function pressButton($: EngineInterface, root: string, id: string): Promise<void> {
   const set = (await read($, buttons))[root]
   const button = set?.buttons.find(item => item.id === id)
 
@@ -2621,7 +2619,7 @@ async function pressButton($: EngineInterface, root: string, id: string): Promis
  * Opens the "see" pane on a button. The press has to wait for this: a pane opened once the press is over counts as one the user
  * did not ask for, and a terminal under 144 columns does not show those. The how-to's list is read behind it.
  */
-async function seeButton($: EngineInterface, root: string, button: SavedButton): Promise<void> {
+export async function seeButton($: EngineInterface, root: string, button: SavedButton): Promise<void> {
   await update($, buttonSeen, () => ({ root, id: button.id, howTo: null }))
   background(readHowTo($, root, button))
 
@@ -3576,650 +3574,5 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const elements = $.ui.resolve(e)
-    const { Box, Text, Link, Button } = elements
-    // A surface without text input (the phone app) cannot take what was seen, so Problem found is left out there.
-    const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
-    const data = await read($, snapshot)
-    const running = await read($, agents)
-    const repeated = await read($, candidates)
-
-    if (!(await read($, isOn))) {
-      return <Text dimColor>Orchestrator mode is off. /orch turns it on.</Text>
-    }
-
-    if (data === null) {
-      return <Text dimColor>Reading git and GitHub…</Text>
-    }
-
-    const now = await $.clock.now()
-    const lists = await progressLists($)
-    // The walk button and the walked marks need the walkthrough mod; a snapshot from before a reload may lack the flag.
-    const isWalkthrough = data.hasWalkthrough === true
-    const walked = isWalkthrough ? await walkedMarks($) : undefined
-    // The heads found to have the patch an accept or a walk saw, though the PR's head moved since.
-    const foundSame = (await read($, carried))[data.repoRoot] ?? {}
-    // The button waiting on a second answer. A panel that held the keyboard and lost it (Esc, a click elsewhere) stops asking.
-    let waiting = await read($, pending)
-
-    if (waiting !== null && e.props.isFocused) {
-      pendingSawFocus = true
-    } else if (waiting !== null && pendingSawFocus) {
-      const lapsed = waiting
-
-      waiting = null
-      $.clock.after(0, () => {
-        void read($, pending).then(now => (now?.kind === lapsed.kind && now.pr === lapsed.pr ? setPending($, null) : undefined))
-      })
-    }
-
-    const prs = data.pullRequests
-    const checkout = data.testCheckout
-    const testingNumber = checkout?.pullRequest?.number
-    // PRs whose branch is in the worktree of a running agent are not up to the user yet, drafts and ready ones alike.
-    const { inProgress, ready, toTest, waiting: waitingDrafts } = splitPullRequests(prs, data.worktrees, running, data.holds ?? [])
-    const prLink = (pr: { number: number; url: string }, isLong = false) => (
-      <Link href={pr.url} label={`${isLong ? 'PR ' : ''}#${pr.number}`} />
-    )
-    const heading = (label: string, count?: number | string) => (
-      <Text bold color="claude">
-        {label}
-        {count === undefined ? '' : ` (${count})`}
-      </Text>
-    )
-    // The question files, as the panel's collapsed lines: the ones not sent yet, numbered, and the ones sent, which wait for the orchestrator to move them.
-    const sentIds = (await read($, questionsSent))[data.repoRoot] ?? []
-    const questionLines = unsentQuestions(data.questionFiles ?? [], sentIds)
-    const sentQuestions = (data.questionFiles ?? []).filter(question => sentIds.includes(question.id))
-    // The user's to-do list; a snapshot taken before a reload may lack it until the next refresh.
-    const todo = data.todo ?? []
-    // Up next and Only you; a snapshot from before a reload may lack them until the next refresh.
-    const upNext = data.upNext ?? []
-    const onlyYou = data.onlyYou ?? []
-    const isUpNextFolded = (await read($, upNextFolded))[data.repoRoot] === true
-    const checkoutPr = checkout?.pullRequest ?? null
-    const linkable = checkoutPr === null || prs.some(pr => pr.number === checkoutPr.number) ? prs : [...prs, checkoutPr]
-    // An item's text with each `#<n>` of an open PR turned into a link to it.
-    const withPrLinks = (text: string) =>
-      text.split(/(#\d+)/).map(part => {
-        const pr = /^#\d+$/.test(part) ? linkable.find(other => `#${other.number}` === part) : undefined
-
-        return pr === undefined ? part : <Link href={pr.url} label={part} />
-      })
-    const stack = (pr: { baseRefName: string }) => {
-      const below = prs.find(other => other.headRefName === pr.baseRefName)
-
-      return below === undefined ? null : <Text dimColor> on #{below.number}</Text>
-    }
-    // The end of a PR row with the walkthrough mod installed: whether the PR was walked.
-    const walkMark = (pr: PullRequest) => {
-      const label = isWalkthrough ? walkedLabelOf(walked, data.repoRoot, pr.number, pr.headRefOid, foundSame) : null
-
-      return label === null ? null : (
-        <Box flexShrink={0}>
-          <Text color={label === 'walked' ? 'success' : 'warning'}>{` ${label}`}</Text>
-        </Box>
-      )
-    }
-    // A button with chrome (`[ label ]` on the terminal, a native button elsewhere), so it reads as a button in either theme.
-    const action = (key: string, label: string, onPress: () => void, variant: 'primary' | 'secondary' = 'secondary') => (
-      <Button key={key} label={label} variant={variant} onPress={onPress} />
-    )
-    const walkButton = (pr: PullRequest) =>
-      isWalkthrough ? action(`walk-${pr.number}`, 'walk', () => void startWalk($, pr.number)) : null
-    const sendButton = (key: string, label: string, number: number, text: string | null) =>
-      text === null ? null : action(key, label, () => void sendPanelPrompt($, number, text))
-    // The PRs held back (`## Hold` in state.md), by number: what they wait for shows under their row.
-    const holds = new Map((data.holds ?? []).map(hold => [hold.pr, hold.reason === '' ? 'on hold' : hold.reason]))
-    const holdLine = (pr: { number: number }) => {
-      const reason = holds.get(pr.number)
-
-      return reason === undefined ? null : (
-        <Box paddingLeft={4}>
-          <Text color="warning" wrap="wrap">
-            held: {reason}
-          </Text>
-        </Box>
-      )
-    }
-    // Accept on a held PR shows the hold first, with Accept anyway and Cancel in its place. `place` keeps the keys of the
-    // testing line apart from those of the PR's row; `accepted` is what Accept anyway does.
-    const holdQuestion = (pr: { number: number }, place: '' | 'now-', accepted: () => void) => [
-      <Text color="warning">Held: {holds.get(pr.number)}. Accept anyway?</Text>,
-      action(`hold-yes-${place}${pr.number}`, 'Accept anyway', accepted, 'primary'),
-      action(`hold-no-${place}${pr.number}`, 'Cancel', () => void setPending($, null)),
-    ]
-    const isAskingHold = (pr: { number: number }) => waiting?.kind === 'hold' && waiting.pr === pr.number
-    // The Accepts pressed in this repo. Once one is sent its button is hidden, and `accepted at <sha7>` stands in its place, until
-    // the head moves to another patch or the PR is under "Accept again". A moved head with the same patch (`foundSame`) keeps it.
-    const records = (await read($, accepts))[data.repoRoot] ?? []
-    const seenAgain = (await read($, againSeenAt))[data.repoRoot] ?? {}
-    const acceptedNote = (pr: PullRequest, kind: AcceptKind) => {
-      const record = acceptedRecord(records, pr, kind, seenAgain, foundSame)
-
-      return record === undefined ? null : <Text color="success">{acceptedText(record, pr)}</Text>
-    }
-    // The PRs the orchestrator asks to accept again (`## Accept again` in state.md), by number: why shows under the row while
-    // its Accept is there to press.
-    const againReasons = new Map((data.acceptAgain ?? []).map(item => [item.pr, item.reason]))
-    const acceptAgainLine = (pr: PullRequest, kind: AcceptKind) => {
-      const reason = againReasons.get(pr.number)
-
-      return reason === undefined || acceptedRecord(records, pr, kind, seenAgain, foundSame) !== undefined ? null : (
-        <Box paddingLeft={4}>
-          <Text color="warning" wrap="wrap">
-            {reason === '' ? 'accept again' : `accept again: ${reason}`}
-          </Text>
-        </Box>
-      )
-    }
-    // Accept on a To test row and on the testing line: the manual test passed.
-    const testedButton = (key: string, pr: PullRequest, place: '' | 'now-' = '') => {
-      const text = testedPrompt(pr)
-
-      if (text === null) {
-        return null
-      }
-
-      const accepted = acceptedNote(pr, 'tested')
-
-      if (accepted !== null) {
-        return accepted
-      }
-
-      const send = () =>
-        void sendPanelPrompt($, pr.number, text).then(isSent => (isSent ? recordAccept($, data.repoRoot, pr, 'tested') : undefined))
-
-      if (isAskingHold(pr)) {
-        return holdQuestion(pr, place, () => void setPending($, null).then(send))
-      }
-
-      return action(key, 'Accept', holds.has(pr.number) ? () => void setPending($, { kind: 'hold', pr: pr.number }) : send, 'primary')
-    }
-    // The PRs a local merge on the test checkout tests together; none on a single-PR checkout, or in a snapshot taken before a reload.
-    const together = checkout?.testedTogether ?? []
-    // Accept on the testing line of a local merge: the PRs in it passed the test together, so one prompt accepts every one,
-    // and no hold of theirs is asked (the merge being tested is what such a hold waits for). Each gets its accept mark, and the
-    // button stays until all of them have one.
-    const testedTogetherButton = (key: string, line: PullRequest, prs: PullRequest[]) => {
-      const text = testedTogetherPrompt(prs)
-
-      if (text === null) {
-        return null
-      }
-
-      if (prs.every(pr => acceptedRecord(records, pr, 'tested', seenAgain, foundSame) !== undefined)) {
-        return acceptedNote(line, 'tested')
-      }
-
-      const send = () =>
-        void sendPanelPrompt($, line.number, text).then(async isSent => {
-          for (const pr of isSent ? prs : []) {
-            await recordAccept($, data.repoRoot, pr, 'tested')
-          }
-        })
-
-      return action(key, 'Accept', send, 'primary')
-    }
-    // The test groups under Testing now, and the one the test checkout holds; a snapshot taken before a reload may lack them.
-    const testGroups = data.testGroups ?? []
-    const groupNow = groupOnCheckout(testGroups, checkout)
-    const grouped = new Set(testGroups.flatMap(group => group.pullRequests.map(item => item.number)))
-    // Accept group: one prompt accepts every PR of the group at the head its combination holds, and asks no hold (the group's
-    // test is what such a hold waits for). It reads `group accepted` once every open PR of the group has that accept.
-    const acceptGroupButton = (key: string, group: TestGroup) => {
-      const text = acceptGroupPrompt(group)
-      const members = group.pullRequests.map(item => ({ number: item.number, headRefOid: item.sha }))
-      const open = linkable.filter(pr => members.some(member => member.number === pr.number))
-
-      if (text === null) {
-        return null
-      }
-
-      if (open.length > 0 && open.every(pr => acceptedRecord(records, pr, 'tested', seenAgain, foundSame) !== undefined)) {
-        return <Text color="success">group accepted</Text>
-      }
-
-      const send = () =>
-        void sendPanelPrompt($, members[0]?.number ?? 0, text).then(async isSent => {
-          for (const member of isSent ? members : []) {
-            await recordAccept($, data.repoRoot, member, 'tested')
-          }
-        })
-
-      return action(key, 'Accept group', send, 'primary')
-    }
-    // The buttons the opener made for this test. In every status one keeps its one line and the width of the longest label: only
-    // the text at the end of the line changes, and that is cut off. A single PR shows no cases, so there all of them are on top.
-    const buttonSet = (await read($, buttons))[data.repoRoot]
-    const testButtons = buttonsToShow(buttonSet, checkout?.head, running)
-    const placedButtons = placeButtons(testButtons, groupNow?.features ?? [])
-    const labelWidth = labelWidthOf(testButtons)
-    const note = await read($, buttonNote)
-    const testButtonRow = (button: SavedButton, indent: number) => {
-      const { id } = button
-      const state = buttonSet?.states[id] ?? NEW_BUTTON_STATE
-      const said = note?.id === id ? note.text : null
-      const isFailed = said === null && !state.isRunning && state.lastRun?.isOk === false
-
-      return (
-        <Box flexDirection="row" columnGap={1} paddingLeft={indent}>
-          <Box width={labelWidth + 4} flexShrink={0}>
-            <Button key={`press-${id}`} label={paddedLabel(buttonLabel(button, state), labelWidth)} onPress={() => background(pressButton($, data.repoRoot, id))} />
-          </Box>
-          <Box flexShrink={0} marginRight={1}>
-            <Button key={`see-${id}`} label="see" plain dimColor onPress={() => seeButton($, data.repoRoot, button)} />
-          </Box>
-          <Text color={isFailed ? 'error' : undefined} dimColor={!isFailed} wrap="truncate-end" maxLines={1}>
-            {said ?? statusText(button, state)}
-          </Text>
-        </Box>
-      )
-    }
-    const changedMark = (isChanged: boolean) => (isChanged ? <Text color="warning"> changed</Text> : null)
-    // What there is to test in a group: one line per feature, its cases indented under it, the changed ones marked, each with its buttons.
-    const featureList = (group: TestGroup) =>
-      group.features.map((feature, i) => (
-        <Box flexDirection="column" paddingLeft={2}>
-          <Text wrap="wrap">
-            - {withPrLinks(feature.text)}
-            {changedMark(feature.isChanged)}
-          </Text>
-          {feature.cases.map((item, j) => (
-            <Box flexDirection="column">
-              <Box paddingLeft={4}>
-                <Text dimColor={!item.isChanged} wrap="wrap">
-                  {item.text}
-                  {changedMark(item.isChanged)}
-                </Text>
-              </Box>
-              {(placedButtons.cases[i]?.[j] ?? []).map(button => testButtonRow(button, 4))}
-            </Box>
-          ))}
-        </Box>
-      ))
-    // Accept on a Ready for code review row asks "Add mark?" first, with Yes and No in its place; on a held PR it
-    // shows the hold before that.
-    const reviewButtons = (pr: PullRequest) => {
-      if (reviewAcceptedPrompt(pr) === null) {
-        return null
-      }
-
-      const accepted = acceptedNote(pr, 'review')
-
-      if (accepted !== null) {
-        return accepted
-      }
-
-      if (isAskingHold(pr)) {
-        return holdQuestion(pr, '', () => void setPending($, { kind: 'mark', pr: pr.number }))
-      }
-
-      if (waiting?.kind === 'mark' && waiting.pr === pr.number) {
-        return [
-          <Text>Add mark?</Text>,
-          action(`mark-yes-${pr.number}`, 'Yes', () => void answerMark($, data.repoRoot, pr, true), 'primary'),
-          action(`mark-no-${pr.number}`, 'No', () => void answerMark($, data.repoRoot, pr, false)),
-        ]
-      }
-
-      return action(
-        `accept-review-${pr.number}`,
-        'Accept',
-        () => void setPending($, { kind: holds.has(pr.number) ? 'hold' : 'mark', pr: pr.number }),
-        'primary',
-      )
-    }
-    // Problem found on the testing line opens a field for what was seen, with Cancel in its place; the field itself sits under the line.
-    const isAskingProblem = (pr: { number: number }) => waiting?.kind === 'problem' && waiting.pr === pr.number
-    const problemButton = (pr: PullRequest) =>
-      Input === undefined
-        ? null
-        : isAskingProblem(pr)
-          ? action(`problem-cancel-${pr.number}`, 'Cancel', () => void setPending($, null))
-          : action(`problem-${pr.number}`, 'Problem found', () => void setPending($, { kind: 'problem', pr: pr.number }))
-    // The field Problem found opens, under the testing line; `prompt` puts what was seen as the PR's or the group's prompt.
-    const problemField = (pr: PullRequest, prompt: (number: number, text: string) => string) =>
-      Input !== undefined &&
-      isAskingProblem(pr) && (
-        <Box paddingLeft={4}>
-          <Input
-            key={`problem-input-${pr.number}`}
-            label="What did you see?"
-            placeholder="Enter sends it to the orchestrator"
-            submitLabel="send"
-            autoFocus
-            onSubmit={(value: string) => void sendProblem($, pr.number, value, prompt(pr.number, value))}
-          />
-        </Box>
-      )
-    // Stop is a warning, and the first press only asks: "Confirm stop" for a few seconds.
-    const stopButton = (pr: PullRequest) => {
-      const isArmed = waiting?.kind === 'stop' && waiting.pr === pr.number
-
-      return (
-        <Button key={`stop-${pr.number}`} label={isArmed ? 'Confirm stop' : 'Stop'} variant="secondary" onPress={() => void pressStop($, pr.number)}>
-          <Text color={isArmed ? 'error' : 'warning'} bold={isArmed}>
-            {isArmed ? 'Confirm stop' : 'Stop'}
-          </Text>
-        </Button>
-      )
-    }
-    // The buttons of a row, side by side on an indented line of their own under it; no line when there are none.
-    const buttonLine = (...buttons: unknown[]) => {
-      const shown = buttons.flat().filter(button => button !== null && button !== undefined)
-
-      return shown.length === 0 ? null : (
-        <Box flexDirection="row" flexWrap="wrap" gap={1} paddingLeft={4}>
-          {shown as never}
-        </Box>
-      )
-    }
-
-    // A draft's row: To test rows get Test this; Waiting rows (drafts under Hold) do not, as they cannot be tested yet.
-    const draftRow = (pr: PullRequest, canTest: boolean) => (
-      <Box flexDirection="column">
-        <Box flexDirection="row">
-          <Text>  </Text>
-          {prLink(pr)}
-          <Text wrap="truncate-end" dimColor={testingNumber !== pr.number}>
-            {' '}
-            {pr.title}
-            {testingNumber === pr.number ? ' ◀ testing' : ''}
-          </Text>
-          {stack(pr)}
-          {walkMark(pr)}
-        </Box>
-        {holdLine(pr)}
-        {acceptAgainLine(pr, 'tested')}
-        {buttonLine(
-          walkButton(pr),
-          canTest ? sendButton(`test-${pr.number}`, 'Test this', pr.number, testThisPrompt(pr.number)) : null,
-          testedButton(`accept-test-${pr.number}`, pr),
-        )}
-      </Box>
-    )
-    // The groups To test lists, each with its open drafts in the group's order; a PR an agent works on keeps its group waiting.
-    const groupsToTest = testGroups.flatMap(group => {
-      const rows = group.pullRequests.flatMap(item => prs.find(pr => pr.number === item.number && pr.isDraft) ?? [])
-
-      return rows.length === 0 ? [] : [{ group, rows, busy: rows.filter(pr => inProgress.includes(pr)) }]
-    })
-    const toTestAlone = toTest.filter(pr => !grouped.has(pr.number))
-    const waitingAlone = waitingDrafts.filter(pr => !grouped.has(pr.number))
-    // A group under To test: its title, its PRs with no buttons of their own but walk, then Test group and Accept group.
-    const groupBlock = ({ group, rows, busy }: (typeof groupsToTest)[number]) => {
-      const number = group.pullRequests[0]?.number ?? 0
-
-      return (
-        <Box flexDirection="column">
-          <Text bold wrap="wrap">
-            {'  '}Group: {group.title}
-            {group === groupNow ? ' ◀ testing' : ''}
-          </Text>
-          {rows.map(pr => (
-            <Box flexDirection="column">
-              <Box flexDirection="row">
-                <Text>    </Text>
-                {prLink(pr)}
-                <Text wrap="truncate-end" dimColor={group !== groupNow}>
-                  {' '}
-                  {pr.title}
-                </Text>
-                {stack(pr)}
-                {walkMark(pr)}
-              </Box>
-              {holdLine(pr)}
-              {buttonLine(walkButton(pr))}
-            </Box>
-          ))}
-          {busy.length > 0 ? (
-            <Box paddingLeft={4}>
-              <Text color="warning" wrap="wrap">
-                waiting: {withPrLinks(busy.map(pr => `#${pr.number}`).join(', '))} in progress
-              </Text>
-            </Box>
-          ) : (
-            buttonLine(
-              sendButton(`test-group-${number}`, 'Test group', number, testGroupPrompt(group.title)),
-              acceptGroupButton(`accept-group-${number}`, group),
-            )
-          )}
-        </Box>
-      )
-    }
-
-    return (
-      <Box flexDirection="column">
-        <Text dimColor wrap="truncate-end">
-          {data.repoName} · {changedLabel(now - (data.changedAt ?? data.fetchedAt))}
-        </Text>
-        {data.errors.map(error => (
-          <Text color="error" wrap="truncate-end">
-            {error}
-          </Text>
-        ))}
-
-        {checkout?.pullRequest != null && groupNow !== undefined ? (
-          <Box flexDirection="column">
-            <Text bold wrap="wrap">
-              You are testing group {groupNow.title} now
-            </Text>
-            {placedButtons.top.map(button => testButtonRow(button, 2))}
-            {featureList(groupNow)}
-            {buttonLine(
-              sendButton(`open-${checkout.pullRequest.number}`, 'Open', checkout.pullRequest.number, testGroupPrompt(groupNow.title)),
-              acceptGroupButton(`accept-now-${checkout.pullRequest.number}`, groupNow),
-              problemButton(checkout.pullRequest),
-            )}
-            {problemField(checkout.pullRequest, (_number, text) => groupProblemPrompt(groupNow.title, text))}
-          </Box>
-        ) : checkout?.pullRequest != null ? (
-          <Box flexDirection="column">
-            <Text bold wrap="wrap">
-              You are testing {prLink(checkout.pullRequest, true)} now
-              {data.testingSummary === null ? `: ${checkout.pullRequest.title}` : `, where ${data.testingSummary}`}
-            </Text>
-            {together.length === 0 && holdLine(checkout.pullRequest)}
-            {acceptAgainLine(checkout.pullRequest, 'tested')}
-            {placedButtons.top.map(button => testButtonRow(button, 2))}
-            {buttonLine(
-              sendButton(`open-${checkout.pullRequest.number}`, 'Open', checkout.pullRequest.number, openPrompt(checkout.pullRequest.number)),
-              together.length === 0
-                ? testedButton(`accept-now-${checkout.pullRequest.number}`, checkout.pullRequest, 'now-')
-                : testedTogetherButton(`accept-now-${checkout.pullRequest.number}`, checkout.pullRequest, together),
-              problemButton(checkout.pullRequest),
-            )}
-            {problemField(checkout.pullRequest, problemFoundPrompt)}
-          </Box>
-        ) : (
-          <Text dimColor wrap="truncate-end">
-            {checkout === null
-              ? 'Test checkout unknown.'
-              : checkout.isOnMain
-                ? 'Nothing to test now: the test checkout is on main.'
-                : `Nothing to test now: the test checkout is on no open PR (${checkout.branch ?? checkout.head.slice(0, 7)}).`}
-          </Text>
-        )}
-
-        {todo.length > 0 && heading('To do')}
-        {todo.map((item, index) => (
-          <Text wrap="wrap">
-            {'  '}
-            {index + 1}. {withPrLinks(item)}
-          </Text>
-        ))}
-
-        {heading('Running', agentCountOf(running.length, data.agentLimit ?? null))}
-        {running.length === 0 && <Text dimColor>  nothing</Text>}
-        {running.map((agent: RunningAgent) => {
-          const line = (
-            <Text wrap="truncate-end">
-              <Text color={agent.status === 'running' ? 'success' : 'warning'}>  ● </Text>
-              {agent.description} <Text dimColor>{agent.type}</Text>
-            </Text>
-          )
-          // The agent's task list, when the progress mod has one; the counter stays when the task is cut short.
-          const task = taskLineOf(lists, agent.id)
-
-          return task === null ? (
-            line
-          ) : (
-            <Box flexDirection="column">
-              {line}
-              <Box flexDirection="row">
-                <Text dimColor wrap="truncate-end">
-                  {'    '}
-                  {task.current}
-                </Text>
-                <Box flexShrink={0}>
-                  <Text dimColor>
-                    {task.current === '' ? '' : ' '}
-                    {task.counter}
-                  </Text>
-                </Box>
-              </Box>
-            </Box>
-          )
-        })}
-
-        {heading('In progress', inProgress.length)}
-        {inProgress.length === 0 && <Text dimColor>  nothing</Text>}
-        {inProgress.map(pr => (
-          <Box flexDirection="column">
-            <Box flexDirection="row">
-              <Text>  </Text>
-              {prLink(pr)}
-              <Text wrap="truncate-end" dimColor={testingNumber !== pr.number}>
-                {' '}
-                {pr.title}
-                {testingNumber === pr.number ? ' ◀ testing' : ''}
-              </Text>
-              {stack(pr)}
-              {walkMark(pr)}
-            </Box>
-            {holdLine(pr)}
-            {buttonLine(
-              walkButton(pr),
-              sendButton(`status-${pr.number}`, 'Status', pr.number, statusPrompt(pr.number)),
-              stopButton(pr),
-            )}
-          </Box>
-        ))}
-
-        {upNext.length > 0 && (
-          <Box flexDirection="column">
-            <Button key="up-next-toggle" plain onPress={() => void toggleUpNext($, data.repoRoot)}>
-              <Text bold color="claude">
-                {isUpNextFolded ? '▸' : '▾'} Up next ({upNext.length})
-              </Text>
-            </Button>
-            {!isUpNextFolded &&
-              upNext.map((item, index) => (
-                <Text wrap="wrap">
-                  {'  '}
-                  {index + 1}. {withPrLinks(item)}
-                </Text>
-              ))}
-          </Box>
-        )}
-
-        {heading('Ready for code review', ready.length)}
-        {ready.map(pr => (
-          <Box flexDirection="column">
-            <Box flexDirection="row">
-              <Text>  </Text>
-              {prLink(pr)}
-              <Text wrap="truncate-end">
-                {' '}
-                {pr.title}
-                {pr.reviewDecision === 'APPROVED' ? ' ✓' : ''}
-                {testingNumber === pr.number ? ' ◀ testing' : ''}
-              </Text>
-              {stack(pr)}
-              {walkMark(pr)}
-            </Box>
-            {holdLine(pr)}
-            {acceptAgainLine(pr, 'review')}
-            {buttonLine(walkButton(pr), reviewButtons(pr))}
-          </Box>
-        ))}
-
-        {heading('To test', toTestAlone.length + groupsToTest.reduce((count, entry) => count + entry.rows.length, 0))}
-        {toTestAlone.length + groupsToTest.length === 0 && <Text dimColor>  nothing</Text>}
-        {groupsToTest.map(groupBlock)}
-        {toTestAlone.map(pr => draftRow(pr, true))}
-
-        {waitingAlone.length > 0 && heading('Waiting', waitingAlone.length)}
-        {waitingAlone.map(pr => draftRow(pr, false))}
-
-        {heading('Worktrees', data.worktrees.length)}
-        {data.worktrees.map(tree => {
-          const pr = pullRequestFor(tree, prs)
-
-          return (
-            <Box flexDirection="row">
-              <Text wrap="truncate-end">
-                {'  '}
-                {tree.branch ?? `detached ${tree.head.slice(0, 9)}`}{' '}
-              </Text>
-              {pr !== undefined && prLink(pr, true)}
-            </Box>
-          )
-        })}
-
-        {heading('Open questions', questionLines.length + data.questions.length)}
-        {questionLines.length + sentQuestions.length + data.questions.length === 0 && <Text dimColor>  nothing</Text>}
-        {questionLines.map((question, index) => (
-          <Box flexDirection="row">
-            <Text>  {index + 1}. </Text>
-            <Button key={`question-${question.id}`} plain onPress={() => openQuestions($, question.id)}>
-              <Text wrap="truncate-end">{question.label}</Text>
-            </Button>
-            {question.isBlocking && <Text color="warning"> blocking</Text>}
-          </Box>
-        ))}
-        {sentQuestions.map(question => (
-          <Text dimColor wrap="truncate-end">
-            {'  '}- {question.label} (sent)
-          </Text>
-        ))}
-        {data.questions.map((question, index) => (
-          <Text wrap="wrap">
-            {'  '}
-            {questionLines.length + index + 1}. {question}
-          </Text>
-        ))}
-
-        {onlyYou.length > 0 && heading('Only you', onlyYou.length)}
-        {onlyYou.map(item => (
-          <Text wrap="wrap">
-            {'  '}- {withPrLinks(item)}
-          </Text>
-        ))}
-
-        {heading('Saved for later', data.savedForLater.length)}
-        {data.savedForLater.length === 0 && <Text dimColor>  nothing</Text>}
-        {data.savedForLater.map(item => (
-          <Text wrap="truncate-end">
-            {'  '}- {item}
-          </Text>
-        ))}
-
-        {repeated.length > 0 && heading('Agent candidates', repeated.length)}
-        {repeated.slice(0, 5).map((candidate: Candidate) => (
-          <Box flexDirection="row">
-            <Text wrap="truncate-end">
-              {'  '}
-              {candidate.count}× {candidate.excerpt}{' '}
-            </Text>
-            <Button key={`dismiss-${candidate.hash}`} plain dimColor onPress={() => void dismissCandidate($, candidate.hash)}>
-              dismiss
-            </Button>
-          </Box>
-        ))}
-      </Box>
-    )
-  })
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => drawPanel($, e))
 }

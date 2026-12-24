@@ -136,7 +136,9 @@ read it first. So:
   test service; its `off` also cleans up after the test, so it must work with the app closed). The panel sees such a
   start or refill by itself, also when you or the orchestrator ran it with `orch-test-run`.
 - The tool answers with one command per script. Run each once, in the foreground, with your own Bash: a switch "on", then
-  "off". A button that was not tried that way does not appear. A try that failed may be fixed and saved again.
+  "off". Run it exactly as given and alone in its Bash call, with nothing before or behind it: running the script file with
+  `bash`, or the command inside a longer line, does not count, and the user then sees no button. It counted when the result
+  says `orch: "<label>" is a button now.` Report only those as buttons. A try that failed may be fixed and saved again.
 - Write it short and plain: one to ten lines, full paths written out, no tricks.
 - It calls only `orch-test-run` by its full path, the commands under `buttons may use`, and a few basics. Of
   `orch-test-run` it takes `start`, `stop`, `restart`, `refill`, `empty`, `save`, `show` and `service up|down`, with this

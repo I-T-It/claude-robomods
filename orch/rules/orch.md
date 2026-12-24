@@ -17,7 +17,7 @@ The usual shape is a **PR pipeline**: every issue or feature becomes its own dra
 | You report news or ask the user for a yes; a prompt starts `Briefing:`, or the user types answers in chat (`c19 ok`, `yes q204`) | `briefing.md` |
 | A PR with UI is pushed, goes on the test checkout or leaves it ("next PR", "how do I test this"); a clicker or opener brief or report; a direct-lane fix | `test-checkout.md` |
 | Two or more UI PRs are ready for the user's test at the same time, anything about a test group, or a prompt starts `Group "` | `test-groups.md` |
-| Under `Agents: edge`, two or more stacks or loose PRs wait for the user's test, or new work needs the code of two open stacks | `checkpoints.md` |
+| Under `Agents: edge`, two or more stacks or loose PRs wait for the user's test, or new work needs the code of two open stacks | `batches.md` |
 | A PR is accepted or about to merge, an `orch-merge` exits, a PR merged, an accepted head moved, or a PR opens on another PR's branch | `merging.md` |
 | You write a question file, or the user answers one | `questions.md` |
 | The user comes back, or asks for the status or the briefing ("where are we", "repeat the briefing") | `status-report.md` |

@@ -30,6 +30,9 @@ round: 2
 ---
 A report can be saved as a file, and an empty one says so.
 
+Not in this test, planned for later:
+- Only one report at a time can be exported: #52
+
 ## c7 Saving a report
 pr: 41
 start: the Reports page
@@ -58,7 +61,7 @@ See: "No orders between 1 and 2 January 2020", and no file.
 | `prs` | Every PR of the test in merge order, each as `#<n>@<the first 12 characters of the head to test>`, the head that is on the test checkout. The panel finds the live test by these heads and accepts only at them. A PR that merged or was dropped leaves the line |
 | `round` | 1, and one higher each time there is something to test again. A higher round drops the answers the user has not sent yet |
 | `waits` | Only while the test can't be done: why, in a few words (`the click-through`, `a fix in #41`, `q12`). The cases can be read then, not answered. Take it out in the turn the wait ends |
-| below the frontmatter | One or two sentences on what changed for the user |
+| below the frontmatter | One or two sentences on what changed for the user. Then a blank line, `Not in this batch, planned for later:` (`Not in this test, ...` for a test that is no batch) and one bullet for each thing that the user is likely to flag but that a later batch or ticket brings: what is missing or behaves oddly now, as they would see it, and where it comes (`batch 2`, `#807`). Look for it in the open tickets, the batches above this one and the known gaps in the reports. Only what shows on the screens of these cases, about 7 at most; leave the part out when there is nothing. Check it again at every change of the file: what came in leaves the list |
 | `## c<n> <title>` | A case. Its number is one above the highest in `tests/` and `tests/done/`, and stays its name: in the panel, in chat, and for a button. Never give it to another case |
 | `pr` | The PR the case tests: a problem goes to its agent. A test of one PR can leave it out |
 | `start`, `data` | Where the case starts (a screen, a URL, a command) and the data it needs, or `none`. Like `pr` and `result`, right under the case's title |

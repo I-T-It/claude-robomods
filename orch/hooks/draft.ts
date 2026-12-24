@@ -31,6 +31,9 @@ export function reactionKey(reaction: Reaction): string {
 /** The reaction kept on an item, by its `reactionKey`. */
 export const collectedOn = (draft: Draft, key: string): Collected | undefined => draft.collected.find(item => reactionKey(item.reaction) === key)
 
+/** Whether the user has nothing to do on a case now: it is no longer to test, or it has an answer, sent or not. */
+export const isAnswered = (draft: Draft, test: Pick<LiveTest, 'id'>, item: LiveTestCase): boolean => !isToTest(item) || collectedOn(draft, caseKey(test.id, item.id)) !== undefined
+
 /** What Send would send now. */
 export const unsentOf = (draft: Draft): Collected[] => draft.collected.filter(item => item.sent === null)
 

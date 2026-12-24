@@ -9,7 +9,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { BrokenTest, Candidate, Draft, Folds, LiveTest, News, NewsItem, PullRequest, Question, Reaction, RunningAgent, Snapshot, TestCheckout } from '../types'
-import { allOk, collectedOn, draftOf, endSending, react, reactionKey, sendAgain, settled, takeBack } from './draft'
+import { allOk, collectedOn, draftOf, endSending, isAnswered, react, reactionKey, sendAgain, settled, takeBack } from './draft'
 import type { Sources } from './draft'
 import { foldKey, foldsOf, groupName, isFoldedAtFirst, keptFolds, newsName, testName, toggleFold } from './folds'
 import type { PanelSection } from './folds'
@@ -158,6 +158,11 @@ export async function pruneFolds($: EngineInterface, root: string, atFirst: Read
 /** OK, Problem with the words, Yes, No, Accept, or a remark: collected for Send, or taken back by the same press. */
 export async function collect($: EngineInterface, root: string, reaction: Reaction): Promise<void> {
   await changeDraft($, root, draft => react(draft, reaction))
+
+  // A case folds as it is answered and unfolds as that is taken back, also one that was opened or folded by hand before.
+  if (reaction.kind === 'case') {
+    await change($, keptFoldsOf($), root, ({ [foldKey('live', reaction.case)]: _byHand, ...others }) => others)
+  }
 }
 
 /** Takes back what was collected on an item, by its `reactionKey`. */
@@ -321,7 +326,7 @@ export function panelLines(data: Snapshot, news: News, agents: readonly RunningA
 }
 
 /** Every item the panel can have now and how it starts, by its key, for `keptFolds`. The sections name their items as the panel does. */
-export function itemsAtFirst({ data, news, agents, candidates }: { data: Snapshot; news: News; agents: readonly RunningAgent[]; candidates: readonly Candidate[] }): Record<string, boolean> {
+export function itemsAtFirst({ data, news, draft, agents, candidates }: { data: Snapshot; news: News; draft: Draft; agents: readonly RunningAgent[]; candidates: readonly Candidate[] }): Record<string, boolean> {
   const tests = data.tests ?? []
   const groups = data.testGroups ?? []
   const pullRequests = openPullRequestsOf(data).map(pr => `#${pr.number}`)
@@ -349,7 +354,7 @@ export function itemsAtFirst({ data, news, agents, candidates }: { data: Snapsho
   return Object.fromEntries([
     ...(Object.keys(names) as PanelSection[]).flatMap(section => names[section].map(name => [foldKey(section, name), isFoldedAtFirst(section)] as const)),
     ...approvals.map(name => [foldKey('you', name), isFoldedAtFirst('you', { isApproval: true })] as const),
-    ...tests.flatMap(test => test.cases.map(item => [foldKey('live', item.id), isFoldedAtFirst('live', { isAccepted: item.result.kind === 'accepted' })] as const)),
+    ...tests.flatMap(test => test.cases.map(item => [foldKey('live', item.id), isFoldedAtFirst('live', { isAnswered: isAnswered(draft, test, item) })] as const)),
   ])
 }
 

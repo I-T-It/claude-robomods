@@ -16,7 +16,7 @@ import type { AcceptKind } from './accepted'
 import { collect, collectAgain, collectAllOk, FIELD, keepWords, openPullRequestsOf, PANE, panelLines, pressFold, setTyped, takeReactionBack, typedOn, writeOn } from './briefing-actions'
 import { buttonLabel, NEW_BUTTON_STATE, placeButtons, statusText } from './buttons'
 import { buttonsToShow, labelWidthOf, paddedLabel } from './buttons-panel'
-import { collectedOn, NO_DRAFT, reactionKey, sendLabel, unsentOf } from './draft'
+import { collectedOn, isAnswered, NO_DRAFT, reactionKey, sendLabel, unsentOf } from './draft'
 import { foldKey, groupName, isFolded, isFoldedAtFirst, newsName, testName } from './folds'
 import type { PanelSection } from './folds'
 import { isReady, isToTest, orderedCases, resultText } from './live-tests'
@@ -652,7 +652,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
     const needed = [start === null ? '' : `Start: ${start}`, needs === null ? '' : `Data: ${needs}`].filter(part => part !== '')
 
     return item(
-      { section: place.section, name: id, atFirst: isFoldedAtFirst(place.section, { isAccepted: result.kind === 'accepted' || sent !== null }), right, indent: place.indent },
+      { section: place.section, name: id, atFirst: isFoldedAtFirst(place.section, { isAnswered: isAnswered(draft, test, tested) }), right, indent: place.indent },
       `${id} ${title}${result.kind === 'retest' ? ' (again)' : ''}`,
       () => [
         changedLine(key),

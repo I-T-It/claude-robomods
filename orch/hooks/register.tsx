@@ -667,7 +667,7 @@ async function refresh($: EngineInterface): Promise<void> {
 
       // After a refresh that could not reach GitHub the folds of every PR would go.
       if (errors.length === 0) {
-        await pruneFolds($, root, itemsAtFirst({ data, news: await newsIn($, root), agents: running, candidates: await read($, candidates) }))
+        await pruneFolds($, root, itemsAtFirst({ data, news: await newsIn($, root), draft: await draftIn($, root), agents: running, candidates: await read($, candidates) }))
       }
     }
 

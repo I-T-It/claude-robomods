@@ -183,7 +183,8 @@ nothing to send yet                                                  [ Send ]
 | Agent candidates | Instructions it keeps repeating to agents, which could become a skill or an agent. It asks first |
 | Write and Send | Your answers and remarks are collected, and `Send` takes them all at once |
 
-- Sections and cases fold, and the panel remembers that per repository.
+- Sections and cases fold, and the panel remembers that per repository. A case folds when you answer it, and unfolds when
+  there is something to test again.
 - `Answer` opens the question with its options. You can pick one, type, or both.
 - When every case is `OK`, `Send` also accepts the pull requests you tested.
 - `Accept with mark` posts a short "Checked at" comment on the pull request before it merges.

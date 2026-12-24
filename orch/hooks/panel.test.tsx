@@ -371,13 +371,21 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       await ui.press({ key: 'ok-c1' })
 
-      expect((await itemLines(ui, 'LIVE TESTING', 'c1'))[0]).toBe('▾ c1 Title of c1 ✓ [ OK ] [ Problem ]')
+      expect((await itemLines(ui, 'LIVE TESTING', 'c1'))[0]).toBe('▸ c1 Title of c1 ✓ [ OK ] [ Problem ]')
       expect(await titlesOf(ui)).toContain('▾ LIVE TESTING The basket 2 of 4 to do')
       expect(await sendLine(ui)).toBe('1 answer ready [ Send ]')
 
+      await ui.press({ key: 'fold-live/c1' })
       await ui.press({ key: 'ok-c1' })
 
       expect((await itemLines(ui, 'LIVE TESTING', 'c1'))[0]).toBe('▾ c1 Title of c1 [ OK ] [ Problem ]')
+
+      await ui.press({ key: 'ok-c1' })
+
+      expect(await itemLines(ui, 'LIVE TESTING', 'c1')).toEqual(['▸ c1 Title of c1 ✓ [ OK ] [ Problem ]'])
+
+      await ui.press({ key: 'ok-c1' })
+
       expect(await sendLine(ui)).toBe('nothing to send yet [ Send ]')
 
       await send(ui, state)
@@ -396,7 +404,14 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
       await ui.input({ key: 'words', text: 'The message stays.' })
 
+      expect(await itemLines(ui, 'LIVE TESTING', 'c1')).toEqual(['▸ c1 Title of c1 ✗ [ OK ] [ Problem ]'])
+
+      await ui.press({ key: 'fold-live/c1' })
+
       expect((await itemLines(ui, 'LIVE TESTING', 'c1')).slice(0, 2)).toEqual(['▾ c1 Title of c1 ✗ [ OK ] [ Problem ]', 'You saw: The message stays.'])
+
+      await ui.press({ key: 'fold-live/c1' })
+
       expect(await linesOf(ui)).toContain('Write: <>')
       expect(state.prompts).toEqual([])
 

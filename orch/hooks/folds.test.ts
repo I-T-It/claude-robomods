@@ -2,6 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { NewsItem, PullRequest, Snapshot } from '../types'
 import { itemsAtFirst } from './briefing-actions'
+import { NO_DRAFT, react } from './draft'
 import { foldKey, foldsOf, isFolded, isFoldedAtFirst, keptFolds, newsName, toggleFold } from './folds'
 
 const C19 = foldKey('live', 'c19')
@@ -11,7 +12,7 @@ describe('folds', () => {
   test('New, Live testing and For you start open with their items; the rest and an accepted case start folded', () => {
     expect((['new', 'live', 'you'] as const).map(section => isFoldedAtFirst(section))).toEqual([false, false, false])
     expect((['earlier', 'work', 'candidates', 'next', 'only', 'saved'] as const).map(section => isFoldedAtFirst(section))).toEqual([true, true, true, true, true, true])
-    expect(isFoldedAtFirst('live', { isAccepted: true })).toBe(true)
+    expect(isFoldedAtFirst('live', { isAnswered: true })).toBe(true)
   })
 
   test('a section and an item in it have keys of their own', () => {
@@ -70,7 +71,7 @@ describe('folds', () => {
     } as unknown as Snapshot
     const agents = [{ id: 'a1', type: 'worker', description: 'build', status: 'running' }]
     const candidates = [{ hash: 'h1', excerpt: 'x', count: 3, agentTypes: [] }]
-    const items = itemsAtFirst({ data, news: { fresh: [item], earlier: [{ ...item, about: 'q1', seenAt: 6 }] }, agents, candidates })
+    const items = itemsAtFirst({ data, news: { fresh: [item], earlier: [{ ...item, about: 'q1', seenAt: 6 }] }, draft: NO_DRAFT, agents, candidates })
 
     expect(Object.keys(items).filter(key => !items[key]).sort()).toEqual(
       [`new/${newsName(item)}`, 'live/c1', 'live/Case 1, old', 'live/Case 9, alone', 'you/#12', 'you/#30', 'you/An old question', 'you/Look'].sort(),
@@ -78,6 +79,10 @@ describe('folds', () => {
     expect(Object.keys(items).filter(key => items[key]).sort()).toEqual(
       [`earlier/${newsName({ ...item, about: 'q1' })}`, 'live/c2', 'work/a1', 'work/#12', 'work/#30', 'work/test search', 'work/c1', 'work/c2', 'work/group Basket', 'work/one', 'candidates/h1', 'next/Later', 'only/Renew it', 'saved/Dark mode', 'you/q205'].sort(),
     )
+
+    const draft = react(NO_DRAFT, { kind: 'case', test: 'search', round: 1, case: 'c1', problem: null })
+
+    expect(itemsAtFirst({ data, news: { fresh: [], earlier: [] }, draft, agents, candidates })['live/c1']).toBe(true)
   })
 
   test('newer news about the same thing is another item, so that it is not hidden by the fold of the older one', () => {

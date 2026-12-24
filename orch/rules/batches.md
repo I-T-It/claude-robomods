@@ -18,7 +18,7 @@ One batch waits for the user at a time as the base. Work that is ready after it 
 
 **After the push:**
 - An `orch:reviewer` reviews only the merges and the join commits, not the PRs again. An `orch:clicker` checks the joins and one case of each PR.
-- Join the test files into one for the batch, with its number and head on the `prs:` line. Cases keep their number and result; what was accepted stays accepted while its code did not change. Write the list of what is not in this batch but planned for later (`test-checkout.md`, "The test file"), and bring it up to date in the batches that wait whenever one of them grows.
+- Join the test files into one for the batch, with its number and head on the `prs:` line. Put the cases of all PRs in one order, that in which the user does them (`test-checkout.md`, "The order of the cases"). Cases keep their number and result; what was accepted stays accepted while its code did not change. Write the list of what is not in this batch but planned for later (`test-checkout.md`, "The test file"), and bring it up to date in the batches that wait whenever one of them grows.
 - Once the review and the required checks pass, close the PRs in it with a comment `Part of #<batch>.`, and keep their branches until the batch merges. Take them out of `state.md`; findings go to the batch's agent.
 - Move open work that was based on one of them onto the batch: an `orch:merger` merges the batch in, and the PR's base becomes the batch branch. Link the stack (`merging.md`, "GitHub stacks").
 

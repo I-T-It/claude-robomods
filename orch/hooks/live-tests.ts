@@ -105,11 +105,14 @@ export function readTests(files: readonly { name: string; text: string }[]): { t
 /** Whether the user still has to test the case: one that is being fixed comes back as `retest`. */
 export const isToTest = (item: Pick<LiveTestCase, 'result'>): boolean => item.result.kind === 'todo' || item.result.kind === 'retest'
 
-const CASE_ORDER: readonly CaseResult['kind'][] = ['retest', 'todo', 'problem', 'accepted']
+const placeOf = (item: Pick<LiveTestCase, 'result'>): number => (isToTest(item) ? 0 : item.result.kind === 'problem' ? 1 : 2)
 
-/** The cases as the user goes through them: what to test again, what to test, what is being fixed, and what was accepted; each as written. */
+/**
+ * The cases as the user goes through them: what is to test, a case to test again included, then what is being fixed, then what
+ * was accepted. Within each the file's order holds, as it is the order in which the test is done.
+ */
 export function orderedCases(test: Pick<LiveTest, 'cases'>): LiveTestCase[] {
-  return [...test.cases].sort((a, b) => CASE_ORDER.indexOf(a.result.kind) - CASE_ORDER.indexOf(b.result.kind))
+  return [...test.cases].sort((a, b) => placeOf(a) - placeOf(b))
 }
 
 /** Whether the user can do the test: nothing holds it, and a case is still to test. */

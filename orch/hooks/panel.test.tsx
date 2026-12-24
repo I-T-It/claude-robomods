@@ -248,23 +248,23 @@ for (const surface of ['terminal', 'desktop'] as const) {
   })
 
   describe(`${surface}: the live test`, () => {
-    test('of a group shows every open case in full, the ones to test again first, and an accepted one folded at the end', async ($, on) => {
+    test('of a group shows every open case in full in the order of the file, and an accepted one folded at the end', async ($, on) => {
       const ui = await panel($, host(on), surface)
 
       expect(await under(ui, 'LIVE TESTING')).toEqual([
         '#21 #22 [ Open ] [ All OK ]',
         'The basket speaks up.',
+        '▾ c1 Title of c1 [ OK ] [ Problem ]',
+        'Start: the page of c1. Data: a book for c1.',
+        '1. First step of c1.',
+        '2. Second step of c1.',
+        'You should see: what c1 shows.',
         '▾ c3 Title of c3 (again) [ OK ] [ Problem ]',
         'test again: the message stayed',
         'Start: the page of c3. Data: a book for c3.',
         '1. First step of c3.',
         '2. Second step of c3.',
         'You should see: what c3 shows.',
-        '▾ c1 Title of c1 [ OK ] [ Problem ]',
-        'Start: the page of c1. Data: a book for c1.',
-        '1. First step of c1.',
-        '2. Second step of c1.',
-        'You should see: what c1 shows.',
         '▾ c4 Title of c4 [ OK ] [ Problem ]',
         'Start: the page of c4. Data: a book for c4.',
         '1. First step of c4.',

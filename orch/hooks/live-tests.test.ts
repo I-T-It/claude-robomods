@@ -138,11 +138,11 @@ describe('reading a test file', () => {
 })
 
 describe('the cases', () => {
-  test('to test again first, then to test, then what is being fixed, then what was accepted', () => {
+  test('what is to test in the order of the file, also a case to test again, then what is being fixed, then what was accepted', () => {
     const cases = ['result: accepted', '', 'result: problem: x', 'result: retest: y', ''].map((result, index) => ({ ...(caseOf(result) as LiveTestCase), id: `c${index + 1}` }))
     const ordered = orderedCases(testOf('a', [], { cases }))
 
-    expect(ordered.map(item => item.id)).toEqual(['c4', 'c2', 'c5', 'c3', 'c1'])
+    expect(ordered.map(item => item.id)).toEqual(['c2', 'c4', 'c5', 'c3', 'c1'])
     expect(ordered.map(isToTest)).toEqual([true, true, true, false, false])
   })
 

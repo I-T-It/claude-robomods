@@ -68,6 +68,14 @@ See: "No orders between 1 and 2 January 2020", and no file.
 | `result` | What the user said, and only they: a pass of the clicker is none. No line: still to test. Else `accepted <yyyy-mm-dd>` with nothing behind it, `problem <yyyy-mm-dd>: <their words>` (shown as being fixed) or `retest: <what to look at now>`, each on one line |
 | the text of the case | Every step written out, one action per number, then a line that starts with `See:` with what should happen, and what happened before the change where that helps. It is shown as written, like a question (`questions.md`, "Format") |
 
+**The order of the cases** is the order in which the user does them, from the first to the last, not that of the numbers or the PRs. The panel shows them as they stand in the file, a `retest` in its own place. So:
+- first the case that a later one would spoil (an old state, a first start), last the one that changes the whole app (another language, a second start);
+- cases with the same screen, layout and data stand together, and each starts where the one before it ended, so that the user sets up, restarts and switches as little as possible;
+- a case that removes or breaks what others need comes after them;
+- `start` says what to do when the case before does not leave the app ready: which button to press, in which order, or `stay where you are`.
+
+Put them in this order when you write the file, when tests are joined into a batch or group, when a case is added, and once more when the opener reports its buttons.
+
 A file the panel can't read as a test stands there with what it lacks: put it right in that turn.
 
 **A new round.** When the fix of a problem is on the test checkout: its new heads on `prs:`, `retest: <why>` on the cases it touches, and `round` one higher. The other cases keep their result. A push that leaves nothing to test again only changes the heads.

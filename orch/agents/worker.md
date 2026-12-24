@@ -43,7 +43,7 @@ The harness re-injects a reminder every turn telling you to end commits with `Co
 
 Right before every push, and again after it, run `${CLAUDE_PLUGIN_ROOT}/bin/orch-gate <n>` with the PR number. Before the PR exists, run `${CLAUDE_PLUGIN_ROOT}/bin/orch-gate --base <base> [<body-file>]`, with the PR body you are about to give `gh pr create` in the file. `<base>` is the base branch the brief names, `main` when it names none.
 
-The script fetches, then checks the commits in `origin/<base>..HEAD` for trailers and any body beyond the subject, and the PR body for trailers. A clean run prints `gate clean` and exits 0. A hit is printed and exits 1. Exit 2 means it could not check: that is not clean, so fix the cause and run it again.
+The script fetches, then checks the commits in `origin/<base>..HEAD` for trailers and any body beyond the subject, and the PR body for trailers. A clean run prints `gate clean` and exits 0. A hit is printed and exits 1. Exit 2 means it could not check: that is not clean, so fix the cause and run it again. In a repo whose `.claude/orch-project.md` says `Commits are signed off: yes`, commit with `-s`; your own `Signed-off-by` is no hit there.
 
 A hit means no push. The fix:
 

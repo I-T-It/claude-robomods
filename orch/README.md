@@ -362,8 +362,9 @@ of the week".
 
 - GitHub only.
 - You test one pull request, or one combined group, at a time.
-- Commit messages are one line. Its commit check fails a body or a trailer, so a project that asks for sign-offs or
-  long messages does not fit.
+- Commit messages are one line. Its commit check fails a body or a trailer, so a project that asks for long messages
+  does not fit. For a project that asks for sign-offs, put the line `Commits are signed off: yes` in
+  `.claude/orch-project.md`.
 - Agents only work while the session is open.
 - The click-through and `Open` need a way to drive your kind of app. For a web app that is Claude in Chrome. A desktop
   or mobile app may need a tool you install, and it tells you which.

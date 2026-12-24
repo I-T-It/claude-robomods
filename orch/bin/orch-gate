@@ -9,6 +9,10 @@
 #   2. any body beyond the subject line,
 # and the PR body for the trailers from 1.
 #
+# A repo that requires signed-off commits says so with the line `Commits are signed off: yes` in the
+# .claude/orch-project.md of its main checkout. There a Signed-off-by line of the commit's own author
+# or committer is no hit; one of somebody else still is.
+#
 # With a PR number the base and body come from gh. Before the PR exists, pass the base branch and,
 # optionally, the file with the body you are about to give `gh pr create` (- reads stdin).
 #
@@ -72,6 +76,19 @@ fi
 git rev-parse --verify -q "origin/$base^{commit}" >/dev/null || die "origin/$base does not exist"
 git rev-parse --verify -q "$head^{commit}" >/dev/null || die "$head does not exist"
 
+main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+is_signed_off=0
+grep -qxE 'Commits are signed off: yes[[:space:]]*' "$main_checkout/.claude/orch-project.md" 2>/dev/null && is_signed_off=1
+
+# The body of a commit, without the sign-off of its own author and committer where the repo requires one.
+body_of() {
+  if ((is_signed_off)); then
+    git show -s --format=%b "$1" | grep -vxF "$(git show -s --format='Signed-off-by: %an <%ae>%nSigned-off-by: %cn <%ce>' "$1")"
+  else
+    git show -s --format=%b "$1"
+  fi
+}
+
 hits=0
 hit() {
   printf '%s\n' "$*"
@@ -87,7 +104,7 @@ while IFS= read -r sha; do
   while IFS= read -r line; do
     hit "trailer in $label: $line"
   done < <(grep -iE "$PATTERN" <<<"$message")
-  commit_body="$(git show -s --format=%b "$sha")"
+  commit_body="$(body_of "$sha")"
   if [[ -n "${commit_body//[[:space:]]/}" ]]; then
     hit "body in $label: $(grep -m1 . <<<"$commit_body")"
   fi

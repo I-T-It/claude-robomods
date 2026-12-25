@@ -67,7 +67,7 @@ describe('what a script may call', () => {
     }
 
     for (const args of [
-      '', 'approve /tmp/question.md --repo /repo', `approve ${FOLDER}`, `new shop_13 --repo ${FOLDER}`, `remove ${FOLDER}`, `"$WHAT" ${FOLDER}`, `s* ${FOLDER}`,
+      '', 'approve /tmp/question.md --repo /repo', `approve ${FOLDER}`, `new shop_13 --repo ${FOLDER}`, `remove ${FOLDER}`, `hide ${FOLDER}`, `try ${FOLDER}`, `"$WHAT" ${FOLDER}`, `s* ${FOLDER}`,
       'refill', 'refill /home/u/.cache/orch-opener/other', `refill ${FOLDER}2`, `refill ${FOLDER}/`, 'refill "$ORCH_TEST_FOLDER"', `restart --with A=b ${FOLDER}`, `service ${FOLDER} up mail`, 'service up mail', `service status ${FOLDER} mail`, `"service up" x ${FOLDER}`,
     ]) {
       expect(refusals(`${TEST_RUN} ${args}`)[0], args).toContain(`a button calls orch-test-run only for start, stop, restart, refill, empty, save, show, service up, service down, with this test's folder right behind it (${FOLDER})`)
@@ -87,6 +87,11 @@ describe('what a script may call', () => {
       expect(refusals(script, DESKTOP), script).toHaveLength(1)
       expect(refusals(script, DESKTOP)[0], script).toMatch(/^not in the how-to: \w+\+?=/)
     }
+  })
+
+  test('a script cannot pass for a try, which may stay out of sight', () => {
+    expect(refusals(`ORCH_TEST_RUN_IN_TRY=${FOLDER} ${TEST_RUN} restart ${FOLDER}`)).toHaveLength(1)
+    expect(refusals(`export ORCH_TEST_RUN_IN_TRY=${FOLDER}`)[0]).toContain('never in a button')
   })
 
   test('a script that runs nothing is refused', () => {

@@ -39,7 +39,7 @@ import {
 import { briefingText, forYou, questionsText, testCasesText } from './briefing-text'
 import type { ForYouItem } from './briefing-text'
 import { isCaseNamed, lastLineOf, NEW_BUTTON_STATE, scriptRefusalsOf, statesAfterRun, statesStillOn, statusText, switchesToTurnOff, timeOf } from './buttons'
-import { CHECKOUT_MOVED, keptOutputOf, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
+import { CHECKOUT_MOVED, keptOutputOf, OUT_OF_SIGHT, pressCommandOf, RUN_LIMIT_MS, TOO_LONG, withInterrupted } from './buttons-panel'
 import {
   afterTry,
   BUTTON_TOOL,
@@ -2674,7 +2674,10 @@ async function runPress($: EngineInterface, root: string, { opener, buttons: all
   await end(button, await runScript($, root, button, button.off !== null && states[button.id]?.onSince != null ? 'off' : 'on'))
 }
 
-/** A press of a test button. Nothing runs while another press does, or when the test checkout is not at the commit the button was made for. */
+/**
+ * A press of a test button. Nothing runs while another press does, when the test checkout is not at the commit the button was
+ * made for, or on an app that is out of sight; a restart or refill does run then, as that opens the app for the user.
+ */
 export async function pressButton($: EngineInterface, root: string, id: string): Promise<void> {
   const set = (await read($, buttons))[root]
   const button = set?.buttons.find(item => item.id === id)
@@ -2697,7 +2700,9 @@ export async function pressButton($: EngineInterface, root: string, id: string):
     await showStatus($)
 
     const head = await $.process.run(['git', 'rev-parse', 'HEAD'], { cwd: root }).catch(() => null)
-    const refusal = head === null || head.exitCode !== 0 ? 'cannot read the commit of the test checkout' : head.stdout.trim() !== button.commit ? CHECKOUT_MOVED : null
+    const isMoved = head !== null && head.exitCode === 0 && head.stdout.trim() !== button.commit
+    const isLeftHidden = button.does === null && (await notedIn($, button.folder))?.isHidden === true
+    const refusal = head === null || head.exitCode !== 0 ? 'cannot read the commit of the test checkout' : isMoved ? CHECKOUT_MOVED : isLeftHidden ? OUT_OF_SIGHT : null
 
     await update($, buttonNote, () => (refusal === null ? null : { id, text: refusal }))
 

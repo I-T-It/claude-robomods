@@ -108,7 +108,7 @@ When the test checkout is free, set it up for the PR (a stack: its top branch) a
 
 ## Opening the app (Open)
 
-The Open button under Live testing is the only way the app gets opened for the user. Test this on one PR does not open it, and neither does a clicker pass. The prompt names no head SHA: it opens whatever the test checkout holds, after any pending re-detach. A test of more than one PR sends `Group "<title>":` instead (`test-groups.md`), and steps 1 to 4 hold for it too. On a prompt that starts `PR #<n>: open the app for testing`, in this turn:
+The Open button under Live testing is the only way the app gets opened for the user. The opener prepares everything out of their sight (`orch-test-run hide`), and the app comes on their display once, when it is ready. Test this on one PR does not open it, and neither does a clicker pass. The prompt names no head SHA: it opens whatever the test checkout holds, after any pending re-detach. A test of more than one PR sends `Group "<title>":` instead (`test-groups.md`), and steps 1 to 4 hold for it too. On a prompt that starts `PR #<n>: open the app for testing`, in this turn:
 
 1. If the PR's branch moved and the checkout is not re-detached yet, re-detach and refresh it first.
 2. An opener for this PR is already in flight (Open pressed twice): `SendMessage` it `open requested again`, end the turn, and start no second one.
@@ -126,6 +126,8 @@ When the opener reports:
 |---|---|
 | `open` | Write or replace the `App open` item under `## In flight`, and note what it created for the cleanup of setup step 5. For each `no button: <case>: <why>`, write what the user has to do by hand in the steps of that case. In chat, one line that it is open and where, and for a role case the test user and password (never in a file or in news) |
 | `needs: <command>` | A script wanted a command the list does not name. Ask the user whether scripts may call it, with the new `- buttons may use: ...` line written out in full ("The `### Test run` list", below). On a yes, dispatch the opener again. The case has no button until then |
+| `showed early: <what>: <why>` | Nothing to do. `no hidden display here` goes in the one line in chat, once per repo: with `Xvfb` or `kwin_wayland` installed the app is prepared out of sight |
+| No report: the opener ended or was stopped halfway | Its app may still run out of sight, where the user can't close it: `<mod>/bin/orch-test-run stop <folder>`, for the folder in `~/.cache/orch-opener/` whose `.orch-test-run.json` has a `pid` under `hidden`. Say in chat that Open has to be pressed again |
 | `cleanup failed: <file>` | Report it as news. The file stays, and the next opener runs it again |
 | `blocked: app uses <name>` or `blocked: the app does not say which data it uses` | The list's start line or its `data in use` does not point at the test data. Nothing was filled. Ask the user how the line should read, as above, and after the yes dispatch again |
 | `blocked: the user has not approved the Test run list ...` or `blocked: the Test run list ... changed since the user approved it` | A PR can bring its own list. Ask the user, as above, with the list as it is in the checkout now, and say what changed. After the yes, dispatch again. The app stays closed until then |
@@ -164,7 +166,7 @@ It records the list as it is in the checkout, in the repo's git folder, where no
 - how to recognise a running instance (a process pattern or a port);
 - the engine, and how to reach a screen (URL pattern, route, MCP action);
 - how test data is made;
-- how the app runs without the user noticing it, for the clicker: a display of its own, or else a start in the background;
+- how the app runs without the user noticing it, for the clicker: a display of its own, or else a start in the background. The opener has its own way with a `### Test run` list (`orch-test-run hide`), which a `start` line that sets `DISPLAY` breaks;
 - the browser device;
 - optionally the list `### Test run`: how the app starts and where its data lives, so that `<mod>/bin/orch-test-run` can start, stop and refill it, and the opener can make buttons.
 

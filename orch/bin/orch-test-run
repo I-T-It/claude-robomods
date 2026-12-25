@@ -14,6 +14,7 @@ USAGE = """orch-test-run: starts and stops a repo's app for a manual test, and k
   orch-test-run approve <question file> --repo <root>  record the user's yes to the how-to's list (never by a subagent)
   orch-test-run new <name> --repo <root>               make the test folder and the test data, or find them again
   orch-test-run start <folder> [--with NAME=value]...  start the app, wait until it is ready, check which data it uses
+  orch-test-run hide <folder> [--with NAME=value]...   the same out of the user's sight, to prepare the test
   orch-test-run stop <folder>                          stop the app, only when this script started it; never a hard kill
   orch-test-run restart <folder> [--with NAME=value]...
   orch-test-run save <folder>                          keep the test data as it is now: the clean set
@@ -29,6 +30,12 @@ USAGE = """orch-test-run: starts and stops a repo's app for a manual test, and k
 orch_test_<name> (a name is 1 to 40 of a-z, 0-9 and _). In the folder: files/ (the data of `data: folder`) and logs/ (the
 output of every command). --with sets an environment variable for this one start. With `app: shared` or `none`, start and
 stop do nothing but the check of the data, and there is no restart.
+
+`hide` starts the app on a display of its own that nobody sees, made by kwin_wayland or Xvfb, and prints the variables that
+lead there. From then on every start in a `try` is there too. Any other start, restart, refill or empty, so also one by a
+press, ends the hidden app with its display and opens the app for the user. `stop` ends both. After `no hidden display here`
+nothing was started, and `start` still works. Only windows are hidden: the user still hears the app and sees what it asks of
+their session, such as a notification or a password for the keychain. A `start` that sets DISPLAY itself is not hidden.
 
 The how-to is the list `### Test run` in `## Open for testing` of <root>/.claude/orch-project.md: one `- key: value` per
 line, nothing else, every command in backticks.
@@ -77,6 +84,7 @@ READY_SECONDS = int(os.environ.get('ORCH_TEST_RUN_READY_SECONDS') or 240)
 STOP_SECONDS = int(os.environ.get('ORCH_TEST_RUN_STOP_SECONDS') or 15)
 ASK_SECONDS = 30
 LEFT_SECONDS = 2
+DISPLAY_SECONDS = min(READY_SECONDS, 20)
 DOING = ('-euo', 'pipefail', '-c')
 POLL_SECONDS = 0.2
 NOT_SEEN = 'start the app first: orch has not seen yet which data it uses'
@@ -94,6 +102,16 @@ NEEDS = {
 OF_PART = {'app': ('start', 'ready', 'stop', 'running'), 'data': NAMED + ('data in use',)}
 ITEM = re.compile(r'[-*] +([a-z][^:`]*?) *: *(.+)')
 SERVICE_KEY = re.compile(r'service ([A-Za-z0-9][A-Za-z0-9_.-]*) (up|down|status)')
+# What makes a display nobody sees: the program, and the bash line that becomes it. Once it is up it has $SAYS hold the X
+# display and, where it has them, the Wayland display and the X authority, a line each. KWin runs $TELL on its display.
+HIDDEN_DISPLAYS = {
+    'kwin_wayland': 'exec kwin_wayland --virtual --xwayland --width 1920 --height 1080 --no-lockscreen --no-kactivities '
+                    '--no-global-shortcuts --socket "orch-hidden-$$" "$TELL"',
+    'Xvfb': 'exec Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$SAYS"',
+}
+TELL = """sh -c 'printf "%s\\n" "$DISPLAY" "$WAYLAND_DISPLAY" "$XAUTHORITY" >"$SAYS"'"""
+IN_TRY = 'ORCH_TEST_RUN_IN_TRY'  # set in a try, to the test folder, while its app is out of sight. A press never has it
+RECORD = '.orch-test-run.json'
 BUTTON_SCRIPT = re.compile(r'(/.+)/\.ai/orchestrator/buttons/[a-z0-9-]+(\.off|\.cleanup)?\.sh')
 
 
@@ -403,24 +421,31 @@ def delete(path):
     shutil.rmtree(path)
 
 
+def noted(process):
+    """What the record keeps of a process it started, to know it by."""
+    return {'pid': process.pid, 'start': processes().get(process.pid, (0, 0, 'ended'))[2]}
+
+
 def beside(target):
     folder, name = os.path.split(target)
     return os.path.join(folder, f'.{name}.new'), os.path.join(folder, f'.{name}.old')
 
 
 class TestRun:
-    """One test folder with its how-to, and its record: what orch made and started. The panel reads two parts of it to see
-    whether a switch is still on: `app` differs in every run of the app, `filled` after every put-back."""
+    """One test folder with its how-to, and its record: what orch made and started. The panel reads three parts of it:
+    `app` differs in every run of the app and `filled` after every put-back, which tells whether a switch is still on, and
+    `hidden` is None unless the app is kept out of the user's sight. It is the display for that, or empty while there is none."""
 
     def __init__(self, path):
         self.path = path
         self.test_name = f'orch_test_{os.path.basename(path)}'
         self.files = os.path.join(path, 'files')
         self.clean = os.path.join(path, 'clean')
-        self.record_path = os.path.join(path, '.orch-test-run.json')
+        self.record_path = os.path.join(path, RECORD)
         self.marker = os.path.join(path, '.orch-test-folder')
         self.record = None
         self.how_to = None
+        self.in_try = False
 
     @classmethod
     def new(cls, name, repo):
@@ -441,7 +466,7 @@ class TestRun:
             test.lock()
             test.how_to = how_to
             test.record = {'repo': repo, 'list': how_to.lines, 'made': False, 'saved': False,
-                           'blocked': NOT_SEEN, 'app': None, 'filled': None, 'services': {}}
+                           'blocked': NOT_SEEN, 'app': None, 'hidden': None, 'filled': None, 'services': {}}
             test.write()
         else:
             test.open()
@@ -461,6 +486,7 @@ class TestRun:
         test.how_to.check_approved()
         if test.how_to.lines != test.record['list']:
             raise Stop('the how-to changed, press Open')
+        test.in_try = test.record['hidden'] is not None and os.environ.get(IN_TRY) == path
         return test
 
     def open(self):
@@ -481,7 +507,7 @@ class TestRun:
         self.lock()
         try:
             with open(self.record_path, encoding='utf-8') as file:
-                self.record = json.load(file)
+                self.record = {'hidden': None, **json.load(file)}  # a record from before `hide` has none
         except (OSError, ValueError) as err:
             raise Stop(f'cannot read {self.record_path}: {err}')
 
@@ -520,12 +546,18 @@ class TestRun:
 
     # --- the commands of the how-to ---
 
-    def spawn(self, command, output, errors, apart, extra=None):
+    def spawn(self, options, key, output, errors, apart, extra=None):
+        """Every command is on the hidden display while there is one, as it may look for the app there. Not that of a service,
+        which can outlive the display."""
+        display = {} if SERVICE_KEY.fullmatch(key) else (self.record['hidden'] or {}).get('variables', {})
+        return self.run_bash([*options, self.how_to.commands[key]], output, errors, apart, {**display, **(extra or {})})
+
+    def run_bash(self, arguments, output, errors, apart, extra):
         if not shutil.which('bash'):
             raise Stop('not supported here: bash')
-        return subprocess.Popen(['bash', *command], cwd=self.record['repo'], stdin=subprocess.DEVNULL, stdout=output,
+        return subprocess.Popen(['bash', *arguments], cwd=self.record['repo'], stdin=subprocess.DEVNULL, stdout=output,
                                 stderr=errors, start_new_session=apart,
-                                env={**os.environ, **(extra or {}), 'ORCH_TEST_NAME': self.test_name,
+                                env={**os.environ, **extra, 'ORCH_TEST_NAME': self.test_name,
                                      'ORCH_TEST_FOLDER': self.path})
 
     def log(self, key):
@@ -536,7 +568,7 @@ class TestRun:
         must come back within READY_SECONDS. A data command takes the time it needs, and ends when this script is ended.
         The output goes through a file, never a pipe: what is left running would hold a pipe open."""
         with fresh(self.log(key)) as log:
-            process = self.spawn([*DOING, self.how_to.commands[key]], log, log, apart, extra)
+            process = self.spawn(DOING, key, log, log, apart, extra)
         try:
             code = process.wait(READY_SECONDS if apart else None)
         except subprocess.TimeoutExpired:
@@ -557,7 +589,7 @@ class TestRun:
     def ask(self, key):
         """Runs a command that only answers. Returns its exit status (None: no answer in time) and what it printed."""
         with fresh(self.log(key)) as answer, fresh(self.log(f'{key} errors')) as errors:
-            process = self.spawn(['-uc', self.how_to.commands[key]], answer, errors, True)
+            process = self.spawn(['-uc'], key, answer, errors, True)
             try:
                 code = process.wait(ASK_SECONDS)
             except subprocess.TimeoutExpired:
@@ -575,16 +607,18 @@ class TestRun:
     # --- the app ---
 
     def app_processes(self):
-        """The processes of the app orch started: everything in the session it was started in. The number alone proves
-        nothing, the system gives it out again."""
-        app = self.record['app']
-        if not app or 'pid' not in app:
+        return self.processes_of(self.record['app'])
+
+    def processes_of(self, started):
+        """The processes of the app or the display orch started: everything in the session it was started in. The number alone
+        proves nothing, the system gives it out again."""
+        if not started or 'pid' not in started:
             return []
         alive = processes()
-        leader = alive.get(app['pid'])
-        if leader and leader[2] != app['start']:
+        leader = alive.get(started['pid'])
+        if leader and leader[2] != started['start']:
             return []
-        own = [pid for pid, (group, session, _) in alive.items() if app['pid'] in (group, session)]
+        own = [pid for pid, (group, session, _) in alive.items() if started['pid'] in (group, session)]
         if own and not leader and not any(self.started_for_test(pid) for pid in own):
             alive = processes()  # one that ended meanwhile told nothing
             own = [pid for pid in own if pid in alive]
@@ -621,15 +655,26 @@ class TestRun:
         if extra and self.how_to.app in ('shared', 'none'):
             raise Stop(f'`app: {self.how_to.app}` is never started or stopped, so --with changes nothing')
 
-    def start(self, extra=()):
+    def hide(self, extra=()):
+        self.start(extra, hidden=True)
+
+    def start(self, extra=(), hidden=False):
+        """Opens the app for the user, also when it runs out of sight. hidden, and in a try of an app that is: out of sight."""
         self.refuse_data_of_another()
         self.refuse_extra(extra)
         if self.how_to.app in ('shared', 'none'):
             self.check_data()
             print(f'nothing to start: `app: {self.how_to.app}`')
             return
+        hidden = hidden or self.in_try
+        if self.record['hidden'] and not hidden:
+            self.stop()
         if self.app_runs():
             raise Stop('the app already runs: restart it, or stop it first')
+        if hidden:
+            self.start_display()
+        else:
+            self.record['hidden'] = None
         self.finish_swaps()
         self.record['app'] = None  # closed by the user: the next run is another one, also with the same id
         try:
@@ -642,13 +687,16 @@ class TestRun:
         except Stop as why:
             self.stop_failed_start(why)
             raise
-        print('the app runs')
+        if hidden:
+            print('the app runs out of sight:', *(f'{name}={value}' for name, value in self.record['hidden']['variables'].items()))
+        else:
+            print('the app runs')
 
     def launch(self, extra):
         processes()  # can orch see them here? If not, stop before something runs that it cannot stop
         with fresh(self.log('start')) as log:
-            process = self.spawn([*DOING, self.how_to.commands['start']], log, log, True, extra)
-        self.record['app'] = {'pid': process.pid, 'start': processes().get(process.pid, (0, 0, 'ended'))[2]}
+            process = self.spawn(DOING, 'start', log, log, True, extra)
+        self.record['app'] = noted(process)
         self.write()
 
     def wait_until_ready(self):
@@ -694,18 +742,20 @@ class TestRun:
         if not self.app_runs():
             print('nothing was running')
         elif self.how_to.app == 'process':
-            self.end_processes()
+            self.end_processes(self.record['app'], 'the app')
         else:
             self.do('stop', apart=True)
-            self.wait_until_stopped(self.app_runs)
+            self.wait_until_stopped('the app', self.app_runs)
         self.record['app'] = None
         self.write()
+        if self.record['hidden'] and not self.in_try:  # the script of a try may go on, on the same display
+            self.end_display()
 
-    def end_processes(self):
+    def end_processes(self, started, what):
         asked = set()
 
         def ask_to_end():
-            left = self.app_processes()
+            left = self.processes_of(started)
             for pid in set(left) - asked:
                 try:
                     os.kill(pid, signal.SIGTERM)
@@ -713,13 +763,13 @@ class TestRun:
                     pass
             asked.update(left)
             return left
-        self.wait_until_stopped(ask_to_end)
+        self.wait_until_stopped(what, ask_to_end)
 
-    def wait_until_stopped(self, still_runs):
+    def wait_until_stopped(self, what, still_runs):
         deadline = time.monotonic() + STOP_SECONDS
         while still_runs():
             if time.monotonic() > deadline:
-                raise Stop(f'the app did not stop within {STOP_SECONDS} s')
+                raise Stop(f'{what} did not stop within {STOP_SECONDS} s')
             time.sleep(POLL_SECONDS)
 
     def restart(self, extra=()):
@@ -727,6 +777,53 @@ class TestRun:
             raise Stop(f'`app: {self.how_to.app}` is never started or stopped')
         self.stop()
         self.start(extra)
+
+    # --- the hidden display ---
+
+    def start_display(self):
+        """Starts a display nobody sees, unless there is one."""
+        if self.record['hidden']:
+            if 'variables' in self.record['hidden'] and self.processes_of(self.record['hidden']):
+                return
+            self.end_display()
+        why = f'that takes {" or ".join(HIDDEN_DISPLAYS)}'
+        for program, line in HIDDEN_DISPLAYS.items():
+            if shutil.which(program) and sys.platform != 'darwin':  # there an app draws its windows without either
+                if self.display_comes_up(line):
+                    return
+                why = f'{program} did not come up{last_line(self.output("display"))}'
+        self.record['hidden'] = None
+        self.write()
+        raise Stop(f'no hidden display here: {why}')
+
+    def display_comes_up(self, line):
+        """The display gets settings of its own in logs/, as KWin would write to those of the user's desktop, and no session
+        bus. In an X11 session it hides its Wayland display, so that the app opens as it will for the user."""
+        processes()  # as in `launch`
+        with fresh(self.log('display')) as log, fresh(self.log('display says')) as says:
+            process = self.run_bash(['-c', line], log, log, True, {
+                'SAYS': says.name, 'TELL': TELL, 'XDG_CONFIG_HOME': os.path.dirname(says.name),
+                'DBUS_SESSION_BUS_ADDRESS': 'disabled:'})
+        self.record['hidden'] = noted(process)
+        self.write()
+        deadline = time.monotonic() + DISPLAY_SECONDS
+        while not self.output('display says').endswith('\n'):
+            if process.poll() is not None or time.monotonic() > deadline:
+                self.end_display()
+                return False
+            time.sleep(POLL_SECONDS)
+        x_display, wayland, authority, *_ = [*self.output('display says').splitlines(), '', '']
+        self.record['hidden']['variables'] = {
+            'DISPLAY': f':{x_display.lstrip(":")}', 'XAUTHORITY': authority,
+            'WAYLAND_DISPLAY': (os.environ.get('WAYLAND_DISPLAY') and wayland) or 'none'}
+        self.write()
+        return True
+
+    def end_display(self):
+        """The app stays out of sight: a next `try` starts another display."""
+        self.end_processes(self.record['hidden'], 'the hidden display')
+        self.record['hidden'] = {}
+        self.write()
 
     # --- the test data ---
 
@@ -951,6 +1048,21 @@ class TestRun:
         self.how_to.show()
 
 
+def variables_of_try(path):
+    """What the script gets more than in a press while the app of its test folder, named on its first line, is out of sight:
+    the way to the hidden display, and the word that a start in it may stay there."""
+    first = re.match(r'export ORCH_TEST_NAME=\S+ (ORCH_TEST_FOLDER=.+)\n', read_text(path))
+    if not first:
+        return {}
+    folder = shlex.split(first[1])[0].partition('=')[2]
+    try:
+        with open(os.path.join(folder, RECORD), encoding='utf-8') as file:  # without the lock, which the script needs
+            hidden = json.load(file).get('hidden')
+    except (OSError, ValueError):
+        return {}
+    return {} if hidden is None else {**hidden.get('variables', {}), IN_TRY: folder}
+
+
 def try_script(path):
     """Runs the script of a button from its repo, as a press does. A press lasts until no process holds the script's output,
     so what a script leaves running with it would make every press run out of time: here that fails at once."""
@@ -958,7 +1070,8 @@ def try_script(path):
     if not button:
         raise Stop(f'not the script of a button: {path}')
     process = subprocess.Popen(['bash', '-euo', 'pipefail', path], cwd=button[1], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                               env={**os.environ, **variables_of_try(path)})
 
     def pass_on():
         for line in process.stdout:
@@ -1007,7 +1120,7 @@ def run(args):
         getattr(test, args.command)()
 
 
-STARTS_WITH = ('start', 'restart', 'empty')  # the commands that take --with
+STARTS_WITH = ('start', 'hide', 'restart', 'empty')  # the commands that take --with
 
 
 class Parser(argparse.ArgumentParser):
@@ -1026,7 +1139,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument(first)
         command.add_argument('--repo', required=True)
-    for name in ('start', 'stop', 'restart', 'save', 'refill', 'empty', 'show', 'remove'):
+    for name in ('start', 'hide', 'stop', 'restart', 'save', 'refill', 'empty', 'show', 'remove'):
         command = commands.add_parser(name)
         command.add_argument('folder')
         if name in STARTS_WITH:

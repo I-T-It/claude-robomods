@@ -34,7 +34,7 @@ Do not say it is safe before every agent has reported, or been stopped and recor
 **What the stopped agents started** (`/orch stop now`): the apps and test servers they left running, and nothing else. Rather leave one running and name it than end a thing that is not a stopped agent's.
 - When the repo's rules name a stop command that ends only one worktree's test servers, run it in the agent's own worktree right before that agent's `TaskStop`: a worktree without changes is removed with its agent.
 - Then `<mod>/bin/orch-app stop <worktree>...` with the worktree of each stopped agent (`<repo>/.claude/worktrees/agent-<id>`, also when it is gone). It ends only what an agent started there with `orch-app start`. A stopped `orch:clicker` ran in the test checkout: find its app with `orch-app list` (PID, folder, command) and give the PID.
-- Never give it a PID of the `App open` item or of what a stopped `orch:opener` was opening, and end nothing any other way: no `kill`, no `pkill`.
+- Never give it a PID of the `App open` item or of what a stopped `orch:opener` was opening, and end nothing any other way: no `kill`, no `pkill`. One exception: an app that a stopped opener still kept out of sight (`test-checkout.md`, "No report") ends with `<mod>/bin/orch-test-run stop <folder>`.
 - Each `left <pid>: <why>` line it prints, and anything else you know runs, becomes an `## In flight` item: what it is, its PID and why it was left.
 
 ## /orch continue

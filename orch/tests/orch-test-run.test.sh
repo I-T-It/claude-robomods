@@ -10,6 +10,8 @@ TEST_RUN="$ORCH_BIN/orch-test-run"
 #   ./serve <set>                                an app: logs "window ready", appends to its data, notes what it uses
 #   ./device launch|quit|id                      an app that is no process here, such as one on a device
 #   ./box up|down|status                         a test service
+#   kwin_wayland (on the PATH)                   a hidden display: runs the command it is given on it, and stays
+# The app, the device and the service note the display they were called on in $SANDBOX/shown.
 # A file in $SANDBOX/break makes one of them misbehave (see each).
 make_tools() {
   mkdir -p "$SANDBOX/db/shop" "$SANDBOX/break" "$REPO/.claude"
@@ -43,6 +45,7 @@ if [[ -f "$SANDBOX/break/child" ]]; then
 fi
 echo "${1:-}" >"$SANDBOX/using"
 echo "extra=${EXTRA:-}" >"$SANDBOX/extra"
+echo "$DISPLAY ${WAYLAND_DISPLAY:-}" >"$SANDBOX/shown"
 echo run >>"$SANDBOX/starts"
 if [[ -n "${2:-}" ]]; then mkdir -p "$2"; exec 9>>"$2/notes"; echo 'a line by the app' >&9; fi
 [[ -f "$SANDBOX/break/not-ready" ]] || echo 'window ready'
@@ -52,6 +55,7 @@ SERVE
   cat >"$REPO/device" <<'DEVICE'
 #!/usr/bin/env bash
 echo "device $*" >>"$SANDBOX/calls"
+echo "$DISPLAY" >>"$SANDBOX/shown"
 [[ -f "$SANDBOX/break/device-$1" ]] && exit "$(<"$SANDBOX/break/device-$1")"
 case "$1" in
   launch)
@@ -65,6 +69,7 @@ DEVICE
   cat >"$REPO/box" <<'BOX'
 #!/usr/bin/env bash
 echo "box $*" >>"$SANDBOX/calls"
+echo "$DISPLAY" >"$SANDBOX/shown"
 [[ -f "$SANDBOX/break/box-$1" ]] && { echo "the box says no to $1"; exit "$(<"$SANDBOX/break/box-$1")"; }
 case "$1" in
   up) touch "$SANDBOX/box-up" ;;
@@ -72,7 +77,17 @@ case "$1" in
   status) [[ -f "$SANDBOX/box-up" ]] ;;
 esac
 BOX
-  chmod +x "$REPO"/{db,serve,device,box}
+  cat >"$SANDBOX/bin/kwin_wayland" <<'KWIN'
+#!/usr/bin/env bash
+echo "$$" >>"$SANDBOX/pids"
+[[ -f "$SANDBOX/break/no-display" ]] && { echo 'no graphics here'; exit 1; }
+echo "$$" >>"$SANDBOX/displays"
+echo "$XDG_CONFIG_HOME $DBUS_SESSION_BUS_ADDRESS" >"$SANDBOX/display-env"
+trap 'exit 0' TERM
+[[ -f "$SANDBOX/break/mute-display" ]] || DISPLAY=:77 WAYLAND_DISPLAY=hidden-77 XAUTHORITY=/hidden/auth bash -c "${!#}"
+while :; do sleep 0.1; done
+KWIN
+  chmod +x "$REPO"/{db,serve,device,box} "$SANDBOX/bin/kwin_wayland"
   git init -q "$REPO"
 }
 
@@ -179,6 +194,9 @@ in_own_home() {
   : >"$SANDBOX/calls"
   : >"$SANDBOX/starts"
   : >"$SANDBOX/pids"
+  : >"$SANDBOX/displays"
+  export DISPLAY=:1
+  unset WAYLAND_DISPLAY XAUTHORITY
   make_tools
   OWN_DATA="$(own_data)"
   "$TEST_BODY"
@@ -428,7 +446,7 @@ $DATA"
   printf '%s\n' "$F" >"$BASE/wrong/.orch-test-folder"
   ln -s "$F" "$BASE/link"
   local path command
-  for command in start stop restart save refill empty show remove; do
+  for command in start hide stop restart save refill empty show remove; do
     for path in cart ./cart "$BASE/../orch-opener/cart" "$BASE//cart" "$F/" "$BASE/deep/cart" "$SANDBOX/elsewhere/cart" \
       "$BASE" / ''; do
       refused 'not a test folder' "$command" "$path"
@@ -484,7 +502,7 @@ $BOX"
 $DATA
 $BOX"
   local command
-  for command in start stop restart save refill empty show remove 'service up' 'service down'; do
+  for command in start hide stop restart save refill empty show remove 'service up' 'service down'; do
     # shellcheck disable=SC2086
     run $command "$F" $([[ "$command" == service* ]] && echo mail)
     assert_status 1 "$command with a changed list"
@@ -560,7 +578,7 @@ not_approved() {
   local command starts_before
   starts_before="$(starts)"
   refused "$1" new cart --repo "$REPO"
-  for command in start stop restart save refill empty show remove 'service up' 'service down'; do
+  for command in start hide stop restart save refill empty show remove 'service up' 'service down'; do
     # shellcheck disable=SC2086
     refused "$1" $command "$F" $([[ "$command" == service* ]] && echo mail)
   done
@@ -1748,5 +1766,285 @@ try_of_another_file() {
 test_run 'a try runs the script as a press does' try_like_a_press
 test_run 'a try of a script that leaves a process running' try_that_leaves_something
 test_run 'a try of a file that is no button' try_of_another_file
+
+# --- out of the user's sight --------------------------------------------------------------------------------------------
+
+# The display of the fake kwin_wayland is :77, the user's is :1.
+display_pid() { tail -n 1 "$SANDBOX/displays"; }
+displays() { wc -l <"$SANDBOX/displays"; }
+hidden_of() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["hidden"])' "$F/.orch-test-run.json"; }
+# test_button <file>: a button of this test, with the first line the button tool gives every script.
+test_button() { button "$1" <<<"export ORCH_TEST_NAME=orch_test_cart ORCH_TEST_FOLDER=$F
+$(cat)"; }
+# press <file>: runs the text of a button as the panel does.
+press() {
+  run_in "$REPO" env HOME="$TEST_HOME" ORCH_TEST_NAME=orch_test_cart ORCH_TEST_FOLDER="$F" \
+    bash -euo pipefail -c "$(tail -n +2 "$REPO/.ai/orchestrator/buttons/$1")"
+}
+on_the_users_display() { # <what>
+  assert_same "$(<"$SANDBOX/shown")" ':1 ' "$1: the display of the app"
+  alive "$(app_pid)" || fail "$1: the app does not run"
+  [[ ! -s "$SANDBOX/displays" ]] || dead "$(display_pid)" || fail "$1: the hidden display is still there"
+}
+out_of_sight() { # <what>
+  [[ "$(<"$SANDBOX/shown")" == ':77 '* ]] || fail "$1: the app is on display $(<"$SANDBOX/shown")"
+  alive "$(app_pid)" || fail "$1: the app does not run"
+  alive "$(display_pid)" || fail "$1: the hidden display is gone"
+}
+filled_out_of_sight() {
+  made "$FILES"
+  ok hide "$F"
+  echo clean >"$F/files/data/orders"
+  ok stop "$F"
+  ok save "$F"
+}
+# few_tools: a PATH in $SANDBOX/few with what the fakes need, and no program that makes a display.
+few_tools() {
+  local tool
+  mkdir "$SANDBOX/few"
+  for tool in python3 git bash cat grep mkdir sleep; do ln -s "$(command -v "$tool")" "$SANDBOX/few"; done
+}
+
+hide_then_show() {
+  made "$PROCESS
+$DATA"
+  ok hide "$F"
+  out_of_sight 'hide'
+  assert_out 'the app runs out of sight: DISPLAY=:77 ' 'hide says where'
+  assert_same "$(<"$SANDBOX/using")" orch_test_cart 'hide'
+  # Not with the settings of the user's desktop, which it would write to, and not on their session bus.
+  assert_same "$(<"$SANDBOX/display-env")" "$F/logs disabled:" 'the hidden display'
+  local first
+  first="$(app_pid)"
+  refused 'the app already runs' hide "$F"
+  ok start "$F"
+  dead "$first" || fail 'the hidden app still runs next to the one of the user'
+  on_the_users_display 'start'
+  assert_same "$(hidden_of)" None 'the record after start'
+  refused 'the app already runs' start "$F"
+  refused 'the app already runs' hide "$F"
+  alive "$(app_pid)" || fail 'hide ended the app of the user'
+  assert_same "$(displays) $(starts)" '1 2' 'one display, two starts'
+}
+
+hide_ends_with_the_app() {
+  made "$PROCESS
+$DATA"
+  ok hide "$F" --with EXTRA=one
+  assert_same "$(<"$SANDBOX/extra")" 'extra=one' 'hide --with'
+  ok stop "$F"
+  dead "$(app_pid)" || fail 'the app still runs after stop'
+  dead "$(display_pid)" || fail 'the hidden display is still there after stop'
+  ok hide "$F"
+  out_of_sight 'hide again'
+  # The app closed by itself.
+  kill "$(app_pid)"
+  wait_for dead "$(app_pid)"
+  ok stop "$F"
+  dead "$(display_pid)" || fail 'the hidden display is still there after the app closed'
+  ok hide "$F"
+  ok remove "$F"
+  dead "$(app_pid)" || fail 'the app still runs after remove'
+  dead "$(display_pid)" || fail 'the hidden display is still there after remove'
+}
+
+hide_an_app_that_does_not_start() {
+  made "$PROCESS
+$DATA"
+  put_break no-start
+  refused 'the app ended before it was ready: port taken' hide "$F"
+  dead "$(display_pid)" || fail 'a failed start leaves the hidden display'
+  mend no-start
+  ok start "$F"
+  on_the_users_display 'start after a failed hide'
+}
+
+tries_stay_out_of_sight() {
+  filled_out_of_sight
+  ok hide "$F"
+  local command
+  for command in restart refill empty; do
+    test_button "$command.sh" <<<"'$TEST_RUN' $command '$F'"
+    ok try "$BUTTON"
+    out_of_sight "a try of $command"
+  done
+  test_button close.sh <<<"'$TEST_RUN' stop '$F'"
+  ok try "$BUTTON"
+  dead "$(app_pid)" || fail 'a try of stop'
+  alive "$(display_pid)" || fail 'a try of stop ended the display of the next try'
+  test_button close.off.sh <<<"'$TEST_RUN' start '$F'"
+  ok try "$BUTTON"
+  out_of_sight 'a try of start'
+  # Before the save there was one display, and all the tries share another.
+  assert_same "$(displays)" 2 'the displays'
+  # So is a command of the list that a script calls itself.
+  test_button poke.sh <<<'echo "poked on $DISPLAY, $XAUTHORITY"'
+  ok try "$BUTTON"
+  assert_out 'poked on :77, /hidden/auth' 'a command in a try'
+}
+
+# The opener stopped the app to save, and tries a button before it started it again.
+tries_with_the_app_closed() {
+  filled_out_of_sight
+  test_button restart.sh <<<"'$TEST_RUN' restart '$F'"
+  ok try "$BUTTON"
+  out_of_sight 'a try with the app closed'
+  ok start "$F"
+  ok try "$BUTTON"
+  on_the_users_display 'a try once the app is open for the user'
+}
+
+# The opener ended halfway: the app is still out of sight, or closed.
+press_is_never_out_of_sight() {
+  filled_out_of_sight
+  local command
+  for command in restart refill empty start; do
+    test_button "$command.sh" <<<"'$TEST_RUN' $command '$F'"
+    ok hide "$F"
+    press "$command.sh"
+    assert_status 0 "a press of $command"
+    on_the_users_display "a press of $command"
+    ok stop "$F"
+    ok hide "$F"
+    ok stop "$F"
+    press "$command.sh"
+    assert_status 0 "a press of $command, with the app closed"
+    on_the_users_display "a press of $command, with the app closed"
+    ok stop "$F"
+  done
+}
+
+no_hidden_display() {
+  made "$PROCESS
+$DATA"
+  put_break no-display
+  refused 'no hidden display here: kwin_wayland did not come up: no graphics here' hide "$F"
+  mend no-display
+  put_break mute-display
+  READY_SECONDS=1 refused 'no hidden display here: kwin_wayland did not come up' hide "$F"
+  dead "$(display_pid)" || fail 'a display that never says it is there still runs'
+  few_tools
+  PATH="$SANDBOX/few" run_bare hide "$F"
+  assert_status 1 'no program for it'
+  assert_same "$LAST" 'no hidden display here: that takes kwin_wayland or Xvfb' 'no program for it'
+  assert_same "$(starts)" 0 'without a hidden display nothing starts'
+  # The rest works as if there were no hide.
+  ok start "$F"
+  test_button restart.sh <<<"'$TEST_RUN' restart '$F'"
+  ok try "$BUTTON"
+  on_the_users_display 'a try without a hidden display'
+}
+
+hidden_by_xvfb() {
+  made "$PROCESS
+$DATA"
+  few_tools
+  cat >"$SANDBOX/few/Xvfb" <<'XVFB'
+#!/usr/bin/env bash
+echo "$$" >>"$SANDBOX/pids"
+echo "$$" >>"$SANDBOX/displays"
+trap 'exit 0' TERM
+[[ "$1" == -displayfd ]] && echo 78 >&"$2"
+while :; do sleep 0.1; done
+XVFB
+  chmod +x "$SANDBOX/few/Xvfb"
+  export WAYLAND_DISPLAY=wayland-0
+  PATH="$SANDBOX/few" run_bare hide "$F"
+  assert_status 0 'Xvfb'
+  # With none named, an app would take the first Wayland display there is: that of the user.
+  assert_same "$(<"$SANDBOX/shown")" ':78 none' 'Xvfb'
+  unset WAYLAND_DISPLAY
+  ok start "$F"
+  on_the_users_display 'start after Xvfb'
+}
+
+hidden_like_the_users_session() {
+  made "$PROCESS
+$DATA"
+  ok hide "$F"
+  assert_same "$(<"$SANDBOX/shown")" ':77 none' 'an X11 session'
+  ok stop "$F"
+  export WAYLAND_DISPLAY=wayland-0
+  ok hide "$F"
+  [[ "$(<"$SANDBOX/shown")" == ':77 hidden-77' ]] || fail "a Wayland session: $(<"$SANDBOX/shown")"
+}
+
+# Its commands act on the app, so they are on the same display. A service can outlive the hidden display.
+hidden_app_that_is_no_process() {
+  made "$DEVICE
+$DATA
+$BOX"
+  ok hide "$F"
+  assert_same "$(tail -n 1 "$SANDBOX/shown")" ':77' 'the app'
+  : >"$SANDBOX/shown"
+  ok stop "$F"
+  assert_same "$(sort -u "$SANDBOX/shown")" ':77' 'stopping it'
+  ok hide "$F"
+  ok service up "$F" mail
+  assert_same "$(<"$SANDBOX/shown")" ':1' 'a service'
+  ok service down "$F" mail
+  ok start "$F"
+  assert_same "$(tail -n 1 "$SANDBOX/shown")" ':1' 'start'
+  dead "$(display_pid)" || fail 'the hidden display is still there'
+}
+
+# An earlier hide was ended before its display was up, so there is no way to it.
+hidden_display_half_up() {
+  made "$PROCESS
+$DATA"
+  ok hide "$F"
+  kill "$(app_pid)"
+  wait_for dead "$(app_pid)"
+  local first
+  first="$(display_pid)"
+  python3 -I -c 'import json, sys
+record = json.load(open(sys.argv[1]))
+del record["hidden"]["variables"]
+json.dump(record, open(sys.argv[1], "w"))' "$F/.orch-test-run.json"
+  ok hide "$F"
+  dead "$first" || fail 'the display that nothing leads to is still there'
+  out_of_sight 'hide after a half one'
+}
+
+nothing_to_hide() {
+  local app
+  for app in shared none; do
+    made "- app: $app
+$NO_DATA"
+    ok hide "$F"
+    assert_out "nothing to start: \`app: $app\`" "app: $app"
+    assert_same "$(displays)" 0 "app: $app"
+    ok remove "$F"
+  done
+}
+
+# A test folder that was made before there was a `hide`.
+older_record() {
+  made "$PROCESS
+$DATA"
+  ok start "$F"
+  sed -i '/"hidden"/d' "$F/.orch-test-run.json"
+  test_button restart.sh <<<"'$TEST_RUN' restart '$F'"
+  ok try "$BUTTON"
+  ok restart "$F"
+  on_the_users_display 'an older record'
+  ok stop "$F"
+  ok hide "$F"
+  out_of_sight 'an older record'
+}
+
+test_run 'hide starts the app on a display of its own, start opens it for the user' hide_then_show
+test_run 'the hidden display ends with the app' hide_ends_with_the_app
+test_run 'hide: an app that does not start leaves nothing' hide_an_app_that_does_not_start
+test_run 'a try of a button stays out of sight' tries_stay_out_of_sight
+test_run 'a try stays out of sight with the app closed, not once it is open' tries_with_the_app_closed
+test_run 'a press always opens the app for the user' press_is_never_out_of_sight
+test_run 'without a hidden display hide starts nothing, the rest works' no_hidden_display
+test_run 'a hidden display by Xvfb' hidden_by_xvfb
+test_run 'the hidden display is of the kind the user has' hidden_like_the_users_session
+test_run 'commands: the app is hidden with all its commands, a service is not' hidden_app_that_is_no_process
+test_run 'a hidden display that did not get up all the way is replaced' hidden_display_half_up
+test_run 'an app that is never started has nothing to hide' nothing_to_hide
+test_run 'a test folder from before hide' older_record
 
 finish

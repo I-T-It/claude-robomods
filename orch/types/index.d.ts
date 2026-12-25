@@ -318,8 +318,11 @@ export type ButtonRun = { at: number; isOk: boolean; output: string }
  */
 export type ButtonState = { isRunning: boolean; onSince: number | null; lastRun: ButtonRun | null; okCount: number; during?: string }
 
-/** What `orch-test-run` noted in a test folder: `app` is another text in every run of the app, `data` each time the test data was replaced. */
-export type NotedRun = { app: string; data: string }
+/**
+ * What `orch-test-run` noted in a test folder: `app` is another text in every run of the app, `data` each time the test data
+ * was replaced. `isHidden`: the opener keeps the app out of the user's sight, to prepare the test.
+ */
+export type NotedRun = { app: string; data: string; isHidden?: true }
 
 /**
  * The buttons of one test, in the order saved: `opener` is the id of the agent that makes them, `closed` those refused in

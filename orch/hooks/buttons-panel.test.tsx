@@ -58,8 +58,8 @@ type Host = {
   answer: (text: string) => { code: number; output?: string } | null
   /** The commit of the test checkout, as git and the refresh of the panel read it. */
   head: string
-  /** What orch-test-run noted in the test folder: the run of the app, and when the test data was last put back. */
-  record: { app: { pid: number; start: string } | null; filled: number | null } | null
+  /** What orch-test-run noted in the test folder: the run of the app, when the test data was last put back, and the hidden display. */
+  record: { app: { pid: number; start: string } | null; filled: number | null; hidden?: object | null } | null
   /** What `orch-test-run show` answers. */
   show: { exitCode: number; stdout: string; stderr: string }
   agents: { id: string; status: string }[]
@@ -347,6 +347,30 @@ describe('a press', () => {
     expect(state.scripts).toEqual([])
     expect(await statusOf(ui, 'slow')).toBe('the checkout moved, press Open')
     expect(await labelOf(ui, 'slow')).toBe('Slow line: off')
+    await ui.unmount()
+  })
+
+  test('nothing reaches an app the opener left out of sight, and says so; a restart or refill brings the app back in sight', async ($, on) => {
+    const state = host(on, setOf([button('poke'), SLOW, RESTART, REFILL]))
+    const ui = await panel($)
+
+    // `{}`: the opener stopped the app, and had not opened it for the user yet.
+    for (const hidden of [{ pid: 3, start: '9', variables: { DISPLAY: ':77' } }, {}]) {
+      state.record = { app: null, filled: null, hidden }
+
+      for (const id of ['poke', 'slow']) {
+        await ui.press({ key: `press-${id}` })
+        expect(await statusOf(ui, id), id).toBe('the app was left out of sight, press Open')
+      }
+    }
+
+    expect(state.scripts).toEqual([])
+    await ui.press({ key: 'press-restart' })
+    await ui.press({ key: 'press-refill' })
+    expect(state.scripts.map(({ text }) => text)).toEqual([RESTART.on, REFILL.on])
+    state.record = { app: null, filled: null, hidden: null }
+    await ui.press({ key: 'press-poke' })
+    expect(state.scripts).toHaveLength(3)
     await ui.unmount()
   })
 

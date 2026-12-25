@@ -715,6 +715,8 @@ describe('the pure parts', () => {
     expect(notedRunOf(JSON.stringify({ ...record, blocked: 'x' }))).toEqual(noted)
     expect(notedRunOf(JSON.stringify({ ...record, app: { pid: 12, start: '100' } }))).toEqual({ app: '{"pid":12,"start":"100"}', data: '5' })
     expect(notedRunOf(JSON.stringify({ ...record, app: null, filled: undefined })), 'an app that is never started, a record without `filled`').toEqual({ app: 'null', data: 'null' })
+    expect(notedRunOf(JSON.stringify({ ...record, hidden: null }))).toEqual(noted)
+    expect(notedRunOf(JSON.stringify({ ...record, hidden: {} }))).toEqual({ ...noted, isHidden: true })
 
     for (const text of ['', '# rules', '[]', 'null', '{}', '{"app": {"pid"']) {
       expect(notedRunOf(text), text).toBeNull()

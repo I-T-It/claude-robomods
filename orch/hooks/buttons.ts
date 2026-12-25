@@ -43,7 +43,7 @@ const FOLDER_COMMANDS: Record<string, RegExp> = {
   chmod: /^(-R|0?[0-7]{3}|[ugoa]*[-+=][rwxX]*(,[ugoa]*[-+=][rwxX]*)*)$/,
 }
 
-/** What a button may ask of `orch-test-run`: not `new`, `remove` and `approve`, which are not part of a test under way. */
+/** What a button may ask of `orch-test-run`: not `new`, `remove` and `approve`, which are not part of a test under way, and not `hide`, as a press opens the app for the user. */
 const TEST_RUN_COMMANDS = ['start', 'stop', 'restart', 'refill', 'empty', 'save', 'show', 'service up', 'service down']
 
 const SHELL_GRAMMAR = new Set(['if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'select', 'function', 'coproc', '{', '}', '!', '[', '[['])

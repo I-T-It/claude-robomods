@@ -36,6 +36,7 @@ Optional, and what each adds:
 | [`roboskills`](../roboskills/README.md) | Needed to ask it to upgrade your dependencies |
 | `gh extension install github/gh-stack` | Pull requests that build on each other show and merge as one stack |
 | Claude in Chrome | Agents can click through a web app before you test it |
+| `Xvfb`, or `kwin_wayland` of KDE | A desktop app is prepared for your test out of your sight. Without either you see its windows come and go |
 
 To turn it off or remove it, then run `/reload-plugins` again:
 
@@ -120,7 +121,8 @@ and clicks through the change before you do.
 ### 4. Test it
 
 orch switches your main checkout to the pull request. The panel shows the test cases. Press `Open`: an agent builds and
-starts the app, adds the test data and opens the screen of each case. Press `OK` or `Problem` on each case, then
+starts the app, adds the test data and opens the screen of each case. It does the preparing out of your sight, so the app
+comes on your screen once, when it is ready. Press `OK` or `Problem` on each case, then
 `Send`. A problem goes back to the agent that built it, and you test again when it is fixed.
 
 Other kinds of project work the same way. A case for a command-line tool reads like this:

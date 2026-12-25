@@ -11,6 +11,8 @@ import { buttonLabel, linesOf, NEW_BUTTON_STATE } from './buttons'
 export const RUN_LIMIT_MS = 5 * 60_000
 export const TOO_LONG = 'took longer than 5 minutes'
 export const CHECKOUT_MOVED = 'the checkout moved, press Open'
+/** The opener ended before it opened the app for the user, so a press would act on what they cannot see. */
+export const OUT_OF_SIGHT = 'the app was left out of sight, press Open'
 
 /** How much of a script's output is kept: this many of its last lines, each up to this many characters. */
 export const KEPT_LINES = 20

@@ -163,9 +163,9 @@ export const recordPathOf = (folder: string): string => `${folder}/.orch-test-ru
 /** What a record of orch-test-run says about the run of the app and the test data; null when it is no such record. */
 export function notedRunOf(record: string): NotedRun | null {
   try {
-    const { app, filled } = JSON.parse(record) as { app?: unknown; filled?: unknown }
+    const { app, filled, hidden } = JSON.parse(record) as { app?: unknown; filled?: unknown; hidden?: unknown }
 
-    return app === undefined ? null : { app: JSON.stringify(app), data: JSON.stringify(filled ?? null) }
+    return app === undefined ? null : { app: JSON.stringify(app), data: JSON.stringify(filled ?? null), ...(hidden == null ? {} : { isHidden: true }) }
   } catch {
     return null
   }

@@ -46,6 +46,7 @@ echo "extra=${EXTRA:-}" >"$SANDBOX/extra"
 echo run >>"$SANDBOX/starts"
 if [[ -n "${2:-}" ]]; then mkdir -p "$2"; exec 9>>"$2/notes"; echo 'a line by the app' >&9; fi
 [[ -f "$SANDBOX/break/not-ready" ]] || echo 'window ready'
+while [[ -f "$SANDBOX/break/busy" ]]; do sleep 0.3 & sleep 0.01; done
 while :; do sleep 0.1; done
 SERVE
   cat >"$REPO/device" <<'DEVICE'
@@ -762,6 +763,29 @@ $DATA"
   ok stop "$F"
 }
 
+# The app was killed, and what was left of it ends while orch looks at it. The lists of processes are made up.
+process_that_ends_meanwhile() {
+  OUT="$(python3 -I - "$TEST_RUN" 2>&1 <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader('orch_test_run', sys.argv[1])
+script = importlib.util.module_from_spec(importlib.util.spec_from_loader('orch_test_run', loader))
+loader.exec_module(script)
+test = script.TestRun('/none')
+test.record = {'app': {'pid': 5, 'start': '1'}}
+left = {99999999: (5, 5, '2')}
+for lists in ([left, {}], [left, left]):
+    script.processes = lambda: lists.pop(0)
+    try:
+        print('left:', test.app_processes())
+    except script.Stop as why:
+        print(why)
+PY
+)"
+  assert_same "$OUT" 'left: []
+process 99999999 may be left from the app, but orch cannot be sure: close it yourself' 'a process that ends meanwhile, and one that stays'
+}
+
 process_child_left_over() {
   made "$PROCESS
 $DATA"
@@ -999,6 +1023,7 @@ test_run 'process: ready as a command, and only with our app alive' process_read
 test_run '--with sets a variable for one start, never the test name' start_with_a_setting
 test_run 'process: a start that fails leaves no app' process_that_fails_to_start
 test_run 'process: no hard kill' process_that_will_not_stop
+test_run 'process: what ends while orch looks is not in doubt' process_that_ends_meanwhile
 test_run 'process: a child left over is stopped too' process_child_left_over
 test_run 'process: a reused number is left alone' process_number_reused
 test_run 'commands: start, stop, restart' device_start_and_stop
@@ -1093,6 +1118,18 @@ folder_held_open() {
   wait_for dead "$(<"$SANDBOX/holder")"
   sleep 0.3 # its last sleep sits in that folder too
   ok refill "$F"
+}
+
+# Each of them has the files of the app open, and is gone a moment later.
+folder_app_with_short_processes() {
+  put_break busy
+  made "$FILES"
+  ok start "$F"
+  ok stop "$F"
+  ok save "$F"
+  ok start "$F"
+  local time
+  for time in {1..4}; do ok refill "$F"; done
 }
 
 folder_app_will_not_stop() {
@@ -1400,6 +1437,7 @@ $NO_DATA"
 test_run 'folder: save and refill, with the app open and closed' folder_save_and_refill
 test_run 'folder: save needs a stopped app and data' folder_save_needs_rest
 test_run 'folder: files in use are named and left alone' folder_held_open
+test_run 'folder: an app that keeps starting short processes' folder_app_with_short_processes
 test_run 'folder: an app that will not stop keeps its data' folder_app_will_not_stop
 test_run 'folder: a broken copy leaves the data as it was' folder_copy_breaks
 test_run 'folder: a swap that ended halfway is finished' folder_ended_halfway

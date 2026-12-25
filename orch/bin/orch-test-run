@@ -586,7 +586,10 @@ class TestRun:
             return []
         own = [pid for pid, (group, session, _) in alive.items() if app['pid'] in (group, session)]
         if own and not leader and not any(self.started_for_test(pid) for pid in own):
-            raise Stop(f'process {own[0]} may be left from the app, but orch cannot be sure: close it yourself')
+            alive = processes()  # one that ended meanwhile told nothing
+            own = [pid for pid in own if pid in alive]
+            if own:
+                raise Stop(f'process {own[0]} may be left from the app, but orch cannot be sure: close it yourself')
         return own
 
     def started_for_test(self, pid):
@@ -800,7 +803,7 @@ class TestRun:
         if self.how_to.data == 'folder':
             self.finish_swaps()
             if self.how_to.app != 'commands':  # such an app is only told apart from others once it is stopped
-                self.refuse_files_in_use(besides=self.app_processes())
+                self.refuse_files_in_use(by_others=True)
         if runs and own_app:
             self.stop()
         if self.how_to.data == 'commands':
@@ -814,10 +817,16 @@ class TestRun:
         if own_app:
             self.start(extra)
 
-    def refuse_files_in_use(self, besides=()):
+    def refuse_files_in_use(self, by_others=False):
+        """by_others: the app may. An app can start and end processes meanwhile, so whether one is the app's is asked once it is
+        found, and then whether it is still there."""
+        fine = set()
         for pid, name, path in open_files():
-            if pid not in besides and (path == self.files or path.startswith(self.files + '/')):
+            if pid in fine or not (path == self.files or path.startswith(self.files + '/')):
+                continue
+            if not (by_others and pid in self.app_processes()) and pid in processes():
                 raise Stop(f'the test data is still in use by {name} ({pid}): close it first')
+            fine.add(pid)
 
     def replace(self, source, target):
         """Puts a copy of source (None: an empty folder) in target's place. The copy is made beside it, so a broken one leaves

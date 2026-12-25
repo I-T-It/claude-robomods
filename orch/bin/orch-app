@@ -43,7 +43,7 @@ read_record() {
   { read -r boot started && IFS= read -r FOLDER; } 2>/dev/null <"$records/$1" && [[ "$boot" == "$BOOT" ]] && is_same "$1" "$started"
 }
 
-# scan <pid>: sets MEMBERS to the app's process and all that runs below it or in its session, with STARTS by PID.
+# scan <pid> <start time>: sets MEMBERS to the app's process and all that runs below it or in its session, with STARTS by PID.
 scan() {
   local pid grew=1
   local -A parents=() sessions=() is_member=([$1]=1)
@@ -53,6 +53,9 @@ scan() {
     read_stat "$pid" || continue
     parents[$pid]="$PARENT" sessions[$pid]="$SESSION" STARTS[$pid]="$STARTED"
   done
+  # The app's own process counts by the start time in its record, as it may have ended since that was found to run; what it
+  # left in its session is still the app's. Another process under its PID means that nothing found by it is.
+  [[ "${STARTS[$1]:=$2}" == "$2" ]] || { MEMBERS=(); return; }
   while ((grew)); do
     grew=0
     for pid in "${!parents[@]}"; do
@@ -186,7 +189,7 @@ case "$verb" in
       [[ "$pids" == *" $pid "* ]] || is_in_worktrees "$FOLDER" || continue
       sessions+="$pid "
       ((runs)) || continue
-      scan "$pid"
+      scan "$pid" "$STARTED"
       for member in "${MEMBERS[@]}"; do SEEN[$member]=1; done
       why="$(reason_to_leave)"
       if [[ -n "$why" ]]; then leave "$pid" "$why"; else deadline=$((SECONDS + END_SECONDS)); end_app; fi

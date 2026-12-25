@@ -397,6 +397,51 @@ another_process_with_the_same_pid_is_left() {
   stop_all
 }
 
+# at_scan_of <pid> <commands>: a BASH_ENV file, $SANDBOX/at-scan, that makes orch-app run the commands as it starts to scan that
+# app: after it found the app's record to run, before it read /proc.
+at_scan_of() {
+  cat >"$SANDBOX/at-scan" <<HOOK
+set -T
+trap '[[ "\${FUNCNAME[0]:-} \${1:-}" != "scan $1" ]] || { trap - DEBUG; $2; }' DEBUG
+HOOK
+}
+# Two apps with a child each, in $FIRST and $SECOND by the order stop takes them in; $CHILD is the child of the first.
+start_two_apps() {
+  start_app "$WT" bash -c 'sleep 320 & wait'; FIRST="$PID"
+  start_app "$WT" bash -c 'sleep 320 & wait'; SECOND="$PID"
+  [[ "$FIRST" < "$SECOND" ]] || { FIRST="$SECOND" SECOND="$FIRST"; }
+  CHILD="$(child_of "$FIRST" '^sleep 320$')"
+  child_of "$SECOND" '^sleep 320$' >/dev/null
+  [[ -n "$CHILD" ]] || fail 'the fixture did not come up'
+}
+
+an_app_that_ends_while_it_is_read_does_not_break_off_stop() {
+  fixture
+  start_two_apps
+  at_scan_of "$FIRST" "kill $FIRST; while [[ \$(ps -o stat= -p $FIRST) == [!Z]* ]]; do sleep 0.05; done"
+  run_in "$ROOT" env BASH_ENV="$SANDBOX/at-scan" "$APP_BIN" stop "$WT"
+  assert_status 0 'nothing was left'
+  assert_out "ended $FIRST: " 'the app that ended'
+  assert_ended "$CHILD" 'what it left in its session'
+  assert_ended "$SECOND" 'the app after it'
+  stop_all
+}
+
+a_pid_that_went_to_another_process_while_it_is_read_is_left() {
+  fixture
+  start_two_apps
+  # As if the app's process now is a later one than its record tells of.
+  at_scan_of "$FIRST" 'set -- "$1" 12345'
+  run_in "$ROOT" env BASH_ENV="$SANDBOX/at-scan" "$APP_BIN" stop "$WT"
+  assert_status 1 'something was left'
+  assert_runs "$FIRST" 'the other process'
+  assert_runs "$CHILD" 'what runs below it'
+  assert_left "$FIRST" 'nothing proves' 'it is named'
+  assert_left "$CHILD" 'nothing proves' 'what runs below it is named'
+  assert_ended "$SECOND" 'the app after it'
+  stop_all
+}
+
 a_command_line_cannot_forge_a_line() {
   fixture
   start_other "$ROOT"; local users="$PID"
@@ -452,6 +497,8 @@ test_case 'a headless display it started is ended, one it did not start is not' 
 test_case 'an app that hides its files is left with a terminal open' an_app_that_hides_its_files_is_left_with_a_terminal_open
 test_case 'the app this session itself runs in is left' never_ends_what_it_runs_in
 test_case 'a later process with the PID of an app is left' another_process_with_the_same_pid_is_left
+test_case 'an app that ends while stop reads it does not break it off' an_app_that_ends_while_it_is_read_does_not_break_off_stop
+test_case 'a PID that went to another process while stop reads it is left, and named' a_pid_that_went_to_another_process_while_it_is_read_is_left
 test_case 'a command line cannot forge a line of the output' a_command_line_cannot_forge_a_line
 test_case 'usage errors exit 2' usage_errors
 finish

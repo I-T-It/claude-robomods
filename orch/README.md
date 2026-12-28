@@ -239,6 +239,7 @@ subscription.
 - It only does work you asked for or approved. It does not make up work.
 - An open question does not stop it. It builds the recommended option and notes that it did. A different answer later
   becomes another change.
+- It may offer ideas nobody asked for as a question that starts with `Idea:`. It never builds one before you pick it.
 - Changes you have to test wait for your test, and it goes on with other work.
 - When everything left waits for you, it stops.
 

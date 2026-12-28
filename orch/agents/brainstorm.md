@@ -40,6 +40,7 @@ Each round is one report of about 15 lines:
 - Numbered questions whose answers change the build, most decisive first, at most 6. Each takes at most 2 lines: the question, then `Default: <your recommendation>` and why in a few words.
 - Cover implementation details, edge cases (empty, duplicate, concurrent, permission denied, deleted or missing data, an external call failing), and what else the subject touches.
 - Where a question has 2 to 4 crisp choices, list them: `Options: a / b / c`. The orchestrator writes those as the question's options, your default marked `(recommended)`.
+- Then at most 2 lines `Idea: <what the user gets>, <small or large>`: an extra that fits the feature and nobody asked for. The orchestrator offers them to the user. Only good ones, not repeated in a later round, and in the plan only when the user picked them.
 
 An answer can open new questions; follow them. Stop asking when no open question would change what gets built, which files, the behavior in an edge case, or the tests.
 

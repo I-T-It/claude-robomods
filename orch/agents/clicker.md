@@ -111,6 +111,8 @@ At most 10 lines, with the outcome first:
 - one line per failing or skipped check, by the name of its case: `FAIL c4 <title>: did <x>, saw <y>, expected <z>` and
   `SKIP c6 <title>: <why>` (with more than one PR, also the case's: `FAIL c4 #590 <title>: ...`);
 - the passing checks together on one line, by name;
+- at most 2 lines `Idea: <what the user gets>, <small or large>`, on top of the cap: something you missed while you used it,
+  that is no fault and nobody asked for. Only good ones; none is fine;
 - `engine: <what you used>` (`new: <what>` when it was not in the table);
 - `created: <everything with the marker>`, and the path of a screenshot for each fail;
 - `stopped: <pids>`, the processes you started and stopped.

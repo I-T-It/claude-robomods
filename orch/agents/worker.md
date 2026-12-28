@@ -76,4 +76,6 @@ If you changed the root by mistake, say so first in the report and don't hide it
 
 ## Report
 
+Noticed something nobody asked for that a user of the product would like, a missing feature, a case nobody thought of or a small extra? Don't build it. Put at most 2 in the report as `Idea: <what the user gets>, <small or large>`, on top of the line cap. Only good ones; none is fine.
+
 The report is a hard cap of 10 lines unless the brief sets another number. Lead with the outcome: done, blocked, or the question you need answered. Then evidence: the tip SHA and PR, verbatim test summary lines, the commit gate result (one line: "gate clean before and after push"), decisions the brief didn't settle. Leave out what the orchestrator already knows or can't act on: setup and teardown steps, the throwaway DB, root status, how you worked. Files changed only when the brief asks for them. Anything longer goes in the PR body or stays with you until the orchestrator asks via `SendMessage`.

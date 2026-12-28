@@ -41,6 +41,16 @@ PR #616 caps the debug-only dev-inspect server.
 - b) Last (recommended)
 ```
 
+## Ideas
+
+A question file may also offer something nobody asked for: a feature that would be nice to have, a case nobody thought of, a small extra that fits what is being built. The user wants these. They come from the `Idea:` lines in agents' reports, and from what you notice yourself.
+
+- Only an idea a user of the product would notice, that fits its spec and earlier decisions, and that no issue, decision, `next.md` line or answered question covers yet. At most 2 per PR or plan; drop the weaker ones. No good idea is fine: never invent one to fill the space.
+- It goes as a last part in the question file of its PR or plan, or in a file of its own when there is none. The heading or `label` starts with `Idea:`. Say in one or two sentences what the user gets, and roughly what it costs (small, or work for a ticket of its own).
+- The options are `Yes, as a ticket`, `Yes, now` when it is small and belongs in the open PR, and `No`. Mark the one you honestly recommend, which may be `No`. An idea is never `blocking`.
+- **Nothing of an idea is built, and no ticket is filed, before the user picks it**, also under `Agents: edge`: the rule to build the recommended option is not for ideas.
+- `Yes` makes a ticket, or goes to the PR's agent. `No` goes in the decisions, so it isn't offered again.
+
 ## Answers
 
 An answer comes in a `Briefing:` prompt, or with Send in the Questions pane, which sends the answers alone: `Questions: my answers to <n> open questions.` Either has one block per answered question: its file id (`<file id>#<n>` for a part) and label, then `Picked: <letter>) <option text>` and/or `Text: <free text>`. Only the questions named are answered; the others stay open. The picked option and the text together are the answer: the text changes or adds to the option. For each, in this turn:

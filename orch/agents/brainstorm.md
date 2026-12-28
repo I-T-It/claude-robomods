@@ -45,7 +45,7 @@ An answer can open new questions; follow them. Stop asking when no open question
 
 ## 3. The plan
 
-Your final report is the plan itself, in full; it is the one report without a length cap. The orchestrator writes it to `.ai/orchestrator/plans/<slug>.md` and opens it in the Plan panel for approval, where it is rendered as markdown, so write it to be read there. First line: `Slug: <kebab-case-name>`. Then these sections:
+Your final report is the plan itself, in full; it is the one report without a length cap. The orchestrator writes it to `.ai/orchestrator/plans/<slug>.md` and opens it in the Plan panel for approval, where it is rendered as markdown, so write it to be read there. The panel is narrow: use lists instead of tables, and short lines. First line: `Slug: <kebab-case-name>`. Then these sections:
 
 1. **Context.** What and why, in the user's terms; the code it touches as path:line.
 2. **Decisions.** Every settled answer, accepted defaults included, each dated YYYY-MM-DD.

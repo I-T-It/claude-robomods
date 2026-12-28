@@ -3574,22 +3574,23 @@ export const register: Register = on => {
     const text = questionTexts[root]?.[question.id] ?? ''
     const answeredCount = answeredQuestions(open, picks, questionTexts[root] ?? {}).length
     const references = [question.pr === null ? null : `PR #${question.pr}`, question.issue === null ? null : `issue #${question.issue}`].filter(Boolean)
+    const context = blocksOf(question.explanation)
     // A paragraph wraps; a block keeps its lines and spaces, each line cut at the pane's edge.
-    const piece = (block: TextBlock, isApart = block.isApart) => (
-      <Box marginTop={isApart ? 1 : 0}>{block.isPreformatted ? <Code source={block.text} wrap="truncate-end" /> : <Text wrap="wrap">{block.text}</Text>}</Box>
+    const piece = (block: TextBlock) => (
+      <Box marginTop={block.isApart ? 1 : 0}>{block.isPreformatted ? <Code source={block.text} wrap="truncate-end" /> : <Text wrap="wrap">{block.text}</Text>}</Box>
     )
 
     return (
       <Box flexDirection="column">
-        <Box flexDirection="row" columnGap={1}>
+        <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
           <Text dimColor>{`Question ${open.indexOf(question) + 1} of ${open.length}`}</Text>
+          {question.topic !== undefined && <Text dimColor>{question.topic}</Text>}
           {question.isBlocking && <Text color="warning">blocking</Text>}
           {references.length > 0 && <Text dimColor>{references.join(' · ')}</Text>}
         </Box>
         <Text bold wrap="wrap">
           {question.label}
         </Text>
-        {blocksOf(question.explanation).map((block, at) => piece(block, at === 0 || block.isApart))}
         {question.options.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             {question.options.flatMap((option, index) => {
@@ -3642,6 +3643,12 @@ export const register: Register = on => {
             <Text dimColor>{answeredCount === 0 ? 'nothing answered yet' : `${answeredCount} answered`}</Text>
           </Box>
         </Box>
+        {context.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text dimColor>Context</Text>
+            {context.map(block => piece(block))}
+          </Box>
+        )}
       </Box>
     )
   })

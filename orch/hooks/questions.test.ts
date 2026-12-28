@@ -366,25 +366,26 @@ How long a stall may last, in your words.
 `
 
 describe('a question file with sub-questions', () => {
-  test('each numbered section is a question of its own: id and label from the file and the section, the shared explanation first, its own options', () => {
+  test('each numbered section is a question of its own: the heading is its label, the file label its topic, its own text before the shared one, its own options', () => {
     const [first, second, third, ...rest] = parseQuestionFile('q79-dev-inspect', SUB_FILE)
 
     expect(rest).toEqual([])
     expect(first).toEqual({
       id: 'q79-dev-inspect#1',
-      label: 'dev-inspect limits: Reply when a cap is hit',
+      label: 'Reply when a cap is hit',
+      topic: 'dev-inspect limits',
       pr: 616,
       issue: null,
       hint: null,
       isBlocking: true,
-      explanation: 'PR #616 caps the debug-only dev-inspect server.\n\nWhat a client sees when it goes over a cap.',
+      explanation: 'What a client sees when it goes over a cap.\n\nPR #616 caps the debug-only dev-inspect server.',
       options: [
         { letter: 'a', text: 'An error reply, then the connection closes', isRecommended: true },
         { letter: 'b', text: 'Close silently', isRecommended: false },
       ],
     })
     expect(second?.id).toBe('q79-dev-inspect#2')
-    expect(second?.label).toBe('dev-inspect limits: Stop stage')
+    expect(second?.label).toBe('Stop stage')
     expect(second?.explanation).toBe('PR #616 caps the debug-only dev-inspect server.')
     expect(second?.options.map(option => [option.letter, option.text, option.isRecommended])).toEqual([
       ['a', 'With the engine', false],
@@ -392,6 +393,13 @@ describe('a question file with sub-questions', () => {
     ])
     expect(third?.id).toBe('q79-dev-inspect#3')
     expect(third?.options).toEqual([])
+  })
+
+  test('a file without a label gives its parts no topic', () => {
+    const [only] = parseQuestionFile('q1', '## 1. Keep it?\n- a) Yes')
+
+    expect(only).toMatchObject({ label: 'Keep it?', explanation: '' })
+    expect(only?.topic).toBeUndefined()
   })
 
   test('a file without numbered sections is the one question it always was, and a blank file is none', () => {
@@ -444,7 +452,7 @@ describe('the line breaks of a question', () => {
       ['a', 'In the Orchestrator panel', true],
       ['b', 'In a separate Briefing pane', false],
     ])
-    expect(second?.explanation).toBe([...INTRO, '', 'OK or Problem per test case,', 'or a remark on any item.'].join('\n'))
+    expect(second?.explanation).toBe(['OK or Problem per test case,', 'or a remark on any item.', '', ...INTRO].join('\n'))
   })
 
   test('a sketch that opens the body keeps its indent', () => {
@@ -518,13 +526,19 @@ describe('where a fence starts and ends', () => {
   test('a fence left open in the shared text ends with it, so each part has its own text after it', () => {
     const [first, second] = parseQuestionFile('q1', ['Shared:', '````', '[ OK ]', '', '## 1. One', 'First **part**.', '- a) x', '## 2. Two', '- a) y'].join('\n'))
 
-    expect(blocksOf(first?.explanation ?? '')).toEqual([paragraph('Shared:'), written('[ OK ]'), paragraph('First part.', true)])
+    expect(blocksOf(first?.explanation ?? '')).toEqual([paragraph('First part.'), paragraph('Shared:', true), written('[ OK ]')])
     expect(blocksOf(second?.explanation ?? '')).toEqual([paragraph('Shared:'), written('[ OK ]')])
+  })
+
+  test('a fence left open in the text of a part ends with it, so the shared text is not drawn as written', () => {
+    const [only] = parseQuestionFile('q1', ['Shared **text**.', '', '## 1. One', 'See:', '~~~', '[ OK ]'].join('\n'))
+
+    expect(blocksOf(only?.explanation ?? '')).toEqual([paragraph('See:'), written('[ OK ]'), paragraph('Shared text.', true)])
   })
 
   test('three backticks inside an indented block of the shared text are part of it, and nothing is closed after it', () => {
     const [only] = parseQuestionFile('q1', ['See:', '', '    a', '    ```', '', '## 1. One', 'Text'].join('\n'))
 
-    expect(blocksOf(only?.explanation ?? '')).toEqual([paragraph('See:'), written('    a\n    ```', true), paragraph('Text', true)])
+    expect(blocksOf(only?.explanation ?? '')).toEqual([paragraph('Text'), paragraph('See:', true), written('    a\n    ```', true)])
   })
 })

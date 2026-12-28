@@ -187,7 +187,8 @@ nothing to send yet                                                  [ Send ]
 
 - Sections and cases fold, and the panel remembers that per repository. A case folds when you answer it, and unfolds when
   there is something to test again.
-- `Answer` opens the question with its options. You can pick one, type, or both.
+- `Answer` opens the question with its options. You can pick one, type, or both. Its context stands below, for when the
+  question is not clear by itself.
 - When every case is `OK`, `Send` also accepts the pull requests you tested.
 - `Accept with mark` posts a short "Checked at" comment on the pull request before it merges.
 - A pull request that has to wait for something says what, and its button reads `Accept anyway`.

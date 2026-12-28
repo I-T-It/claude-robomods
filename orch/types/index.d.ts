@@ -33,14 +33,16 @@ export type QuestionOption = { letter: string; text: string; isRecommended: bool
 
 /**
  * An open question, read from a file in `.ai/orchestrator/questions/`: `id` is the file name without `.md`, `label` the
- * short text shown collapsed, `hint` what the free-text field says to type, `isBlocking` that it holds up an agent or a
- * wave. `explanation` is the body before the first option, with its line breaks and indentation as written; so is an option's text.
+ * question in one short line (for a part its heading, and `topic` is then the file's label), `hint` what the free-text field
+ * says to type, `isBlocking` that it holds up an agent or a wave. `explanation` is the context, shown after the options: the
+ * body before the first option, with its line breaks and indentation as written; so is an option's text.
  * `approval` makes it an approval: `action` is exactly what a yes lets the orchestrator do, `isTyped` that the user types that yes
  * in chat, so there is no button for it.
  */
 export type Question = {
   id: string
   label: string
+  topic?: string
   pr: number | null
   issue: number | null
   hint: string | null

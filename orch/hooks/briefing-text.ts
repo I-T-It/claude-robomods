@@ -177,7 +177,10 @@ export function briefingText({ repoName, now, errors, news, tests, broken, live,
   ])
 }
 
-/** `/orch questions`: every open question and approval in full, what blocks work first, with what to type in chat. */
+/**
+ * `/orch questions`: every open question and approval in full, what blocks work first, with what to type in chat. A
+ * question's text comes last, as context; an approval's stays ahead of what a yes does.
+ */
 export function questionsText({ questions, pullRequests }: { questions: readonly Question[]; pullRequests: PullRequests }): string {
   const textOf = ({ id, label, pr, isBlocking, explanation, options, approval }: Question): string => {
     const name = nameOf(id)
@@ -185,12 +188,14 @@ export function questionsText({ questions, pullRequests }: { questions: readonly
     const notes = [...(isBlocking ? ['blocks work'] : []), ...(pr === null ? [] : [linkOf(pr, pullRequests)])].join(', ')
     const listed = options.map(option => `- ${markdownOf(`${option.letter}) ${option.text}`, pullRequests).replace(/\n(?=.)/g, '\n  ')}${option.isRecommended ? ' (recommended)' : ''}`)
     const toType = approval !== undefined ? `yes ${name}, or no ${name}` : first === undefined ? `${name} and your own words` : `${name} ${first.letter}, or ${name} and your own words`
+    const text = markdownOf(explanation, pullRequests)
 
     return paragraphs([
       `### ${name} ${inline(label, pullRequests)}${notes === '' ? '' : ` (${notes})`}`,
-      markdownOf(explanation, pullRequests),
+      approval === undefined ? '' : text,
       listed.join('\n'),
       linesOf([...(approval === undefined ? [] : [`Yes does: ${inline(approval.action, pullRequests)}`]), `Type in chat: ${toType}`]),
+      ...(approval === undefined && text !== '' ? ['Context:', text] : []),
     ])
   }
 

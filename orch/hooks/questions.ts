@@ -190,10 +190,17 @@ export function optionParts(text: string): { head: string; rest: TextBlock[] } {
 /** A sub-question's heading in a question file: `## 1. <label>` (any level, `1.` or `1)`). */
 const SECTION = /^#{1,6}\s+(\d+)[.)]\s+(.*\S)\s*$/
 
+/** `text` with a fence it leaves open closed, so that it does not run into what follows. */
+function closed(text: string): string {
+  const { openFence } = scanText(text)
+
+  return openFence === null ? text : `${text}\n${openFence}`
+}
+
 /**
- * The questions of one file. A file whose body has numbered sections (`## 1. <label>`, see `SECTION`) holds one question
- * per section: id `<file id>#<n>`, label `<file label>: <section label>`, the file's frontmatter fields, the text before
- * the first section as a shared explanation ahead of the section's own, and the section's own options, but no approval: one
+ * The questions of one file. A file whose body has numbered sections (`## 1. <question>`, see `SECTION`) holds one question
+ * per section: id `<file id>#<n>`, the heading as its label, the file's label as its topic, the file's frontmatter fields,
+ * the section's own text ahead of the text before the first section, and the section's own options, but no approval: one
  * yes would not say which part it is for. Any other file is the one question `parseQuestion` reads; a blank file is none.
  */
 export function parseQuestionFile(id: string, text: string): Question[] {
@@ -205,11 +212,7 @@ export function parseQuestionFile(id: string, text: string): Question[] {
     return question === null ? [] : [question]
   }
 
-  const above = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
-  const { openFence } = scanText(above)
-  // A fence left open above the first section ends there, not in a section's own text.
-  const shared = openFence === null ? above : `${above}\n${openFence}`
-
+  const shared = parseQuestion(id, lines.slice(0, starts[0]).join('\n'))?.explanation ?? ''
   const { approval: _approval, ...fileFields } = question
 
   return starts.map((start, index) => {
@@ -219,8 +222,10 @@ export function parseQuestionFile(id: string, text: string): Question[] {
     return {
       ...fileFields,
       id: `${id}#${number}`,
-      label: `${question.label}: ${(label ?? '').replace(/\*\*/g, '')}`,
-      explanation: [shared, part?.explanation ?? ''].filter(paragraph => paragraph !== '').join('\n\n'),
+      label: (label ?? '').replace(/\*\*/g, ''),
+      // A file without a label of its own has its id there, which names no topic.
+      ...(question.label === id ? {} : { topic: question.label }),
+      explanation: [closed(part?.explanation ?? ''), shared].filter(paragraph => paragraph !== '').join('\n\n'),
       options: part?.options ?? [],
     }
   })

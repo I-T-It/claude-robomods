@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { titlesOf, under } from './test-lines'
+import { linesOf, titlesOf, under } from './test-lines'
 
 const PANEL = {
   component: 'Pane',
@@ -155,6 +155,24 @@ async function optionLines(ui: Pick<Mounted, 'findAll'>): Promise<string[]> {
   return (await ui.findAll({ type: 'Button' })).filter(button => button.key?.startsWith('option-')).map(button => button.text.trim())
 }
 
+/** A file with two parts and a text for both. */
+const EXPORTS = [
+  '---',
+  'label: Export limits',
+  '---',
+  'Exports run in the background.',
+  '',
+  '## 1. Is a large export refused?',
+  'Today it fills the disk.',
+  '',
+  '- a) Yes',
+  '- b) No',
+  '',
+  '## 2. Is an export stopped after an hour?',
+  '- a) Yes',
+  '- b) No',
+].join('\n')
+
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`${surface}: the panel has one row for each question, its number, label and Answer, blocking ones first`, async ($, on) => {
     host(on)
@@ -283,6 +301,61 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect((await ui.findAll({ type: 'Text', text: /recommended/ })).length).toBe(2)
     expect(texts.some(text => text.includes('●'))).toBe(false)
     expect(texts).toContain('nothing answered yet')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the pane shows the question, its options, the field and the buttons, and only below those the text, under Context`, async ($, on) => {
+    host(on)
+    await $.command.run(orch(''))
+    await $.ui.mount({ plugin: 'orch', surface, ...PANEL }).then(panel => panel.press({ key: 'question-q57-deck-loading' }))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    expect(await linesOf(ui)).toEqual([
+      'Question 3 of 3 PR #588',
+      'Loading onto a playing deck',
+      '○ a) Keep playing until the new one is ready recommended',
+      '○ b) Refuse the load while the deck plays',
+      '○ c) Ask first recommended',
+      'Changes or extra wishes: <>',
+      '[ Previous question ] [ Next question ] [ Send ] nothing answered yet',
+      'Context',
+      'A song that plays on the deck can be replaced by loading a new one.',
+      'Today the old song keeps playing until the new one is ready.',
+    ])
+    expect((await ui.find({ type: 'Text', text: 'Loading onto a playing deck' }))?.props).toMatchObject({ bold: true, wrap: 'wrap' })
+    expect((await ui.find({ type: 'Text', text: 'Context' }))?.props.dimColor).toBe(true)
+    await ui.unmount()
+  })
+
+  test(`${surface}: a question without text has no Context heading`, async ($, on) => {
+    host(on, { 'q1-shop.md': '---\nlabel: Is the basket kept?\n---\n- a) Yes\n- b) No' })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    expect(await linesOf(ui)).toEqual(['Question 1 of 1', 'Is the basket kept?', '○ a) Yes', '○ b) No', 'Changes or extra wishes: <>', '[ Send ] nothing answered yet'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: a part shows its own question, the file label small as the topic, and its own text before the shared one`, async ($, on) => {
+    host(on, { 'q3-exports.md': EXPORTS })
+    await $.command.run(orch(''))
+
+    const ui = await $.ui.mount({ plugin: 'orch', surface, ...QUESTIONS })
+
+    expect(await linesOf(ui)).toEqual([
+      'Question 1 of 2 Export limits',
+      'Is a large export refused?',
+      '○ a) Yes',
+      '○ b) No',
+      'Changes or extra wishes: <>',
+      '[ Previous question ] [ Next question ] [ Send ] nothing answered yet',
+      'Context',
+      'Today it fills the disk.',
+      'Exports run in the background.',
+    ])
+    expect((await ui.find({ type: 'Text', text: 'Export limits' }))?.props.dimColor).toBe(true)
     await ui.unmount()
   })
 
@@ -790,7 +863,7 @@ test('a file with sub-questions lists each in the panel, and Send gives each its
 
   const panel = await $.ui.mount({ plugin: 'orch', surface: 'terminal', ...PANEL })
 
-  expect(await under(panel, 'FOR YOU')).toEqual(['q79#1 dev-inspect limits: Reply when a cap is hit [ Answer ]', 'q79#2 dev-inspect limits: Stop stage [ Answer ]'])
+  expect(await under(panel, 'FOR YOU')).toEqual(['q79#1 Reply when a cap is hit [ Answer ]', 'q79#2 Stop stage [ Answer ]'])
 
   await panel.press({ key: 'question-q79-dev-inspect#1' })
 
@@ -810,10 +883,10 @@ test('a file with sub-questions lists each in the panel, and Send gives each its
     [
       'Questions: my answers to 2 open questions.',
       '',
-      'q79-dev-inspect#1 (dev-inspect limits: Reply when a cap is hit)',
+      'q79-dev-inspect#1 (Reply when a cap is hit)',
       'Picked: b) Close silently',
       '',
-      'q79-dev-inspect#2 (dev-inspect limits: Stop stage)',
+      'q79-dev-inspect#2 (Stop stage)',
       'Picked: a) With the engine',
     ].join('\n'),
   )

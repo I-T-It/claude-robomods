@@ -171,14 +171,6 @@ Type in chat: yes q204, or no q204
 
 ### q201 Dropping a folder ([#58](https://example.test/58))
 
-A folder can hold folders. /
-Today those are skipped.
-
-\`\`\`
-    a/
-      b/
-\`\`\`
-
 - a) Take them along (recommended)
 - b) Skip them:
 
@@ -188,10 +180,26 @@ Today those are skipped.
 
 Type in chat: q201 a, or q201 and your own words
 
+Context:
+
+A folder can hold folders. /
+Today those are skipped.
+
+\`\`\`
+    a/
+      b/
+\`\`\`
+
 ### q210 Old exports
 
 Yes does: delete the folder exports/old /
 Type in chat: yes q210, or no q210`)
+  })
+
+  test('an approval keeps its text above what a yes does, without a Context heading', () => {
+    const online = question('q2', 'Put it online?', { explanation: 'Nothing can undo it.', approval: { action: 'publish version 2', isTyped: false } })
+
+    expect(drawn(questionsText({ questions: [online], pullRequests: [] }))).toBe('### q2 Put it online?\n\nNothing can undo it.\n\nYes does: publish version 2 /\nType in chat: yes q2, or no q2')
   })
 
   test('a part has its own name, a question without options takes words, and none at all is said', () => {
@@ -251,7 +259,7 @@ Type in chat: c19 ok, or c19 problem: and what you saw`)
 })
 
 test('text that markdown would swallow stays as written', () => {
-  const said = (explanation: string): string => questionsText({ questions: [question('q1', 'A', { explanation })], pullRequests: PRS }).split('\n\n')[1] ?? ''
+  const said = (explanation: string): string => questionsText({ questions: [question('q1', 'A', { explanation })], pullRequests: PRS }).split('Context:\n\n')[1] ?? ''
 
   expect(said('a*b*c and <slug>, 1 < 2')).toBe('a\\*b\\*c and \\<slug>, 1 < 2')
   expect(said('* one\n* two')).toBe('* one  \n* two')

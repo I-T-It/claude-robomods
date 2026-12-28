@@ -50,7 +50,7 @@ An approval asks a yes for one exact action. It is a question file (`questions.m
 
 ```
 ---
-label: The rounding fix in the release branch too
+label: Put the rounding fix in the release branch too?
 approve: merge fix/rounding into release-2 and push release-2
 blocking: true
 ---

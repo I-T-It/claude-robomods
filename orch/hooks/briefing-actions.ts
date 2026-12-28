@@ -13,7 +13,7 @@ import { allOk, collectedOn, draftOf, endSending, isAnswered, react, reactionKey
 import type { Sources } from './draft'
 import { foldKey, foldsOf, groupName, isFoldedAtFirst, keptFolds, newsName, testName, toggleFold } from './folds'
 import type { PanelSection } from './folds'
-import { headsOf, liveTestOf, readTests, testsDirOf } from './live-tests'
+import { headsOf, liveTestOf, pullRequestsNamedIn, readTests, testsDirOf } from './live-tests'
 import { newsOf, recentNews, seeNews } from './news'
 import { markNotified, notifiedOf, noticeOf } from './notices'
 import type { Notable } from './notices'
@@ -251,8 +251,8 @@ export async function collectAgain($: EngineInterface, root: string, key: string
   await changeDraft($, root, draft => sendAgain(draft, key))
 }
 
-/** The question and test files of a repo. `isRead` is false for a folder that is there but could not be read in full, which says nothing about what is gone. */
-export type BriefingFiles = { questions: Question[]; tests: LiveTest[]; broken: BrokenTest[]; isRead: { questions: boolean; tests: boolean } }
+/** The question and test files of a repo. `namedInTests` also reads the finished tests (`pullRequestsNamedIn`). `isRead` is false for a folder that is there but could not be read in full, which says nothing about what is gone. */
+export type BriefingFiles = { questions: Question[]; tests: LiveTest[]; broken: BrokenTest[]; namedInTests: number[] | null; isRead: { questions: boolean; tests: boolean } }
 
 /** The `.md` files in a folder with their texts. No folder is an empty one, and a file that was moved away meanwhile is not in it. */
 async function readFolder($: EngineInterface, dir: string): Promise<{ files: { name: string; text: string }[]; isRead: boolean }> {
@@ -276,11 +276,12 @@ async function readFolder($: EngineInterface, dir: string): Promise<{ files: { n
 
 /** The open questions (one per sub-question in a file that has them, blocking first) and the user's tests, as their files are now. */
 export async function readBriefingFiles($: EngineInterface, root: string): Promise<BriefingFiles> {
-  const [questions, tests] = await Promise.all([readFolder($, questionsDirOf(root)), readFolder($, testsDirOf(root))])
+  const [questions, tests, done] = await Promise.all([readFolder($, questionsDirOf(root)), readFolder($, testsDirOf(root)), readFolder($, `${testsDirOf(root)}/done`)])
 
   return {
     questions: orderQuestions(questions.files.flatMap(({ name, text }) => parseQuestionFile(name.replace(/\.md$/, ''), text))),
     ...readTests(tests.files),
+    namedInTests: pullRequestsNamedIn([...tests.files, ...done.files]),
     isRead: { questions: questions.isRead, tests: tests.isRead },
   }
 }

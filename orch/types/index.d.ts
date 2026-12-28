@@ -180,6 +180,8 @@ export type Snapshot = {
   tests?: LiveTest[]
   /** The files there that are no test. */
   brokenTests?: BrokenTest[]
+  /** The PRs a test file names, open or finished (`tests/done/`); null in a project without one. Absent in a snapshot from before a reload. */
+  namedInTests?: number[] | null
   /** The `id` of the test whose PRs are on the test checkout (`liveTestOf`); null when there is none. */
   liveTest?: string | null
   savedForLater: string[]

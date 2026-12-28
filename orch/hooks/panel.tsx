@@ -20,7 +20,7 @@ import { buttonsToShow, labelWidthOf, paddedLabel } from './buttons-panel'
 import { collectedOn, isAnswered, NO_DRAFT, reactionKey, sendLabel, unsentOf } from './draft'
 import { foldKey, groupName, isFolded, isFoldedAtFirst, newsName, testName } from './folds'
 import type { PanelSection } from './folds'
-import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText } from './live-tests'
+import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText, withoutTest } from './live-tests'
 import { NO_NEWS, oldestFirst, recentNews, whenOf } from './news'
 import { shortOf } from './plan-comments'
 import {
@@ -789,31 +789,37 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   ]
   const next = tests.find(isReady)
   const checkoutPr = checkout?.pullRequest ?? null
-  // Without test files, or with a line of its own in state.md, the PR on the checkout is tested the old way.
-  const isOldForm = tests.length + (data.brokenTests ?? []).length === 0 || data.testingSummary !== null
+  const namedInTests = data.namedInTests ?? null
+  // Without test files, open or finished, or with a line of its own in state.md, the PR on the checkout is tested the old way.
+  const isOldForm = (namedInTests === null && tests.length + (data.brokenTests ?? []).length === 0) || data.testingSummary !== null
+  // The PR that is offered without a test file for it: none when there is nothing on the checkout to test.
+  const unwritten = withoutTest(checkout, namedInTests)
+  const offeredPr = isOldForm ? checkoutPr : (unwritten.find(pr => pr.number === checkoutPr?.number) ?? unwritten[0] ?? null)
   const nothingNow = (why: string) => [nothing(why), next === undefined ? null : testHeader(<Text wrap="wrap">Next: {next.title}</Text>, testThis('test-next', next))]
   const liveBody = (): unknown[] => [
     ...(live !== undefined
       ? fileTest(live)
       : isHeld
         ? nothingNow('Nothing to test now: the test on the test checkout waits (under Work).')
-        : groupNow !== undefined && checkoutPr !== null
-          ? groupTest(groupNow, checkoutPr)
-          : checkoutPr !== null
-            ? pullRequestTest(checkoutPr, isOldForm)
-            : nothingNow(
-                checkout === null
-                  ? 'Test checkout unknown.'
-                  : checkout.isOnMain
-                    ? 'Nothing to test now: the test checkout is on main.'
-                    : `Nothing to test now: the test checkout is on no open PR (${checkout.branch ?? checkout.head.slice(0, 7)}).`,
-              )),
+        : checkoutPr === null
+          ? nothingNow(
+              checkout === null
+                ? 'Test checkout unknown.'
+                : checkout.isOnMain
+                  ? 'Nothing to test now: the test checkout is on main.'
+                  : `Nothing to test now: the test checkout is on no open PR (${checkout.branch ?? checkout.head.slice(0, 7)}).`,
+            )
+          : offeredPr === null
+            ? nothingNow('Nothing to test now.')
+            : groupNow !== undefined
+              ? groupTest(groupNow, checkoutPr)
+              : pullRequestTest(offeredPr, isOldForm)),
     ...(data.brokenTests ?? []).map(({ id, missing }) => indented(warning(`${id}.md is no test yet, it lacks: ${missing.join(', ')}`))),
   ]
   const liveSection = section(
     'live',
     'LIVE TESTING',
-    live !== undefined ? live.title : isHeld ? '' : groupNow !== undefined && checkoutPr !== null ? groupNow.title : checkoutPr !== null ? `#${checkoutPr.number}` : '',
+    live !== undefined ? live.title : isHeld || offeredPr === null ? '' : groupNow !== undefined ? groupNow.title : `#${offeredPr.number}`,
     liveBody,
     live === undefined ? [] : [note(progressOf(live))],
   )

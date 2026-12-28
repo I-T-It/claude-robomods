@@ -1,6 +1,6 @@
 /** The user's tests by hand, as the orchestrator writes them: one file each in `.ai/orchestrator/tests/`, with every case in full. */
 
-import type { BrokenTest, CaseResult, LiveTest, LiveTestCase, TestCheckout } from '../types'
+import type { BrokenTest, CaseResult, LiveTest, LiveTestCase, PullRequest, TestCheckout } from '../types'
 import { compareIds, numberOf, splitFrontmatter } from './questions'
 
 /** Where the test files are under the repo root; a finished one moves to `done/` below it. `questionFileNames` tells the files apart. */
@@ -102,6 +102,23 @@ export function readTests(files: readonly { name: string; text: string }[]): { t
   return { tests: read.filter(test => 'cases' in test), broken: read.filter(test => 'missing' in test) }
 }
 
+/** The PRs the `prs` lines of the test files name, open and finished ones; null without a file, as in a project that keeps its cases in `state.md`. */
+export function pullRequestsNamedIn(files: readonly { text: string }[]): number[] | null {
+  const named = files.flatMap(({ text }) => [...(splitFrontmatter(text).fields.get('prs') ?? '').matchAll(/#(\d+)/g)].map(([, number]) => Number(number)))
+
+  return files.length === 0 ? null : named
+}
+
+const testedOn = (checkout: TestCheckout | null): PullRequest[] => checkout?.testedTogether ?? (checkout?.pullRequest == null ? [] : [checkout.pullRequest])
+
+/**
+ * The PRs on the test checkout whose cases are still to be written. Without test files that is every one of them. With them it
+ * is a draft that no file names: any other one had its test, is not up for one, or has it for another head.
+ */
+export function withoutTest(checkout: TestCheckout | null, namedInTests: readonly number[] | null): PullRequest[] {
+  return testedOn(checkout).filter(pr => namedInTests === null || (pr.isDraft && !namedInTests.includes(pr.number)))
+}
+
 /** Whether the user still has to test the case: one that is being fixed comes back as `retest`. */
 export const isToTest = (item: Pick<LiveTestCase, 'result'>): boolean => item.result.kind === 'todo' || item.result.kind === 'retest'
 
@@ -127,7 +144,7 @@ export function isCheckoutWaiting(tests: readonly LiveTest[], live: LiveTest | u
     return live.waits !== null
   }
 
-  const at = checkout?.testedTogether ?? (checkout?.pullRequest == null ? [] : [checkout.pullRequest])
+  const at = testedOn(checkout)
 
   return tests.some(test => test.waits !== null && test.pullRequests.some(({ number }) => at.some(pr => pr.number === number)))
 }

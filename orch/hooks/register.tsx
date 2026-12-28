@@ -660,6 +660,7 @@ async function refresh($: EngineInterface): Promise<void> {
         questionFiles: files.questions,
         tests: files.tests,
         brokenTests: files.broken,
+        namedInTests: files.namedInTests,
         liveTest: liveTest?.id ?? null,
         ...parseQueue({ nextMd, stateMd }),
         onlyYou: parseOnlyYou(stateMd),
@@ -2170,7 +2171,7 @@ async function printed($: EngineInterface, what: 'briefing' | 'questions' | 'tes
   const stateMd = await readText($, stateMdOf(root))
   const checkout = data?.testCheckout ?? null
   const { tests, broken } = files
-  const testing = { tests, broken, live: await liveTestIn($, root, checkout, tests), checkout, pullRequests, oldCases: tests.length + broken.length === 0 ? testingNowText(stateMd) : '' }
+  const testing = { tests, broken, namedInTests: files.namedInTests, live: await liveTestIn($, root, checkout, tests), checkout, pullRequests, oldCases: tests.length + broken.length === 0 ? testingNowText(stateMd) : '' }
 
   if (what === 'testcases') {
     return `**Test cases**\n\n${testCasesText(testing)}`

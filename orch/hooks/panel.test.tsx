@@ -55,6 +55,8 @@ type Host = {
   worktrees: string
   /** The commits on the test checkout that are not on main, newest first; its head is the first. */
   commits: string[]
+  /** The parents of the checkout's head, when it is a local merge. */
+  parents: string[]
 }
 
 /** The engine beneath the plugin: a repo at /repo whose test checkout holds #22 on #21, unless `commits` says otherwise. */
@@ -70,6 +72,7 @@ function host(on: On, extra: Partial<Host> = {}): Host {
     commands: [],
     worktrees: '',
     commits: [HEAD_22, HEAD_21],
+    parents: [],
     ...extra,
   }
 
@@ -138,7 +141,9 @@ function host(on: On, extra: Partial<Host> = {}): Host {
         ? done(`${ROOT}/.git\n`)
         : command.includes('worktree')
           ? done(`worktree ${ROOT}\nHEAD ${state.commits[0]}\ndetached\n${state.worktrees}`)
-          : command.includes('rev-list --ignore-missing')
+          : command.includes('rev-list --parents') && !command.includes('--not')
+            ? done(`${state.commits[0]} ${state.parents.join(' ')}\n`)
+            : command.includes('rev-list --ignore-missing')
             ? done(`${state.commits.join('\n')}\n`)
             : command.includes('for-each-ref')
               ? done(`main ${MAIN}\norigin/main ${MAIN}\n`)
@@ -1179,5 +1184,70 @@ for (const surface of ['terminal', 'desktop'] as const) {
       { words: 'Before the fix the file was empty.', indent: 0, wrap: 'wrap' },
     ])
     await ui.unmount()
+  })
+}
+
+const MERGE = '9'.repeat(40)
+const MARKED_READY = [pr(21, 'Messages in the basket', HEAD_21, false), pr(22, 'Loading in the basket', HEAD_22, false), ...PRS.slice(2)]
+const LEFT_BUTTON: SavedButton = { id: 'restart', label: 'Restart app', about: 'Restarts it.', case: '', on: './poke', off: null, effect: null, does: null, folder: '/home/u/test', commit: MERGE, isOnTried: true, triedAt: 1 }
+
+/** The checkout left on a local merge of #21 and #22 after their test was accepted: its file is in done/, both PRs are ready. */
+function leftOnAccepted(on: On, extra: Partial<Host> = {}): Host {
+  const state = host(on, {
+    commits: [MERGE, HEAD_22, HEAD_21],
+    parents: [HEAD_21, HEAD_22],
+    prs: MARKED_READY,
+    stored: { [`buttons:${ROOT}`]: { opener: 'opener1', buttons: [LEFT_BUTTON], closed: [], states: {} } },
+    ...extra,
+  })
+  state.files = { [`${DIR}/state.md`]: STATE_MD, [file('tests', 'done/basket')]: BASKET }
+
+  return state
+}
+
+const textOf = async ($: any, args: string): Promise<string> => (await $.command.run({ command: 'orch', args } as never)).text
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  describe(`${surface}: a checkout with nothing left to test`, () => {
+    test('after the accept says so, with no Open, no buttons of that test and nothing beside the heading', async ($, on) => {
+      const ui = await panel($, leftOnAccepted(on), surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual(['Nothing to test now.'])
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING')
+      expect(await textOf($, 'briefing')).toContain('**Live testing** Nothing to test now.\n')
+      expect(await textOf($, 'testcases')).toBe('**Test cases**\n\nNothing to test now.')
+      await ui.unmount()
+    })
+
+    test('offers the next ready test', async ($, on) => {
+      const state = leftOnAccepted(on)
+      state.files[file('tests', 'receipt')] = RECEIPT
+      const ui = await panel($, state, surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual(['Nothing to test now.', 'Next: A printed receipt [ Test this ]'])
+      expect(await textOf($, 'briefing')).toContain('**Live testing** Nothing to test now. Next: A printed receipt\n')
+      expect(await textOf($, 'testcases')).not.toContain('no cases written')
+      await ui.unmount()
+    })
+
+    test('holds for a PR in a finished test that is still a draft, and for a ready PR in no test file', async ($, on) => {
+      const state = leftOnAccepted(on, { prs: [PRS[0] as object, pr(22, 'Loading in the basket', HEAD_22, false), ...PRS.slice(2)] })
+      state.files[file('tests', 'done/basket')] = testText('The basket', at(21, OLD_40), [caseText('c1', 'accepted 2026-12-20')])
+      const ui = await panel($, state, surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual(['Nothing to test now.'])
+      await ui.unmount()
+    })
+
+    test('but a draft in no test file, open or finished, still has its cases to be written', async ($, on) => {
+      const state = leftOnAccepted(on, { commits: [MERGE, HEAD_40, HEAD_21], parents: [HEAD_21, HEAD_40], stored: {} })
+      const ui = await panel($, state, surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual(['PR #40 [ Open ]', 'Print a receipt', 'No cases written yet.'])
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING #40')
+      expect(await textOf($, 'testcases')).toBe('**Test cases**\n\n[#40](https://example.com/pull/40) Print a receipt: no cases written yet')
+      expect(await textOf($, 'briefing')).toContain('**Live testing**\n- [#40](https://example.com/pull/40) Print a receipt: no cases written yet\n')
+      await ui.unmount()
+    })
   })
 }

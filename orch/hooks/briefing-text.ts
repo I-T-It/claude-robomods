@@ -4,7 +4,7 @@
  */
 
 import type { BrokenTest, Hold, LiveTest, LiveTestCase, News, PullRequest, Question, TestCheckout } from '../types'
-import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText } from './live-tests'
+import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText, withoutTest } from './live-tests'
 import { oldestFirst, whenOf } from './news'
 import { blocksOf, nameOf, orderQuestions, stepBlocksOf } from './questions'
 
@@ -96,11 +96,9 @@ const progressOf = (test: LiveTest): string => `${test.cases.filter(isToTest).le
 
 const brokenLine = ({ id, missing }: BrokenTest): string => `${id}.md is no test yet, it lacks: ${missing.join(', ')}`
 
-/** The PRs on the test checkout, when no test is live there. */
-function withoutCases(checkout: TestCheckout | null, pullRequests: PullRequests, oldCases = ''): string[] {
-  const tested = checkout?.testedTogether ?? (checkout?.pullRequest == null ? [] : [checkout.pullRequest])
-
-  return tested.map(pr => `${linkOf(pr.number, pullRequests)} ${inline(pr.title, pullRequests)}${oldCases === '' ? ': no cases written yet' : ''}`)
+/** The PRs on the test checkout whose cases are still to be written (`withoutTest`), or all of them ahead of the cases in `state.md`; for when no test is live there. */
+function withoutCases(checkout: TestCheckout | null, pullRequests: PullRequests, namedInTests: readonly number[] | null, oldCases = ''): string[] {
+  return withoutTest(checkout, oldCases === '' ? namedInTests : null).map(pr => `${linkOf(pr.number, pullRequests)} ${inline(pr.title, pullRequests)}${oldCases === '' ? ': no cases written yet' : ''}`)
 }
 
 /** Everything the texts are made of: `live` is the test on the test checkout (`liveTestOf`), `pullRequests` all the open ones of the last refresh. */
@@ -119,17 +117,19 @@ export type Briefing = {
   counts: { agents: number; upNext: number; onlyYou: number; savedForLater: number }
   /** What `state.md` says there is to test, as written, when a project has no test files yet. */
   oldCases?: string
+  /** The PRs a test file names, open or finished; null or absent in a project without one. */
+  namedInTests?: readonly number[] | null
 }
 
 /** `/orch briefing`: one line for each item that is new, in the live test or waits for the user, and the rest as counts. */
-export function briefingText({ repoName, now, errors, news, tests, broken, live: onCheckout, checkout, forYou: items, holds, pullRequests, counts, oldCases }: Briefing): string {
+export function briefingText({ repoName, now, errors, news, tests, broken, live: onCheckout, checkout, forYou: items, holds, pullRequests, counts, oldCases, namedInTests = null }: Briefing): string {
   const said = (text: string): string => inline(text, pullRequests)
   const section = (title: string, summary: string, lines: readonly string[]): string => [`**${title}**${summary === '' ? '' : ` ${summary}`}`, ...lines.map(line => `- ${line}`)].join('\n')
   const oldest = Math.min(...news.fresh.map(item => item.at))
   const next = tests.find(isReady)
   const isHeld = isCheckoutWaiting(tests, onCheckout, checkout)
   const live = isHeld ? undefined : onCheckout
-  const uncovered = isHeld || live !== undefined ? [] : withoutCases(checkout, pullRequests, oldCases)
+  const uncovered = isHeld || live !== undefined ? [] : withoutCases(checkout, pullRequests, namedInTests, oldCases)
   const cases = orderedCases(live ?? { cases: [] }).map(item => said(`${item.id} ${item.title} (${resultText(item.result)})`))
   const more = tests.filter(test => test.id !== live?.id && isReady(test)).length
   const lineOf = (item: ForYouItem): string => {
@@ -212,7 +212,7 @@ export function questionsText({ questions, pullRequests }: { questions: readonly
  * `/orch testcases`: every test with its cases in full, the one on the test checkout first and those that wait last; an accepted
  * case is one line.
  */
-export function testCasesText({ tests, broken, live: onCheckout, checkout, pullRequests, oldCases = '' }: Pick<Briefing, 'tests' | 'broken' | 'live' | 'checkout' | 'pullRequests' | 'oldCases'>): string {
+export function testCasesText({ tests, broken, live: onCheckout, checkout, pullRequests, oldCases = '', namedInTests = null }: Pick<Briefing, 'tests' | 'broken' | 'live' | 'checkout' | 'pullRequests' | 'oldCases' | 'namedInTests'>): string {
   if (oldCases !== '') {
     return markdownOf(oldCases, pullRequests)
   }
@@ -240,7 +240,7 @@ export function testCasesText({ tests, broken, live: onCheckout, checkout, pullR
   }
   const testable = [...(live === undefined ? [] : [live]), ...tests.filter(test => test.waits === null && test.id !== live?.id)]
   const waiting = tests.filter(test => test.waits !== null)
-  const uncovered = isHeld || live !== undefined ? [] : withoutCases(checkout, pullRequests)
+  const uncovered = isHeld || live !== undefined ? [] : withoutCases(checkout, pullRequests, namedInTests)
   const first = orderedCases(live ?? { cases: [] }).find(isToTest)
   const text = paragraphs([
     ...(waiting.length > 0 && testable.length + uncovered.length === 0 ? ['Nothing to test now.'] : []),

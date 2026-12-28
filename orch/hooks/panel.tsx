@@ -35,7 +35,7 @@ import {
   testGroupPrompt,
   testThisPrompt,
 } from './prompts'
-import { blocksOf, nameOf, sentAnswersOf } from './questions'
+import { blocksOf, nameOf, sentAnswersOf, stepBlocksOf } from './questions'
 import {
   answerAgain,
   answersIn,
@@ -393,15 +393,16 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
     </Box>
   )
   // A text of a question or a case: a paragraph wraps, a block keeps its lines and spaces, each line cut at the panel's edge.
-  const textBlocks = (text: string, lead = '') =>
-    blocksOf(text).map((block, index) =>
+  // The indent of an italic line is its box's, so that it holds when the line wraps.
+  const textBlocks = (text: string, lead = '', blocks = blocksOf(text)) =>
+    blocks.map((block, index) =>
       block.isPreformatted ? (
         <Box marginTop={block.isApart ? 1 : 0}>
           <Code source={block.text} wrap="truncate-end" />
         </Box>
       ) : (
-        <Box marginTop={block.isApart ? 1 : 0}>
-          <Text wrap="wrap">
+        <Box marginTop={block.isApart ? 1 : 0} paddingLeft={block.italicIndent ?? 0}>
+          <Text italic={block.italicIndent !== undefined} wrap="wrap">
             {index === 0 ? lead : ''}
             {withPrLinks(block.text)}
           </Text>
@@ -672,7 +673,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
           </Text>
         ),
         ...own.map(testButtonRow),
-        ...textBlocks(tested.steps),
+        ...textBlocks(tested.steps, '', stepBlocksOf(tested.steps)),
         ...textBlocks(tested.see, 'You should see: '),
       ],
     )

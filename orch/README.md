@@ -134,7 +134,7 @@ Other kinds of project work the same way. A case for a command-line tool reads l
 c12 Restore into a missing folder
 Start: a terminal in the project folder. Data: a backup of 3 files.
 1. Run `backup restore --to ./gone`.
-You should see: the folder is made, with the 3 files in it.
+   You should see the folder being made, with the 3 files in it.
 ```
 
 ### 5. Accept and merge
@@ -158,7 +158,7 @@ shop · changed just now
      Start: the Orders page. Data: 3 orders in March.
      1. Pick March.
      2. Press Export.
-     You should see: a file with 3 orders, the newest first.
+        You should see a file with 3 orders, the newest first.
  ▸ c8 An empty month                                    [ OK ] [ Problem ]
 ▾ FOR YOU (3)
    q3 Prices with or without tax   blocks work                    [ Answer ]
@@ -179,7 +179,7 @@ nothing to send yet                                                  [ Send ]
 | Part | What is in it |
 | --- | --- |
 | New | What happened since you last looked, the oldest first and the newest last. The `Seen` on an item moves that item to `Earlier`, the `Seen` on the heading moves them all |
-| Live testing | The test on your checkout, once you can do it: each case with its steps and what you should see |
+| Live testing | The test on your checkout, once you can do it: each case with its steps and, in italics under a step, what you should see there |
 | For you | What waits for you: approvals, questions, pull requests to review, to-dos |
 | Work | Running agents, pull requests, worktrees, tests waiting their turn (`Test this`), and under `Waiting` what you can't test yet |
 | Up next | What waits for something else |

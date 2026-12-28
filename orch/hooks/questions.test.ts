@@ -6,6 +6,7 @@ import {
   answeredQuestions,
   answersPrompt,
   blocksOf,
+  stepBlocksOf,
   isAnswered,
   nameOf,
   nextQuestionId,
@@ -496,6 +497,14 @@ describe('the blocks of a question text', () => {
 
   test('a fenced block is as written, every space kept, without its fences', () => {
     expect(blocksOf('See:\n  ```sh\n  a  **\n    b\n~~~\n  ```\nAfter')).toEqual([paragraph('See:'), written('  a  **\n    b\n~~~'), paragraph('After')])
+  })
+
+  test('in a case, a line wholly between single asterisks is a piece of its own, to show in italics as far in as it stands', () => {
+    const italic = (text: string, italicIndent: number, isApart = false) => ({ text, isPreformatted: false, isApart, italicIndent })
+
+    expect(stepBlocksOf('1. a\n   *see b*\n   more\n\n*all*\n*and*')).toEqual([paragraph('1. a'), italic('see b', 3), paragraph('   more'), italic('all', 0, true), italic('and', 0)])
+    expect(stepBlocksOf('**bold**\n* bullet *\n*a* rest\n\n    *x*\n```\n*y*\n```')).toEqual([paragraph('bold\n* bullet *\n*a* rest'), written('    *x*', true), written('*y*')])
+    expect(blocksOf('a\n*b*')).toEqual([paragraph('a\n*b*')])
   })
 
   test('a fence closes only on as many of its own mark, one never closed runs to the end, and an empty one is nothing', () => {

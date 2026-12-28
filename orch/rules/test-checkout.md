@@ -40,9 +40,11 @@ data: 2 orders "orch-test-41-*"
 result: accepted 2026-03-02
 
 1. Press Export and pick a folder.
+   *You should see "Saved", with the name of the folder.*
 2. Open the file.
+   *You should see both orders, the newest first.*
 
-See: both orders are in it, the newest first. Before the fix the file was empty.
+*Before the fix the file was empty.*
 
 ## c8 An empty report
 pr: 43
@@ -51,8 +53,7 @@ data: none
 result: retest: the message now names the period
 
 1. Run `report --from 2020-01-01 --to 2020-01-02`.
-
-See: "No orders between 1 and 2 January 2020", and no file.
+   *You should see "No orders between 1 and 2 January 2020", and no file.*
 ```
 
 | Line | Holds |
@@ -66,7 +67,14 @@ See: "No orders between 1 and 2 January 2020", and no file.
 | `pr` | The PR the case tests: a problem goes to its agent. A test of one PR can leave it out |
 | `start`, `data` | Where the case starts (a screen, a URL, a command) and the data it needs, or `none`. Like `pr` and `result`, right under the case's title |
 | `result` | What the user said, and only they: a pass of the clicker is none. No line: still to test. Else `accepted <yyyy-mm-dd>` with nothing behind it, `problem <yyyy-mm-dd>: <their words>` (shown as being fixed) or `retest: <what to look at now>`, each on one line |
-| the text of the case | Every step written out, one action per number, then a line that starts with `See:` with what should happen, and what happened before the change where that helps. It is shown as written, like a question (`questions.md`, "Format") |
+| the text of the case | Every step written out, one action per number, each with what to see right under it ("What to see", below). It is shown as written, like a question (`questions.md`, "Format") |
+
+**What to see** goes after the step that shows it, never in one list at the end:
+- on a line of its own under the step, indented by three spaces and between single asterisks: `   *You should see ...*`;
+- a step where there is nothing to see has no such line;
+- what holds for the whole case, or how it was before the change where that helps, is one more such line with no indent, after the last step.
+
+The panel and `/orch testcases` show these lines in italics under their step. Each is one line, however long. An older file has a `See:` line instead, which is still shown; don't write new ones.
 
 **The order of the cases** is the order in which the user does them, from the first to the last, not that of the numbers or the PRs. The panel shows them as they stand in the file, a `retest` in its own place. So:
 - first the case that a later one would spoil (an old state, a first start), last the one that changes the whole app (another language, a second start);
@@ -124,7 +132,7 @@ When the opener reports:
 
 | Report | Do |
 |---|---|
-| `open` | Write or replace the `App open` item under `## In flight`, and note what it created for the cleanup of setup step 5. For each `no button: <case>: <why>`, write what the user has to do by hand in the steps of that case. In chat, one line that it is open and where, and for a role case the test user and password (never in a file or in news) |
+| `open` | Write or replace the `App open` item under `## In flight`, and note what it created for the cleanup of setup step 5. For each `no button: <case>: <why>`, write what the user has to do by hand in the steps of that case. Put the steps it corrects right in the test file. In chat, one line that it is open and where, and for a role case the test user and password (never in a file or in news) |
 | `needs: <command>` | A script wanted a command the list does not name. Ask the user whether scripts may call it, with the new `- buttons may use: ...` line written out in full ("The `### Test run` list", below). On a yes, dispatch the opener again. The case has no button until then |
 | `showed early: <what>: <why>` | Nothing to do. `no hidden display here` goes in the one line in chat, once per repo: with `Xvfb` or `kwin_wayland` installed the app is prepared out of sight |
 | No report: the opener ended or was stopped halfway | Its app may still run out of sight, where the user can't close it: `<mod>/bin/orch-test-run stop <folder>`, for the folder in `~/.cache/orch-opener/` whose `.orch-test-run.json` has a `pid` under `hidden`. Say in chat that Open has to be pressed again |

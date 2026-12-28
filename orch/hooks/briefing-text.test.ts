@@ -261,6 +261,26 @@ export.md is no test yet, it lacks: a title
 Type in chat: c19 ok, or c19 problem: and what you saw`)
   })
 
+  test('what to see under a step stays italic and indented under it, and any other asterisk stays as written', () => {
+    const steps = '1. Press Export.\n   *You should see both orders.*\n2. Press * on the keypad: *.csv is listed.\n3. Close it.\n\n    *as typed*\n\n   *You should see 3 * 4 = 12 in #21.*\n*Before the fix the file was empty.*'
+    const test = { ...SEARCH, cases: [caseOf('c30', 'Saving', { steps })] }
+
+    expect(drawn(testCasesText({ tests: [test], broken: [], live: undefined, checkout: null, pullRequests: PRS }))).toContain(`**c30 Saving** (to test)
+
+1. Press Export. /
+   *You should see both orders.* /
+2. Press \\* on the keypad: \\*.csv is listed. /
+3. Close it.
+
+\`\`\`
+    *as typed*
+\`\`\`
+
+   *You should see 3 \\* 4 = 12 in [#21](https://example.test/21).*
+
+*Before the fix the file was empty.*`)
+  })
+
   test('nothing to test, and a PR on the checkout without cases', () => {
     const none = { tests: [], broken: [], live: undefined, checkout: null, pullRequests: PRS }
 

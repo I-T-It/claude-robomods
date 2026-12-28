@@ -32,7 +32,7 @@ function resultOf(value: string): CaseResult {
   return problem === null ? { kind: 'todo' } : { kind: 'problem', on: problem[1] ?? '', text: problem[2] ?? '' }
 }
 
-/** A case from the lines under its heading: the `key: value` lines on top, the steps, and what to see from the `See:` line on. */
+/** A case from the lines under its heading: the `key: value` lines on top, the steps, and from an older file's `See:` line on what to see. */
 function caseOf(id: string, title: string, lines: readonly string[], onlyPr: number | null): LiveTestCase {
   const fields = new Map<string, string>()
   let at = 0

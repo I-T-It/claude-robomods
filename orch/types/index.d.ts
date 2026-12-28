@@ -93,8 +93,9 @@ export type TestGroup = { title: string; pullRequests: { number: number; sha: st
 export type CaseResult = { kind: 'todo' } | { kind: 'accepted'; on: string } | { kind: 'retest'; why: string } | { kind: 'problem'; on: string; text: string }
 
 /**
- * A case of a test file, a `## c19 <title>` section. `start` is where it starts and `data` what it needs. `steps` and `see`
- * (what follows `See:`) keep their line breaks as written, for `blocksOf`.
+ * A case of a test file, a `## c19 <title>` section. `start` is where it starts and `data` what it needs. `steps`, with what
+ * to see under each, is for `stepBlocksOf`. `see` is what follows the `See:` line of an older file, else empty, for
+ * `blocksOf`. Both keep their line breaks as written.
  */
 export type LiveTestCase = {
   id: string

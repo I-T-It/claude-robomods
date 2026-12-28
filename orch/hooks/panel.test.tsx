@@ -1127,3 +1127,57 @@ describe('the tests that are not on the checkout', () => {
     await ui.unmount()
   })
 })
+
+/** The texts drawn in italics, each with how far the box around it stands in. */
+function italicsIn(node: unknown, indent = 0): { words: string; indent: number; wrap: unknown }[] {
+  if (Array.isArray(node)) {
+    return node.flatMap(part => italicsIn(part, indent))
+  }
+
+  if (typeof node !== 'object' || node === null || !('type' in node)) {
+    return []
+  }
+
+  const { type, props = {}, children = [] } = node as { type: string; props?: Record<string, unknown>; children?: unknown[] }
+  const wordsOf = (part: unknown): string =>
+    typeof part === 'string' ? part : Array.isArray(part) ? part.map(wordsOf).join('') : wordsOf((part as { props?: { label?: string }; children?: unknown[] }).props?.label ?? (part as { children?: unknown[] }).children ?? [])
+
+  return props.italic === true ? [{ words: wordsOf(children), indent, wrap: props.wrap }] : italicsIn(children, type === 'Box' ? Number(props.paddingLeft ?? 0) : indent)
+}
+
+const LONG_CHECK = 'You should see both orders, the newest first, in a file that opens at once and is named after the month you picked in the list on the left.'
+const CHECKED_STEPS = [
+  '1. Press Export.',
+  `   *${LONG_CHECK}*`,
+  '2. Press * on the keypad: *.csv is listed.',
+  '3. Press Export again.',
+  '   *You should see 3 * 4 = 12 in #21.*',
+  '',
+  '*Before the fix the file was empty.*',
+].join('\n')
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: what to see stands in italics under its step, without its asterisks, and an old file keeps its See line`, async ($, on) => {
+    const state = host(on)
+    state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, [['', '## c1 Saving', 'pr: 21', '', CHECKED_STEPS].join('\n'), caseText('c2')])
+    const ui = await panel($, state, surface)
+
+    expect(await itemLines(ui, 'LIVE TESTING', 'c1')).toEqual([
+      '▾ c1 Saving [ OK ] [ Problem ]',
+      '1. Press Export.',
+      LONG_CHECK,
+      '2. Press * on the keypad: *.csv is listed.',
+      '3. Press Export again.',
+      'You should see 3 * 4 = 12 in #21.',
+      'Before the fix the file was empty.',
+    ])
+    expect(await itemLines(ui, 'LIVE TESTING', 'c2')).toContain('You should see: what c2 shows.')
+    // The indent is the box's, so that a wrapped line keeps it.
+    expect(italicsIn(await ui.drawn())).toEqual([
+      { words: LONG_CHECK, indent: 3, wrap: 'wrap' },
+      { words: 'You should see 3 * 4 = 12 in #21.', indent: 3, wrap: 'wrap' },
+      { words: 'Before the fix the file was empty.', indent: 0, wrap: 'wrap' },
+    ])
+    await ui.unmount()
+  })
+}

@@ -109,12 +109,17 @@ export function parseQuestion(id: string, text: string): Question | null {
   }
 }
 
-/** A piece of a question's text as the pane draws it: a paragraph, or a block drawn as written. `isApart`: a blank line comes before it. */
-export type TextBlock = { text: string; isPreformatted: boolean; isApart: boolean }
+/**
+ * A piece of a question's text as the pane draws it: a paragraph, or a block drawn as written. `isApart`: a blank line comes
+ * before it. `italicIndent`: a line shown in italics, this many spaces in (`stepBlocksOf`).
+ */
+export type TextBlock = { text: string; isPreformatted: boolean; isApart: boolean; italicIndent?: number }
 
 // A backtick fence has no backtick later on its line: that is inline code.
 const FENCE = /^[ \t]*(`{3,}(?=[^`]*$)|~{3,})/
 const INDENTED = /^(?: {4}|\t)/
+// The whole line between single asterisks: `**bold**` and a `* ` bullet are none.
+const ITALIC_LINE = /^( *)\*(?![*\s])(.*\S)\*$/
 
 /**
  * A question's text in the pieces the pane draws. A paragraph keeps its lines and their spaces, without bold marks. A
@@ -123,14 +128,17 @@ const INDENTED = /^(?: {4}|\t)/
  */
 export const blocksOf = (text: string): TextBlock[] => scanText(text).blocks
 
+/** `blocksOf` for the steps of a test case, where a line wholly between single asterisks is what to see, a piece of its own. */
+export const stepBlocksOf = (text: string): TextBlock[] => scanText(text, true).blocks
+
 /** `blocksOf`, and the mark of a fence that `text` leaves open (null: none). */
-function scanText(text: string): { blocks: TextBlock[]; openFence: string | null } {
+function scanText(text: string, hasItalicLines = false): { blocks: TextBlock[]; openFence: string | null } {
   const lines = text.split('\n')
   const blocks: TextBlock[] = []
   let isApart = false
   let openFence: string | null = null
 
-  const push = (part: string, isPreformatted: boolean): void => {
+  const push = (part: string, isPreformatted: boolean, italicIndent?: number): void => {
     const last = blocks.at(-1)
 
     // An empty fenced block is nothing, and the blank line before it still counts.
@@ -138,7 +146,9 @@ function scanText(text: string): { blocks: TextBlock[]; openFence: string | null
       return
     }
 
-    if (!isPreformatted && !isApart && last?.isPreformatted === false) {
+    if (italicIndent !== undefined) {
+      blocks.push({ text: part, isPreformatted, isApart, italicIndent })
+    } else if (!isPreformatted && !isApart && last?.isPreformatted === false && last.italicIndent === undefined) {
       last.text += `\n${part}`
     } else {
       blocks.push({ text: part, isPreformatted, isApart })
@@ -171,7 +181,9 @@ function scanText(text: string): { blocks: TextBlock[]; openFence: string | null
       push(lines.slice(index, end + 1).join('\n'), true)
       index = end
     } else {
-      push(line.replace(/\*\*/g, ''), false)
+      const italic = hasItalicLines ? ITALIC_LINE.exec(line) : null
+
+      push((italic?.[2] ?? line).replace(/\*\*/g, ''), false, italic?.[1]?.length)
     }
   }
 

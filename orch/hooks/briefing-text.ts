@@ -6,7 +6,7 @@
 import type { BrokenTest, Hold, LiveTest, LiveTestCase, News, PullRequest, Question, TestCheckout } from '../types'
 import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText } from './live-tests'
 import { oldestFirst, whenOf } from './news'
-import { blocksOf, nameOf, orderQuestions } from './questions'
+import { blocksOf, nameOf, orderQuestions, stepBlocksOf } from './questions'
 
 export type ForYouItem =
   | { kind: 'approval' | 'question'; question: Question }
@@ -71,14 +71,19 @@ function inline(text: string, pullRequests: PullRequests): string {
 const linesOf = (lines: readonly string[]): string => lines.join('  \n')
 
 /** A longer text in markdown, with its line breaks, and what is drawn as written in a fence no line in it can end. */
-function markdownOf(text: string, pullRequests: PullRequests): string {
-  return blocksOf(text)
+function markdownOf(text: string, pullRequests: PullRequests, blocks = blocksOf(text)): string {
+  return blocks
     .map((block, index) => {
       const ticks = Math.max(2, ...[...block.text.matchAll(/`+/g)].map(run => run[0].length))
       const fence = '`'.repeat(ticks + 1)
-      const drawn = block.isPreformatted ? `${fence}\n${block.text}\n${fence}` : linesOf(block.text.split('\n').map(line => inline(line, pullRequests)))
+      const lines = linesOf(block.text.split('\n').map(line => inline(line, pullRequests)))
+      const shown = block.italicIndent === undefined ? lines : `${' '.repeat(block.italicIndent)}*${lines}*`
+      const drawn = block.isPreformatted ? `${fence}\n${block.text}\n${fence}` : shown
+      // With no indent it would go on the last step of the list above it.
+      const isApart = block.isApart || block.italicIndent === 0
+      const isNextLine = !block.isPreformatted && blocks[index - 1]?.isPreformatted === false
 
-      return index === 0 ? drawn : `${block.isApart ? '\n\n' : '\n'}${drawn}`
+      return index === 0 ? drawn : `${isApart ? '\n\n' : isNextLine ? '  \n' : '\n'}${drawn}`
     })
     .join('')
 }
@@ -219,7 +224,7 @@ export function testCasesText({ tests, broken, live: onCheckout, checkout, pullR
     const heading = `**${id} ${inline(title, pullRequests)}**${state}`
     const needs = [...(start === null ? [] : [`Start: ${inline(start, pullRequests)}`]), ...(data === null ? [] : [`Data: ${inline(data, pullRequests)}`])]
 
-    return result.kind === 'accepted' ? heading : paragraphs([heading, linesOf(needs), markdownOf(steps, pullRequests), see === '' ? '' : `You should see: ${markdownOf(see, pullRequests)}`])
+    return result.kind === 'accepted' ? heading : paragraphs([heading, linesOf(needs), markdownOf(steps, pullRequests, stepBlocksOf(steps)), see === '' ? '' : `You should see: ${markdownOf(see, pullRequests)}`])
   }
   const testText = (test: LiveTest): string => {
     const waits = test.waits !== null

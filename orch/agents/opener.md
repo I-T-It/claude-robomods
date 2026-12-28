@@ -188,7 +188,10 @@ At most 10 lines, with the outcome first:
   group: `group <title> at <sha7>`);
 - `folder: <path>`, or `pids:` and `log:` when the repo has no `Test run` list;
 - `buttons: <label> (<case>), ...`, and `no button: <case>: <why>` for each case without one, with what the user has to do by
-  hand there;
+  hand there, as steps of the test file;
+- `steps: <case>:` for a step that does not match the app (another name on a button, another way to the screen) or is
+  missing, followed by the step as the test file should hold it: `3. <the action>`, and under it, when something is to
+  be seen right after it, `   *You should see ...*`, on a line of its own, indented by three spaces;
 - `needs: <command>` for each command the tool refused, and `cleanup failed: <file>`;
 - `opened:` one line per case, with the tab URL or the screen (`not reached: <why>`; a role case also names its test user
   and says the tab is at the login page);

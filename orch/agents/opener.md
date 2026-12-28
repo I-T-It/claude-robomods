@@ -95,8 +95,9 @@ does. Order:
    logs are in `<folder>/logs/`.
 2. `hide <folder>` starts the app where the user does not see it, waits until it is ready and checks which data it uses. It
    prints the variables of its display. For a first build set `ORCH_TEST_RUN_READY_SECONDS=900` and run it in the
-   background: it gets 240 s without. The app ended before it was ready: `build failed`, with the last lines and the log
-   path. Not ready in time: `blocked: not ready`, with the log path.
+   background: it gets 240 s without. To wait for it, loop until its output file holds `[exited with code`, the line its
+   end adds, and not until a word of what it prints shows up. The app ended before it was ready: `build failed`, with the
+   last lines and the log path. Not ready in time: `blocked: not ready`, with the log path.
 3. Make the data the cases need, as under "Test data".
 4. `save`, which keeps the clean set ("Fill data again" puts it back). After `stop` when the data is a folder, then
    `hide` again.

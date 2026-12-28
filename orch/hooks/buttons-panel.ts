@@ -19,8 +19,8 @@ export const KEPT_LINES = 20
 const MAX_LINE = 300
 
 /** The buttons for `head`, the commit of the test checkout, that their opener tried; none while it still works, so they appear together. */
-export function buttonsToShow(set: ButtonSet | undefined, head: string | undefined, agents: readonly Pick<RunningAgent, 'id' | 'isWaitOver'>[]): SavedButton[] {
-  return set === undefined || agents.some(agent => agent.id === set.opener && agent.isWaitOver !== true)
+export function buttonsToShow(set: ButtonSet | undefined, head: string | undefined, agents: readonly Pick<RunningAgent, 'id' | 'isWaitOver' | 'hasHandedBack'>[]): SavedButton[] {
+  return set === undefined || agents.some(agent => agent.id === set.opener && agent.isWaitOver !== true && agent.hasHandedBack !== true)
     ? []
     : set.buttons.filter(button => button.triedAt !== null && button.commit === head)
 }

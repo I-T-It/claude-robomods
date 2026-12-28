@@ -12,6 +12,7 @@ import {
   hasCommandEnded,
   isOnMain,
   isWaitOver,
+  hasHandedBack,
   mergeUnderTip,
   openPullRequestsOfGroup,
   parseAcceptAgain,
@@ -408,6 +409,20 @@ describe('status', () => {
       }
 
       expect(backgroundOutputsOf([{ toolUses: [refused, { tool: 'Bash', text: shell('b1', '/tmp/s/tasks/b1.output') }] }])).toEqual(['/tmp/s/tasks/b1.output'])
+    })
+
+    test('an agent has handed back its report until it gets a message or calls a tool again', async () => {
+      const call = (tool: string, isError?: true) => ({ tool_use_id: tool, tool, text: 'ok', ...(isError === undefined ? {} : { isError }) })
+      const row = (role: 'user' | 'assistant', text: string, ...toolUses: ReturnType<typeof call>[]) => ({ role, text, toolUses })
+      const report = [row('user', 'Open it'), row('assistant', '', call('Bash')), row('assistant', '', call('TaskUpdate'), call('SubagentHandback'))]
+
+      expect(hasHandedBack(report)).toBe(true)
+      expect(hasHandedBack([...report, row('user', ''), row('assistant', 'Done.')])).toBe(true)
+      expect(hasHandedBack([...report, row('user', 'Prepare round 2')])).toBe(false)
+      expect(hasHandedBack([...report, row('assistant', '', call('Bash'))])).toBe(false)
+      expect(hasHandedBack([...report, row('user', 'Round 2'), row('assistant', '', call('SubagentHandback'))])).toBe(true)
+      expect(hasHandedBack([row('assistant', '', call('SubagentHandback', true))])).toBe(false)
+      expect(hasHandedBack([row('assistant', '', call('Bash'))])).toBe(false)
     })
 
     test('a background command has ended when its output closes with the line the engine adds at its end', async () => {

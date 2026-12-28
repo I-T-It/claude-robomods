@@ -209,6 +209,8 @@ export type RunningAgent = {
    * not wake for them, so it has finished though the host still lists it. It holds no PR in progress.
    */
   isWaitOver?: boolean
+  /** Set on a `waiting` agent that handed back its report: it works no more, so the test buttons it made show. */
+  hasHandedBack?: boolean
 }
 
 /** What the Running section adds under an agent from its task list: the current task and where it stands in the list. */

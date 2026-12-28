@@ -63,6 +63,8 @@ type Host = {
   /** What `orch-test-run show` answers. */
   show: { exitCode: number; stdout: string; stderr: string }
   agents: { id: string; status: string }[]
+  /** The conversation of the opener, as `$.session.messages` answers it. */
+  messages: unknown[]
   stored: Record<string, unknown>
   opened: string[]
   closed: string[]
@@ -85,6 +87,7 @@ function host(on: On, set: ButtonSet | null, stateMd = GROUP): Host {
     record: null,
     show: { exitCode: 0, stdout: SHOWN, stderr: '' },
     agents: [],
+    messages: [],
     stored: set === null ? {} : { [`buttons:${ROOT}`]: set },
     opened: [],
     closed: [],
@@ -138,6 +141,7 @@ function host(on: On, set: ButtonSet | null, stateMd = GROUP): Host {
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('agent.list', () => ({ value: state.agents.map(agent => ({ type: 'orch:opener', description: 'open', ...agent })) }) as never)
   on('agent.spawn', () => ({ model: 'm', agentId: 'opener2' }) as never)
+  on('session.messages', () => ({ value: state.messages }) as never)
   on('fs.list', () => ({ value: [] }))
   // The files of the buttons were changed after their try: a press must not read them.
   on('fs.read', (_$, e) => ({
@@ -306,6 +310,30 @@ describe('what the panel shows', () => {
     state.agents = [{ id: 'other', status: 'running' }]
     await state.clock.advance(5_000)
     expect((await rowsOf(ui)).map(row => row.id)).toEqual(['restart', 'slow'])
+    await ui.unmount()
+  })
+
+  test('the buttons appear once the opener handed back its report, whatever it left in the background', async ($, on) => {
+    const state = host(on, setOf([RESTART, SLOW]))
+    const started = 'Command running in background with ID: b1. Output is being written to: /tmp/s/tasks/b1.output.'
+    const waits = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 't1', tool: 'Bash', input: {}, text: started }] }
+    const handsBack = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 't2', tool: 'SubagentHandback', input: {}, text: 'Report delivered.' }] }
+
+    // The host lists it as waiting while the command runs. Before its report it may still try buttons.
+    state.agents = [{ id: 'opener1', status: 'waiting' }]
+    state.messages = [waits]
+    const ui = await panel($)
+
+    expect(await rowsOf(ui)).toEqual([])
+
+    state.messages = [waits, handsBack]
+    await state.clock.advance(30_000)
+    expect((await rowsOf(ui)).map(row => row.id)).toEqual(['restart', 'slow'])
+
+    // A message to it starts a new round.
+    state.messages = [waits, handsBack, { role: 'user', text: 'Prepare round 2', toolUses: [] }]
+    await state.clock.advance(30_000)
+    expect(await rowsOf(ui)).toEqual([])
     await ui.unmount()
   })
 
@@ -939,12 +967,13 @@ describe('see', () => {
 describe('the pure parts', () => {
   test('a button shows when it was tried, for this commit, and its opener is done', () => {
     const set = setOf([RESTART, button('untried', { triedAt: null }), button('older', { commit: HEAD_12 })])
-    const ids = (agents: { id: string; isWaitOver?: boolean }[], head: string | undefined = COMMIT) => buttonsToShow(set, head, agents).map(item => item.id)
+    const ids = (agents: { id: string; isWaitOver?: boolean; hasHandedBack?: boolean }[], head: string | undefined = COMMIT) => buttonsToShow(set, head, agents).map(item => item.id)
 
     expect(ids([])).toEqual(['restart'])
     expect(ids([{ id: 'another' }])).toEqual(['restart'])
     expect(ids([{ id: 'opener1' }])).toEqual([])
     expect(ids([{ id: 'opener1', isWaitOver: true }])).toEqual(['restart'])
+    expect(ids([{ id: 'opener1', hasHandedBack: true }])).toEqual(['restart'])
     expect(ids([], HEAD_12)).toEqual(['older'])
     expect(buttonsToShow(undefined, COMMIT, [])).toEqual([])
     expect(buttonsToShow(set, undefined, [])).toEqual([])

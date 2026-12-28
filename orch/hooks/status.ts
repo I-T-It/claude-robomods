@@ -583,6 +583,8 @@ export const WAKE_GRACE_MS = 2 * 60_000
 
 /** What `backgroundOutputsOf` reads of an agent's conversation (a SessionMessage): the answers to its tool calls. */
 type ConversationRow = {
+  role?: string
+  text?: string
   toolUses: readonly { tool: string; text?: string; isError?: true }[]
   toolResults?: readonly { text: string }[]
 }
@@ -609,6 +611,16 @@ export function backgroundOutputsOf(rows: readonly ConversationRow[]): string[] 
   }
 
   return [...paths].filter(path => path !== '')
+}
+
+/**
+ * Whether an agent has handed back its report and got no message and called no tool since, from its own conversation:
+ * its run is over, whatever it still has in the background.
+ */
+export function hasHandedBack(rows: readonly ConversationRow[]): boolean {
+  const at = rows.findLastIndex(row => row.toolUses.some(use => use.tool === 'SubagentHandback' && use.isError !== true))
+
+  return at !== -1 && rows.slice(at + 1).every(row => row.toolUses.length === 0 && !(row.role === 'user' && row.text))
 }
 
 /** Whether a background command's output closes with the line the engine adds when it ends: its exit code, killed or stopped. */

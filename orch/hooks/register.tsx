@@ -134,6 +134,7 @@ import {
   hasCommandEnded,
   isOnMain,
   isWaitOver,
+  hasHandedBack,
   MAIN_REFS,
   MAIN_REFS_FORMAT,
   mergeUnderTip,
@@ -278,7 +279,8 @@ let questionTexts: Record<string, Record<string, string>> = {}
 /** Messages typed into an orch agent's transcript view and held once, by agent; a reload forgets them. */
 let heldMessages: HeldMessages = new Map()
 /** What the last look at each waiting agent's wait came to, by agent id; a reload looks afresh. */
-const waitChecks = new Map<string, { at: number; isOver: boolean }>()
+const waitChecks = new Map<string, { at: number; wait: Wait }>()
+type Wait = Pick<RunningAgent, 'isWaitOver' | 'hasHandedBack'>
 /** The accepted heads found to have another patch than the PR's head, as `<pr>:<sha>:<head>`: not compared again. A reload compares afresh. */
 const patchChecked = new Set<string>()
 /** Each background output file as last read: its size and modification time, and when its command ended (`null` while it runs). */
@@ -708,7 +710,7 @@ async function refreshAgents($: EngineInterface): Promise<void> {
   }
 }
 
-/** The agents at work as the host lists them now, each with whether its wait is over. */
+/** The agents at work as the host lists them now, a waiting one with what `waitOf` finds. */
 async function liveAgents($: EngineInterface, now: number): Promise<RunningAgent[]> {
   const listed = await $.agent.list()
   const live = listed.filter(agent => LIVE.has(agent.status))
@@ -726,36 +728,45 @@ async function liveAgents($: EngineInterface, now: number): Promise<RunningAgent
       type: agent.type,
       description: agent.description,
       status: agent.status,
-      ...(waiting.has(agent.id) && (await waitOverOf($, agent.id, listed, now)) ? { isWaitOver: true } : {}),
+      ...(waiting.has(agent.id) ? await waitOf($, agent.id, listed, now) : {}),
     })),
   )
 }
 
 /**
- * Whether the wait of an agent the host lists as `waiting` is over (`isWaitOver`), looked at again every
- * `WAIT_CHECK_EVERY_MS`. The host keeps an agent waiting until it wakes for the end of the background work it owns, and
- * one whose wake never came stays waiting after it finished, its worktree's PR shown in progress for good. One with
- * a live agent of its own still waits; one whose conversation cannot be read is taken to wait, as before.
+ * For an agent the host lists as `waiting`: whether it handed back its report (`hasHandedBack`) and whether its wait is
+ * over (`isWaitOver`), looked at again every `WAIT_CHECK_EVERY_MS`. The host keeps an agent waiting until it wakes for
+ * the end of the background work it owns, also after its report, and one whose wake never came stays waiting after it
+ * finished, its worktree's PR shown in progress for good. One with a live agent of its own still waits; one whose
+ * conversation cannot be read is taken to wait, as before.
  */
-async function waitOverOf($: EngineInterface, id: string, listed: readonly AgentInfo[], now: number): Promise<boolean> {
+async function waitOf($: EngineInterface, id: string, listed: readonly AgentInfo[], now: number): Promise<Wait> {
   const checked = waitChecks.get(id)
 
   if (checked !== undefined && now - checked.at < WAIT_CHECK_EVERY_MS) {
-    return checked.isOver
+    return checked.wait
   }
 
-  let isOver = false
+  const rows = await $.session.messages({ agentId: id }).catch(() => null)
+  const wait: Wait = {}
 
-  if (!listed.some(other => other.parentId === id && LIVE.has(other.status))) {
-    const rows = await $.session.messages({ agentId: id }).catch(() => null)
-    const paths = Array.isArray(rows) ? backgroundOutputsOf(rows) : null
+  if (Array.isArray(rows)) {
+    if (hasHandedBack(rows)) {
+      wait.hasHandedBack = true
+    }
 
-    isOver = paths !== null && isWaitOver(await Promise.all(paths.map(path => commandEndOf($, path))), now)
+    if (!listed.some(other => other.parentId === id && LIVE.has(other.status))) {
+      const paths = backgroundOutputsOf(rows)
+
+      if (paths !== null && isWaitOver(await Promise.all(paths.map(path => commandEndOf($, path))), now)) {
+        wait.isWaitOver = true
+      }
+    }
   }
 
-  waitChecks.set(id, { at: now, isOver })
+  waitChecks.set(id, { at: now, wait })
 
-  return isOver
+  return wait
 }
 
 /**

@@ -4,7 +4,7 @@
  */
 
 import type { BrokenTest, Hold, LiveTest, LiveTestCase, News, PullRequest, Question, TestCheckout } from '../types'
-import { isReady, isToTest, orderedCases, resultText } from './live-tests'
+import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText } from './live-tests'
 import { oldestFirst, whenOf } from './news'
 import { blocksOf, nameOf, orderQuestions } from './questions'
 
@@ -87,8 +87,7 @@ const linkOf = (number: number, pullRequests: PullRequests): string => inline(`#
 const paragraphs = (parts: readonly string[]): string => parts.filter(part => part !== '').join('\n\n')
 const counted = (count: number, one: string, more = `${one}s`): string => `${count} ${count === 1 ? one : more}`
 
-/** `1 of 7 to do`, with what a test waits for. */
-const progressOf = (test: LiveTest): string => `${test.cases.filter(isToTest).length} of ${test.cases.length} to do${test.waits === null ? '' : `, waits: ${test.waits}`}`
+const progressOf = (test: LiveTest): string => `${test.cases.filter(isToTest).length} of ${test.cases.length} to do`
 
 const brokenLine = ({ id, missing }: BrokenTest): string => `${id}.md is no test yet, it lacks: ${missing.join(', ')}`
 
@@ -118,12 +117,14 @@ export type Briefing = {
 }
 
 /** `/orch briefing`: one line for each item that is new, in the live test or waits for the user, and the rest as counts. */
-export function briefingText({ repoName, now, errors, news, tests, broken, live, checkout, forYou: items, holds, pullRequests, counts, oldCases }: Briefing): string {
+export function briefingText({ repoName, now, errors, news, tests, broken, live: onCheckout, checkout, forYou: items, holds, pullRequests, counts, oldCases }: Briefing): string {
   const said = (text: string): string => inline(text, pullRequests)
   const section = (title: string, summary: string, lines: readonly string[]): string => [`**${title}**${summary === '' ? '' : ` ${summary}`}`, ...lines.map(line => `- ${line}`)].join('\n')
   const oldest = Math.min(...news.fresh.map(item => item.at))
   const next = tests.find(isReady)
-  const uncovered = live === undefined ? withoutCases(checkout, pullRequests, oldCases) : []
+  const isHeld = isCheckoutWaiting(tests, onCheckout, checkout)
+  const live = isHeld ? undefined : onCheckout
+  const uncovered = isHeld || live !== undefined ? [] : withoutCases(checkout, pullRequests, oldCases)
   const cases = orderedCases(live ?? { cases: [] }).map(item => said(`${item.id} ${item.title} (${resultText(item.result)})`))
   const more = tests.filter(test => test.id !== live?.id && isReady(test)).length
   const lineOf = (item: ForYouItem): string => {
@@ -158,7 +159,7 @@ export function briefingText({ repoName, now, errors, news, tests, broken, live,
           ? '`/orch testcases` prints the cases.'
           : uncovered.length > 0
             ? ''
-            : `Nothing to test now.${next === undefined ? '' : ` Next: ${said(next.title)}`}`,
+            : `Nothing to test now${isHeld ? ': the test on the test checkout waits' : ''}.${next === undefined ? '' : ` Next: ${said(next.title)}`}`,
       [...cases, ...uncovered, ...broken.map(brokenLine)],
     ),
     items.length === 0 ? section('For you', 'Nothing waits for you.', []) : section('For you', `(${items.length})`, items.map(lineOf)),
@@ -202,32 +203,47 @@ export function questionsText({ questions, pullRequests }: { questions: readonly
   return questions.length === 0 ? 'No open questions.' : paragraphs(orderQuestions(questions).map(textOf))
 }
 
-/** `/orch testcases`: every test with its cases in full, the one on the test checkout first; an accepted case is one line. */
-export function testCasesText({ tests, broken, live, checkout, pullRequests, oldCases = '' }: Pick<Briefing, 'tests' | 'broken' | 'live' | 'checkout' | 'pullRequests' | 'oldCases'>): string {
+/**
+ * `/orch testcases`: every test with its cases in full, the one on the test checkout first and those that wait last; an accepted
+ * case is one line.
+ */
+export function testCasesText({ tests, broken, live: onCheckout, checkout, pullRequests, oldCases = '' }: Pick<Briefing, 'tests' | 'broken' | 'live' | 'checkout' | 'pullRequests' | 'oldCases'>): string {
   if (oldCases !== '') {
     return markdownOf(oldCases, pullRequests)
   }
 
-  const caseText = ({ id, title, start, data, result, steps, see }: LiveTestCase): string => {
-    const heading = `**${id} ${inline(title, pullRequests)}** (${inline(resultText(result), pullRequests)})`
+  const isHeld = isCheckoutWaiting(tests, onCheckout, checkout)
+  const live = isHeld ? undefined : onCheckout
+  const caseText = ({ id, title, start, data, result, steps, see }: LiveTestCase, waits: boolean): string => {
+    const state = waits && result.kind === 'todo' ? '' : ` (${inline(resultText(result), pullRequests)})`
+    const heading = `**${id} ${inline(title, pullRequests)}**${state}`
     const needs = [...(start === null ? [] : [`Start: ${inline(start, pullRequests)}`]), ...(data === null ? [] : [`Data: ${inline(data, pullRequests)}`])]
 
     return result.kind === 'accepted' ? heading : paragraphs([heading, linesOf(needs), markdownOf(steps, pullRequests), see === '' ? '' : `You should see: ${markdownOf(see, pullRequests)}`])
   }
-  const testText = (test: LiveTest): string =>
-    paragraphs([
-      `### ${inline(test.title, pullRequests)}${test.id === live?.id ? ' (on the test checkout)' : ''}`,
-      `${test.pullRequests.map(pr => linkOf(pr.number, pullRequests)).join(', ')}, round ${test.round}: ${inline(progressOf(test), pullRequests)}`,
+  const testText = (test: LiveTest): string => {
+    const waits = test.waits !== null
+    const where = waits ? ' (waiting)' : test.id === live?.id ? ' (on the test checkout)' : ''
+    const state = waits ? `, waits: ${inline(test.waits ?? '', pullRequests)}` : `: ${progressOf(test)}`
+
+    return paragraphs([
+      `### ${inline(test.title, pullRequests)}${where}`,
+      `${test.pullRequests.map(pr => linkOf(pr.number, pullRequests)).join(', ')}, round ${test.round}${state}`,
       markdownOf(test.summary, pullRequests),
-      ...orderedCases(test).map(caseText),
+      ...orderedCases(test).map(item => caseText(item, waits)),
     ])
-  const ordered = [...(live === undefined ? [] : [live]), ...tests.filter(test => test.id !== live?.id)]
+  }
+  const testable = [...(live === undefined ? [] : [live]), ...tests.filter(test => test.waits === null && test.id !== live?.id)]
+  const waiting = tests.filter(test => test.waits !== null)
+  const uncovered = isHeld || live !== undefined ? [] : withoutCases(checkout, pullRequests)
   const first = orderedCases(live ?? { cases: [] }).find(isToTest)
   const text = paragraphs([
-    ...(live === undefined ? withoutCases(checkout, pullRequests) : []),
-    ...ordered.map(testText),
+    ...(waiting.length > 0 && testable.length + uncovered.length === 0 ? ['Nothing to test now.'] : []),
+    ...uncovered,
+    ...testable.map(testText),
+    ...waiting.map(testText),
     ...broken.map(brokenLine),
-    first === undefined || live?.waits !== null ? '' : `Type in chat: ${first.id} ok, or ${first.id} problem: and what you saw`,
+    first === undefined ? '' : `Type in chat: ${first.id} ok, or ${first.id} problem: and what you saw`,
   ])
 
   return text === '' ? 'Nothing to test now.' : text

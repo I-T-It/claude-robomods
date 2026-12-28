@@ -4,7 +4,8 @@
  * engine follows it no further.
  *
  * From top to bottom: what is new, the test on the test checkout, what waits for the user, and the rest, folded. Below that, always
- * in view, are the one text field and Send. Every section and item folds, but a question, which is one row.
+ * in view, are the one text field and Send. Every section and item folds, but a question, which is one row. A test that waits for
+ * something is only under Waiting in Work, with nothing to press.
  */
 
 import { atom, read } from 'claude-code'
@@ -19,7 +20,7 @@ import { buttonsToShow, labelWidthOf, paddedLabel } from './buttons-panel'
 import { collectedOn, isAnswered, NO_DRAFT, reactionKey, sendLabel, unsentOf } from './draft'
 import { foldKey, groupName, isFolded, isFoldedAtFirst, newsName, testName } from './folds'
 import type { PanelSection } from './folds'
-import { isReady, isToTest, orderedCases, resultText } from './live-tests'
+import { isCheckoutWaiting, isReady, isToTest, orderedCases, resultText } from './live-tests'
 import { NO_NEWS, oldestFirst, recentNews, whenOf } from './news'
 import { shortOf } from './plan-comments'
 import {
@@ -537,7 +538,10 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   // In every status one keeps its one line and the width of the longest label: only the text at the end of the line changes, and
   // that is cut off.
   const tests = data.tests ?? []
-  const live = tests.find(test => test.id === data.liveTest)
+  const onCheckout = tests.find(test => test.id === data.liveTest)
+  const isHeld = isCheckoutWaiting(tests, onCheckout, checkout)
+  // The test the user can do on the checkout.
+  const live = isHeld ? undefined : onCheckout
   const testGroups = data.testGroups ?? []
   const groupNow = groupOnCheckout(testGroups, checkout)
   const oldCases = groupNow === undefined ? (data.testingCases ?? []) : groupNow.features.flatMap(feature => feature.cases)
@@ -630,7 +634,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   // ---- Live testing ----
 
   const caseReaction = (test: LiveTest, id: string): Extract<Reaction, { kind: 'case' }> => ({ kind: 'case', test: test.id, round: test.round, case: id, problem: null })
-  const caseRow = (test: LiveTest, tested: LiveTestCase, own: SavedButton[], place: { section: 'live' | 'work'; indent: number; canAnswer: boolean }) => {
+  const caseRow = (test: LiveTest, tested: LiveTestCase, own: SavedButton[], place: { section: 'live' | 'work'; indent: number }) => {
     const { id, title, result, start, data: needs } = tested
     const reaction = caseReaction(test, id)
     const key = reactionKey(reaction)
@@ -642,8 +646,11 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
         ? [note(sentText(sent))]
         : !isToTest(tested)
           ? [note(result.kind === 'problem' ? 'being fixed' : resultText(result), result.kind === 'accepted' ? 'success' : undefined)]
-          : !place.canAnswer
-            ? []
+          : place.section === 'work'
+            ? // Only the live test takes answers. One given while it was live stays in view.
+              collected === undefined
+              ? []
+              : [mark(isProblem ? '✗' : '✓')]
             : [
                 mark(collected === undefined ? ' ' : isProblem ? '✗' : '✓'),
                 choice(`ok-${id}`, 'OK', collected !== undefined && !isProblem ? 'success' : null, () => collect($, root, reaction)),
@@ -705,7 +712,7 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
     ) : null
   // All OK stays, dimmed, once every case has an answer: were it gone, the next Enter would press what took its place.
   const allOkButton = (test: LiveTest) => {
-    const isAnswerable = test.waits === null && test.cases.some(tested => isToTest(tested) && sentOn(reactionKey(caseReaction(test, tested.id))) === null)
+    const isAnswerable = test.cases.some(tested => isToTest(tested) && sentOn(reactionKey(caseReaction(test, tested.id))) === null)
 
     return !isAnswerable
       ? null
@@ -725,11 +732,10 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
       sendButton('open-test', 'Open', firstTested?.number ?? 0, openTest(test)),
       allOkButton(test) ?? (isAccepted(test) ? note('accepted', 'success') : null),
     ),
-    test.waits === null ? null : indented(warning(`Waits: ${test.waits}`)),
     ...test.pullRequests.map(({ number }) => (holds.has(number) ? indented(warning(`#${number} held: ${holds.get(number)}`)) : null)),
     test.summary === '' ? null : indented(textBlocks(test.summary)),
     ...buttonsOfTest,
-    ...orderedCases(test).map(tested => caseRow(test, tested, placedButtons.cases[test.cases.indexOf(tested)] ?? [], { section: 'live', indent: 1, canAnswer: test.waits === null })),
+    ...orderedCases(test).map(tested => caseRow(test, tested, placedButtons.cases[test.cases.indexOf(tested)] ?? [], { section: 'live', indent: 1 })),
   ]
 
   // The form a project has that keeps its cases under `## Testing now` in state.md: the line and the cases as written there, with
@@ -784,29 +790,29 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
   const checkoutPr = checkout?.pullRequest ?? null
   // Without test files, or with a line of its own in state.md, the PR on the checkout is tested the old way.
   const isOldForm = tests.length + (data.brokenTests ?? []).length === 0 || data.testingSummary !== null
+  const nothingNow = (why: string) => [nothing(why), next === undefined ? null : testHeader(<Text wrap="wrap">Next: {next.title}</Text>, testThis('test-next', next))]
   const liveBody = (): unknown[] => [
     ...(live !== undefined
       ? fileTest(live)
-      : groupNow !== undefined && checkoutPr !== null
-        ? groupTest(groupNow, checkoutPr)
-        : checkoutPr !== null
-          ? pullRequestTest(checkoutPr, isOldForm)
-          : [
-              nothing(
+      : isHeld
+        ? nothingNow('Nothing to test now: the test on the test checkout waits (under Work).')
+        : groupNow !== undefined && checkoutPr !== null
+          ? groupTest(groupNow, checkoutPr)
+          : checkoutPr !== null
+            ? pullRequestTest(checkoutPr, isOldForm)
+            : nothingNow(
                 checkout === null
                   ? 'Test checkout unknown.'
                   : checkout.isOnMain
                     ? 'Nothing to test now: the test checkout is on main.'
                     : `Nothing to test now: the test checkout is on no open PR (${checkout.branch ?? checkout.head.slice(0, 7)}).`,
-              ),
-              next === undefined ? null : testHeader(<Text wrap="wrap">Next: {next.title}</Text>, testThis('test-next', next)),
-            ]),
+              )),
     ...(data.brokenTests ?? []).map(({ id, missing }) => indented(warning(`${id}.md is no test yet, it lacks: ${missing.join(', ')}`))),
   ]
   const liveSection = section(
     'live',
     'LIVE TESTING',
-    live !== undefined ? live.title : groupNow !== undefined && checkoutPr !== null ? groupNow.title : checkoutPr !== null ? `#${checkoutPr.number}` : '',
+    live !== undefined ? live.title : isHeld ? '' : groupNow !== undefined && checkoutPr !== null ? groupNow.title : checkoutPr !== null ? `#${checkoutPr.number}` : '',
     liveBody,
     live === undefined ? [] : [note(progressOf(live))],
   )
@@ -974,14 +980,19 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
       ),
     }
   }
-  // The tests that are not on the checkout. Their cases can be read there.
+  // The tests that are not live: those to test elsewhere, and every one that waits. Their cases can be read there.
   const testRow = (test: LiveTest) =>
-    item({ section: 'work', name: testName(test), right: [note(progressOf(test)), testThis(`test-file-${test.id}`, test)], indent: 2 }, test.title, () => [
-      testedPrs(test),
-      test.waits === null ? null : warning(`Waits: ${test.waits}`),
-      ...textBlocks(test.summary),
-      ...orderedCases(test).map(tested => caseRow(test, tested, [], { section: 'work', indent: 0, canAnswer: false })),
-    ])
+    item(
+      {
+        section: 'work',
+        name: testName(test),
+        right: test.waits === null ? [note(progressOf(test)), testThis(`test-file-${test.id}`, test)] : [],
+        kept: test.waits === null ? [] : [warning(`Waits: ${test.waits}`)],
+        indent: 2,
+      },
+      test.title,
+      () => [testedPrs(test), ...textBlocks(test.summary), ...orderedCases(test).map(tested => caseRow(test, tested, [], { section: 'work', indent: 0 }))],
+    )
   // The groups of state.md, each with its open drafts in the group's order; a PR an agent works on keeps its group waiting.
   const groupsToTest = testGroups.flatMap(group => {
     const rows = group.pullRequests.flatMap(({ number }) => prs.find(pr => pr.number === number && pr.isDraft) ?? [])
@@ -999,7 +1010,8 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
     ])
   }
   const covered = new Set([...tests, ...testGroups].flatMap(test => test.pullRequests.map(({ number }) => number)))
-  const testsToDo = tests.filter(test => test !== live)
+  const testsToDo = tests.filter(test => test !== live && test.waits === null)
+  const testsWaiting = tests.filter(test => test.waits !== null)
   const toTestAlone = toTest.filter(pr => !covered.has(pr.number))
   const waitingAlone = waitingDrafts.filter(pr => !covered.has(pr.number))
   // A ready PR whose code review was accepted waits for its merge, not for the user.
@@ -1022,8 +1034,8 @@ async function panelTree($: EngineInterface, e: RenderInput<'Pane'>): Promise<Re
       ],
       testsToDo.length + groupsToTest.length + toTestAlone.length,
     ),
-    // Drafts the orchestrator holds back cannot be tested yet, so they have no Test this.
-    ...group('Waiting', waitingAlone.map(pr => prRow(pr, 'tested', ...testedButton(`accept-test-${pr.number}`, pr)))),
+    // A test that waits has nothing to press. Drafts the orchestrator holds back cannot be tested yet, so they have no Test this.
+    ...group('Waiting', [...testsWaiting.map(testRow), ...waitingAlone.map(pr => prRow(pr, 'tested', ...testedButton(`accept-test-${pr.number}`, pr)))]),
     ...group(
       'Worktrees',
       data.worktrees.map(tree => {

@@ -12,7 +12,7 @@ When the user wants to test a PR by hand ("next PR", "how do I test this"), you 
 4. Long-running processes that loaded the old code (queue workers, websocket servers, bots): restart them. Prefer killing the one process and letting the supervisor restart it; restarting the whole container also kills every test run inside it, including agents'.
 5. Test data the PR needs to be visible, when the dev data lacks it: create it, marked so it can be found again, and note it in `state.md` for cleanup. This includes what the clicker needs; the opener only fills in what is missing.
 6. The PR's test file ("The test file", below), with this head on its `prs:` line.
-7. A PR with UI that has no pass at this head yet: `waits: the click-through` in that file, dispatch an `orch:clicker` (below) and end the turn. After its pass, take the `waits:` line out.
+7. A PR with UI that has no pass at this head yet: `waits: the click-through` in that file, dispatch an `orch:clicker` (below) and end the turn. Until the pass the user has no test: the panel keeps it under Waiting in Work. After the pass, take the `waits:` line out.
 
 Then the test is ready. The panel shows its cases in full under Live testing, and chat gets its title and case names, once (`briefing.md`, "Written out in chat"). No steps in chat, and no word on how to start the app or which URL to open: the Open button does that.
 
@@ -60,7 +60,7 @@ See: "No orders between 1 and 2 January 2020", and no file.
 | `title` | What the user will go through, in their words, no file names |
 | `prs` | Every PR of the test in merge order, each as `#<n>@<the first 12 characters of the head to test>`, the head that is on the test checkout. The panel finds the live test by these heads and accepts only at them. A PR that merged or was dropped leaves the line |
 | `round` | 1, and one higher each time there is something to test again. A higher round drops the answers the user has not sent yet |
-| `waits` | Only while the test can't be done: why, in a few words (`the click-through`, `a fix in #41`, `q12`). The cases can be read then, not answered. Take it out in the turn the wait ends |
+| `waits` | Only while the user can't do the test: why, in a few words (`the click-through`, `a fix in #41`, `q12`). The test then stands under Waiting in Work with this text, is not under Live testing or To test, and has nothing to press; its cases can be read there, with the answers the user already gave. `/orch briefing` and `/orch testcases` do the same. Take it out in the turn the wait ends |
 | below the frontmatter | One or two sentences on what changed for the user. Then a blank line, `Not in this batch, planned for later:` (`Not in this test, ...` for a test that is no batch) and one bullet for each thing that the user is likely to flag but that a later batch or ticket brings: what is missing or behaves oddly now, as they would see it, and where it comes (`batch 2`, `#807`). Look for it in the open tickets, the batches above this one and the known gaps in the reports. Only what shows on the screens of these cases, about 7 at most; leave the part out when there is nothing. Check it again at every change of the file: what came in leaves the list |
 | `## c<n> <title>` | A case. Its number is one above the highest in `tests/` and `tests/done/`, and stays its name: in the panel, in chat, and for a button. Never give it to another case |
 | `pr` | The PR the case tests: a problem goes to its agent. A test of one PR can leave it out |

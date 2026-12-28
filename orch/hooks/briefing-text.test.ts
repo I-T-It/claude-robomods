@@ -158,7 +158,19 @@ GitHub cannot be reached
     expect(lineOf({ checkout: { ...checkout, testedTogether: [PRS[0], PRS[1]] as PullRequest[] } })).toBe(
       '**Live testing**\n- [#21](https://example.test/21) Close a message: no cases written yet\n- [#22](https://example.test/22) Search: no cases written yet',
     )
-    expect(lineOf({ tests: [BASKET], live: { ...BASKET, waits: 'a click-through runs' } })).toContain('Messages in the basket: 1 of 2 to do, waits: a click-through runs\n')
+  })
+
+  test('live testing when what is on the checkout waits: nothing to test, no cases, and no PR without cases', () => {
+    const lineOf = (extra: Partial<Briefing>): string | undefined => briefingText(briefing({ pullRequests: PRS, ...extra })).split('\n\n').find(part => part.startsWith('**Live testing**'))
+    const checkout = { branch: null, head: headOf('d'), isOnMain: false, pullRequest: PRS[1] ?? null }
+    const waiting = { ...BASKET, waits: 'a click-through runs' }
+    const HELD = '**Live testing** Nothing to test now: the test on the test checkout waits.'
+
+    expect(lineOf({ tests: [waiting], live: waiting })).toBe(HELD)
+    expect(lineOf({ tests: [waiting, SEARCH], live: waiting })).toBe(`${HELD} Next: Search`)
+    // The head on `prs:` is not the one on the checkout: the PR there is still not offered without its cases.
+    expect(lineOf({ tests: [{ ...SEARCH, waits: 'a click-through runs' }], checkout })).toBe(HELD)
+    expect(lineOf({ tests: [{ ...BASKET, waits: 'a click-through runs' }], checkout: { ...checkout, testedTogether: [PRS[0], PRS[1]] as PullRequest[] } })).toBe(HELD)
   })
 })
 
@@ -255,6 +267,37 @@ Type in chat: c19 ok, or c19 problem: and what you saw`)
     expect(testCasesText({ ...none, oldCases: '- #22: search\n  - Case 1: type a word' })).toBe('- [#22](https://example.test/22): search  \n  - Case 1: type a word')
     expect(testCasesText(none)).toBe('Nothing to test now.')
     expect(testCasesText({ ...none, checkout: { branch: null, head: headOf('d'), isOnMain: false, pullRequest: PRS[1] ?? null } })).toBe('[#22](https://example.test/22) Search: no cases written yet')
+  })
+})
+
+describe('/orch testcases of a test that waits', () => {
+  test('comes last, with what it waits for, and nothing in it reads as to test', () => {
+    const waiting: LiveTest = { ...BASKET, waits: 'a fix in #21' }
+    const text = testCasesText({ tests: [waiting, SEARCH], broken: [], live: waiting, checkout: null, pullRequests: PRS })
+
+    expect(text.indexOf('### Search')).toBe(0)
+    expect(text).toContain('### Messages in the basket (waiting)\n\n[#21](https://example.test/21), #99, round 3, waits: a fix in [#21](https://example.test/21)\n\n')
+    expect(text).toContain('**c19 Closing a message** (test again: the others move up)')
+    expect(text).toContain('**c18 A late payment** (accepted 20 Dec)')
+    expect(text).not.toContain('(on the test checkout)')
+    expect(text).not.toContain('Type in chat')
+  })
+
+  test('with no test that is ready, that is said first', () => {
+    const waiting: LiveTest = { ...SEARCH, waits: 'a click-through runs' }
+    const checkout = { branch: null, head: headOf('d'), isOnMain: false, pullRequest: PRS[1] ?? null }
+
+    expect(drawn(testCasesText({ tests: [waiting], broken: [], live: undefined, checkout, pullRequests: PRS }))).toBe(`Nothing to test now.
+
+### Search (waiting)
+
+[#22](https://example.test/22), round 1, waits: a click-through runs
+
+**c30 Empty search**
+
+1. Press Enter.
+
+You should see: all orders`)
   })
 })
 

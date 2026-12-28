@@ -118,6 +118,20 @@ export function orderedCases(test: Pick<LiveTest, 'cases'>): LiveTestCase[] {
 /** Whether the user can do the test: nothing holds it, and a case is still to test. */
 export const isReady = (test: Pick<LiveTest, 'waits' | 'cases'>): boolean => test.waits === null && test.cases.some(isToTest)
 
+/**
+ * Whether what is on the test checkout waits, so that nothing there is offered to test: the test its heads belong to (`live`), or
+ * without one a waiting test that names a PR the checkout is at, as the head on its `prs:` line can differ from the checkout's.
+ */
+export function isCheckoutWaiting(tests: readonly LiveTest[], live: LiveTest | undefined, checkout: TestCheckout | null): boolean {
+  if (live !== undefined) {
+    return live.waits !== null
+  }
+
+  const at = checkout?.testedTogether ?? (checkout?.pullRequest == null ? [] : [checkout.pullRequest])
+
+  return tests.some(test => test.waits !== null && test.pullRequests.some(({ number }) => at.some(pr => pr.number === number)))
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 /** A day in words, `month` counted from 1: `23 Dec`. */

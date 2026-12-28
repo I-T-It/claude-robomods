@@ -81,7 +81,7 @@ Before the first agent starts in a new repository, orch:
 | `/orch plan [path]` | Opens the last plan, or the file you name | You want to read a plan again |
 | `/orch briefing` | Prints how things stand in the chat | You see no panel |
 | `/orch questions` | Prints every open question in full | You see no panel |
-| `/orch testcases` | Prints every test with its steps | You see no panel |
+| `/orch testcases` | Prints every test with its steps, those that wait last | You see no panel |
 | `/orch tidy` | Has an agent shorten orch's notes | They have grown long |
 
 `plan`, `briefing`, `questions` and `testcases` also work with the mode off. The last three cost no tokens.
@@ -176,9 +176,9 @@ nothing to send yet                                                  [ Send ]
 | Part | What is in it |
 | --- | --- |
 | New | What happened since you last looked, the oldest first and the newest last. The `Seen` on an item moves that item to `Earlier`, the `Seen` on the heading moves them all |
-| Live testing | The test on your checkout: each case with its steps and what you should see |
+| Live testing | The test on your checkout, once you can do it: each case with its steps and what you should see |
 | For you | What waits for you: approvals, questions, pull requests to review, to-dos |
-| Work | Running agents, pull requests, worktrees, and tests waiting their turn (`Test this`) |
+| Work | Running agents, pull requests, worktrees, tests waiting their turn (`Test this`), and under `Waiting` what you can't test yet |
 | Up next | What waits for something else |
 | Only you | Steps only you can take, such as setting up a signing key |
 | Saved for later | What you parked with "save that for later" |
@@ -189,6 +189,8 @@ nothing to send yet                                                  [ Send ]
   there is something to test again.
 - `Answer` opens the question with its options. You can pick one, type, or both. Its context stands below, for when the
   question is not clear by itself.
+- A test you can't do yet, because a check or a fix is still running, stands under `Waiting` in Work with what it waits
+  for, with nothing to press. You can read its cases there, and the answers you already gave stay.
 - When every case is `OK`, `Send` also accepts the pull requests you tested.
 - `Accept with mark` posts a short "Checked at" comment on the pull request before it merges.
 - A pull request that has to wait for something says what, and its button reads `Accept anyway`.

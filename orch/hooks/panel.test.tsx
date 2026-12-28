@@ -296,16 +296,6 @@ for (const surface of ['terminal', 'desktop'] as const) {
       await ui.unmount()
     })
 
-    test('that waits for something says so, and has nothing to press', async ($, on) => {
-      const state = host(on)
-      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, [caseText('c1')], { extra: ['waits: the parcel service is down'] })
-      const ui = await panel($, state, surface)
-
-      expect((await under(ui, 'LIVE TESTING')).slice(0, 3)).toEqual(['#21 #22 [ Open ]', 'Waits: the parcel service is down', '▾ c1 Title of c1'])
-      expect((await keysOf(ui)).filter(key => /^(ok-|problem-|all-ok)/.test(key))).toEqual([])
-      await ui.unmount()
-    })
-
     test('on a head that moved since says which PR has newer commits', async ($, on) => {
       const state = host(on)
       state.files[file('tests', 'basket')] = testText('The basket', `${at(21, HEAD_21)}, #40@${OLD_40.slice(0, 12)}`, [caseText('c1')])
@@ -313,6 +303,108 @@ for (const surface of ['terminal', 'desktop'] as const) {
       const ui = await panel($, state, surface)
 
       expect((await under(ui, 'LIVE TESTING'))[0]).toBe('#21 #40 has newer commits [ Open ] [ All OK ]')
+      await ui.unmount()
+    })
+  })
+
+  describe(`${surface}: a test that waits`, () => {
+    const WAITS = { extra: ['waits: the click-through'] }
+    const HELD = 'Nothing to test now: the test on the test checkout waits (under Work).'
+    const workOpen = { stored: { [`folds:${ROOT}`]: { work: false } } }
+    /** The buttons that would offer a test, or take an answer on one. */
+    const offers = async (ui: Panel): Promise<string[]> => (await keysOf(ui)).filter(key => /^(ok-|problem-|all-ok|open-|test-|accept-now|accept-test)/.test(key))
+
+    test('off the checkout stands under Waiting with what it waits for, is not counted under To test, and can be read', async ($, on) => {
+      const state = host(on, workOpen)
+      state.files[file('tests', 'receipt')] = RECEIPT
+      state.files[file('tests', 'window')] = testText('The window', at(30, HEAD_30), [caseText('c7'), caseText('c8')], WAITS)
+      const ui = await panel($, state, surface)
+
+      expect((await under(ui, 'LIVE TESTING')).join(' ')).not.toContain('The window')
+      expect(await under(ui, 'WORK')).toEqual([
+        'Running (1)',
+        '▸ ● build the search',
+        'To test (1)',
+        '▸ A printed receipt 2 of 2 to do [ Test this ]',
+        'Waiting (1)',
+        '▸ The window',
+        'Waits: the click-through',
+      ])
+
+      await ui.press({ key: 'fold-work/test window' })
+      await ui.press({ key: 'fold-work/c7' })
+
+      expect((await under(ui, 'WORK')).slice(5)).toEqual([
+        '▾ The window',
+        'Waits: the click-through',
+        '#30',
+        '▾ c7 Title of c7',
+        'Start: the page of c7. Data: a book for c7.',
+        '1. First step of c7.',
+        '2. Second step of c7.',
+        'You should see: what c7 shows.',
+        '▸ c8 Title of c8',
+      ])
+      // Those of the live test and of the ready one, none of the waiting one.
+      expect(await offers(ui)).toEqual(['open-test', 'all-ok', 'ok-c1', 'problem-c1', 'ok-c3', 'problem-c3', 'ok-c4', 'problem-c4', 'test-file-receipt'])
+      await ui.unmount()
+    })
+
+    test('on the checkout leaves nothing to test there, with the next test that is ready', async ($, on) => {
+      const state = host(on, workOpen)
+      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, [caseText('c1')], { extra: ['waits: the parcel service is down'] })
+      state.files[file('tests', 'receipt')] = RECEIPT
+      const ui = await panel($, state, surface)
+
+      expect(await titlesOf(ui)).toContain('▾ LIVE TESTING')
+      expect(await under(ui, 'LIVE TESTING')).toEqual([HELD, 'Next: A printed receipt [ Test this ]'])
+      expect((await under(ui, 'WORK')).slice(-3)).toEqual(['Waiting (1)', '▸ The basket', 'Waits: the parcel service is down'])
+      expect(await offers(ui)).toEqual(['test-next', 'test-file-receipt'])
+      await ui.unmount()
+    })
+
+    test('that the user has begun keeps every answer readable there, Send takes them, and they are back when it is ready', async ($, on) => {
+      const cases = [caseText('c1'), caseText('c2', 'accepted 2026-12-20'), caseText('c3', 'problem 2026-12-22: it stayed'), caseText('c4'), caseText('c5')]
+      const state = host(on)
+      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, cases)
+      const ui = await panel($, state, surface)
+      const caseRows = async (section: string) => (await under(ui, section)).filter(line => /^[▾▸] c\d/.test(line))
+
+      await ui.press({ key: 'ok-c1' })
+      await ui.press({ key: 'problem-c4' })
+      await ui.input({ key: 'words', text: 'The message stays.' })
+
+      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, cases, { extra: ['waits: a fix in #21'] })
+      await state.clock.advance(60_000)
+      await ui.press({ key: 'fold-work' })
+      await ui.press({ key: 'fold-work/test basket' })
+
+      expect(await caseRows('WORK')).toEqual(['▸ c1 Title of c1 ✓', '▸ c4 Title of c4 ✗', '▸ c5 Title of c5', '▸ c3 Title of c3 being fixed', '▸ c2 Title of c2 accepted 20 Dec'])
+
+      await ui.press({ key: 'fold-work/c4' })
+
+      expect(await itemLines(ui, 'WORK', 'c4')).toContain('You saw: The message stays.')
+      expect(await sendLine(ui)).toBe('2 answers ready [ Send ]')
+
+      await send(ui, state)
+
+      expect(state.prompts).toHaveLength(1)
+      expect(state.prompts[0]).toContain('The message stays.')
+      expect((await caseRows('WORK')).slice(0, 2)).toEqual(['▸ c1 Title of c1 sent 14:01', '▾ c4 Title of c4 sent 14:01'])
+
+      state.files[file('tests', 'basket')] = testText('The basket', GROUP_PRS, cases)
+      await state.clock.advance(60_000)
+
+      expect((await caseRows('LIVE TESTING')).slice(0, 2)).toEqual(['▸ c1 Title of c1 sent 14:01', '▸ c4 Title of c4 sent 14:01'])
+      await ui.unmount()
+    })
+
+    test('that names the PR on the checkout at another head offers nothing there either', async ($, on) => {
+      const state = host(on, { commits: [HEAD_40] })
+      state.files[file('tests', 'receipt')] = testText('A printed receipt', at(40, OLD_40), [caseText('c1')], WAITS)
+      const ui = await panel($, state, surface)
+
+      expect(await under(ui, 'LIVE TESTING')).toEqual([HELD, 'Next: The basket [ Test this ]'])
       await ui.unmount()
     })
   })

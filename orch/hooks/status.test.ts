@@ -390,6 +390,26 @@ describe('status', () => {
       expect(backgroundOutputsOf(rows)).toEqual(['/tmp/s/tasks/b1.output', '/tmp/s/tasks/b2.output'])
     })
 
+    test('only the engine’s answer to a launch counts, in each of its forms, not a command that prints the phrase', async () => {
+      const answer = (start: string, path: string) => ({ toolUses: [{ tool: 'Bash', text: `${start} Output is being written to: ${path}. You will be notified when it completes.` }] })
+      const quotes = [
+        { toolUses: [{ tool: 'Bash', text: '  for (const match of text.matchAll(/Output is being written to: (\\S+?\\.output)\\b/g)) {' }] },
+        { toolUses: [{ tool: 'Bash', text: `- test: ${shell('b2', '/tmp/s/tasks/b2.output')}` }] },
+        { toolUses: [{ tool: 'Read', text: `1\t${shell('b3', '/tmp/s/tasks/b3.output')}` }] },
+      ]
+
+      expect(backgroundOutputsOf(quotes)).toEqual([])
+      expect(
+        backgroundOutputsOf([
+          ...quotes,
+          answer('Command running in background with ID: b4.', '/tmp/s/tasks/b4.output'),
+          answer('Command was moved to the background (ID: b5) after running for 180s.', '/tmp/s/tasks/b5.output'),
+          answer('Command was moved to the background (ID: b6) so that a message that arrived while it was running can reach you; it was not interrupted.', '/tmp/s/tasks/b6.output'),
+          answer('Command did not complete within its 600s timeout and was moved to the background (ID: b7).', '/tmp/s/tasks/b7.output'),
+        ]),
+      ).toEqual(['b4', 'b5', 'b6', 'b7'].map(id => `/tmp/s/tasks/${id}.output`))
+    })
+
     test('an agent that started nothing in the background has no outputs, and one with a Monitor cannot be followed', async () => {
       expect(backgroundOutputsOf([{ toolUses: [{ tool: 'Bash', text: 'done' }] }])).toEqual([])
       expect(backgroundOutputsOf([])).toEqual([])

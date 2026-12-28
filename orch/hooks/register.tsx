@@ -131,6 +131,7 @@ import {
 import { shaOf, stopPrompt } from './prompts'
 import {
   backgroundOutputsOf,
+  commandEndingOf,
   hasCommandEnded,
   isOnMain,
   isWaitOver,
@@ -170,6 +171,8 @@ import { isOutdated, notifiedTaskOf, notSafeText, pressRunsText, SAFE_TO_QUIT, S
 import type { RunningTask } from './stop'
 import { isTypedToOrchAgent, sendOrHold, TYPED_TO_AGENT_WARNING } from './typed'
 import type { HeldMessages } from './typed'
+import { hasSleptThrough, isInCall, lastEndedOf, stoodStillNote, wakeText } from './wake'
+import type { AgentRun, SleptThrough } from './wake'
 import { hasCommand, walkedHeadsOf } from './walked'
 
 const isOn = atom({ plugin: 'orch', key: 'isOn' } as const, false)
@@ -184,6 +187,7 @@ const pending = atom({ plugin: 'orch', key: 'pending' } as const, null)
 const stop = atom({ plugin: 'orch', key: 'stop' } as const, null)
 const backgroundTasks = atom({ plugin: 'orch', key: 'backgroundTasks' } as const, [])
 const agentHomes = atom({ plugin: 'orch', key: 'agentHomes' } as const, {})
+const wokenFor = atom({ plugin: 'orch', key: 'wokenFor' } as const, [])
 const accepts = atom({ plugin: 'orch', key: 'accepts' } as const, {})
 const againSeenAt = atom({ plugin: 'orch', key: 'againSeenAt' } as const, {})
 const carried = atom({ plugin: 'orch', key: 'carried' } as const, {})
@@ -278,9 +282,14 @@ let lastRefreshAt = 0
 let questionTexts: Record<string, Record<string, string>> = {}
 /** Messages typed into an orch agent's transcript view and held once, by agent; a reload forgets them. */
 let heldMessages: HeldMessages = new Map()
-/** What the last look at each waiting agent's wait came to, by agent id; a reload looks afresh. */
-const waitChecks = new Map<string, { at: number; wait: Wait }>()
+/**
+ * What the last look at each waiting agent's wait came to, by agent id, with the command it may have slept through
+ * (`slept`); a reload looks afresh.
+ */
+const waitChecks = new Map<string, { at: number; wait: Wait; slept: SleptThrough | null }>()
 type Wait = Pick<RunningAgent, 'isWaitOver' | 'hasHandedBack'>
+/** When each agent's last run started and ended, by agent id; a reload forgets them. */
+const agentRuns = new Map<string, AgentRun>()
 /** The accepted heads found to have another patch than the PR's head, as `<pr>:<sha>:<head>`: not compared again. A reload compares afresh. */
 const patchChecked = new Set<string>()
 /** Each background output file as last read: its size and modification time, and when its command ended (`null` while it runs). */
@@ -749,6 +758,7 @@ async function waitOf($: EngineInterface, id: string, listed: readonly AgentInfo
 
   const rows = await $.session.messages({ agentId: id }).catch(() => null)
   const wait: Wait = {}
+  let slept: SleptThrough | null = null
 
   if (Array.isArray(rows)) {
     if (hasHandedBack(rows)) {
@@ -758,13 +768,19 @@ async function waitOf($: EngineInterface, id: string, listed: readonly AgentInfo
     if (!listed.some(other => other.parentId === id && LIVE.has(other.status))) {
       const paths = backgroundOutputsOf(rows)
 
-      if (paths !== null && isWaitOver(await Promise.all(paths.map(path => commandEndOf($, path))), now)) {
+      const ends = paths === null ? null : await Promise.all(paths.map(path => commandEndOf($, path)))
+
+      if (paths !== null && ends !== null && isWaitOver(ends, now)) {
         wait.isWaitOver = true
+
+        if (wait.hasHandedBack !== true && !isInCall(rows)) {
+          slept = lastEndedOf(rows, paths, ends.filter(end => end !== null))
+        }
       }
     }
   }
 
-  waitChecks.set(id, { at: now, wait })
+  waitChecks.set(id, { at: now, wait, slept })
 
   return wait
 }
@@ -798,6 +814,50 @@ async function commandEndOf($: EngineInterface, path: string): Promise<number | 
   commandEnds.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, endedAt })
 
   return endedAt
+}
+
+/**
+ * Sends each agent that slept through the end of its last command that it ended, and tells the orchestrator, once for
+ * each command. Nothing while the mode is off or a stop runs. Runs from the timer alone: the engine refuses a prompt
+ * submitted from the hook of a `/orch` command, which refreshes the agents too.
+ */
+async function wakeSleepers($: EngineInterface): Promise<void> {
+  if (await isReplaced($)) {
+    return
+  }
+
+  const now = await $.clock.now()
+
+  for (const agent of await read($, agents)) {
+    const slept = waitChecks.get(agent.id)?.slept ?? null
+
+    if (slept === null || !hasSleptThrough(slept.endedAt, agentRuns.get(agent.id), now)) {
+      continue
+    }
+
+    if (!(await isModeOn($)) || (await read($, stop)) !== null || (await read($, wokenFor)).includes(slept.path)) {
+      continue
+    }
+
+    await update($, wokenFor, paths => [...paths, slept.path])
+
+    const ending = commandEndingOf(await readText($, slept.path)) ?? 'ended'
+    const sent = await $.session
+      .send({ to: { agentId: agent.id }, text: wakeText(slept, ending) })
+      .catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+
+    // Not awaited: a busy session takes the prompt only once its turn ends.
+    background(tellOrchestrator($, stoodStillNote(agent, slept, ending, sent)))
+  }
+}
+
+/** Submits `text` as the mod's own prompt, which starts a turn of an idle session; one the engine drops waits for the next turn. */
+async function tellOrchestrator($: EngineInterface, text: string): Promise<void> {
+  const { drop } = await $.prompt.submit({ text }).catch(() => ({ drop: '' }))
+
+  if (drop !== undefined) {
+    await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
+  }
 }
 
 /** One line under the prompt, so the mode shows even where the panel has no room. */
@@ -1009,7 +1069,7 @@ function startTimers($: EngineInterface): void {
   stopTimers()
   timers = [
     $.clock.every(REFRESH_EVERY_MS, () => background(refresh($))),
-    $.clock.every(AGENTS_EVERY_MS, () => background(refreshAgents($))),
+    $.clock.every(AGENTS_EVERY_MS, () => background(refreshAgents($).then(() => wakeSleepers($)))),
     $.clock.every(AGENTS_EVERY_MS, () => background(endSwitches($))),
   ]
 }
@@ -3217,6 +3277,10 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     isInTurn = isInTurn || e.agentId === undefined
 
+    if (e.agentId !== undefined) {
+      agentRuns.set(e.agentId, { startedAt: await $.clock.now() })
+    }
+
     // Quitting would cut the turn short, and what it does may outdate the handover: its end looks again.
     if (e.agentId === undefined) {
       const current = await read($, stop)
@@ -3231,6 +3295,10 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+
+    if (e.agentId !== undefined) {
+      agentRuns.set(e.agentId, { ...agentRuns.get(e.agentId), endedAt: await $.clock.now() })
+    }
 
     if (e.agentId !== undefined && (await isAgent($, e.agentId))) {
       await noteChange($, `agent ${e.agentId} finished`)

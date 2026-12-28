@@ -118,6 +118,9 @@ That is another agent and another pull request. The chat gets one line per repor
 export is ready to test.` A second agent reviews the code. When there is something to see, an agent also runs your app
 and clicks through the change before you do.
 
+Now and then an agent is not woken when a command it ran in the background ends, and stands still. orch notices within
+about three minutes, sends it a message to go on and tells Claude.
+
 ### 4. Test it
 
 orch switches your main checkout to the pull request. The panel shows the test cases. Press `Open`: an agent builds and

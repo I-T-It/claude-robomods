@@ -581,18 +581,24 @@ export function pullRequestFor(worktree: { branch: string | null; head: string }
  */
 export const WAKE_GRACE_MS = 2 * 60_000
 
-/** What `backgroundOutputsOf` reads of an agent's conversation (a SessionMessage): the answers to its tool calls. */
-type ConversationRow = {
+/** What the mod reads of an agent's conversation (a SessionMessage): its tool calls and the answers to them. */
+export type ConversationRow = {
   role?: string
   text?: string
-  toolUses: readonly { tool: string; text?: string; isError?: true }[]
-  toolResults?: readonly { text: string }[]
+  toolUses: readonly { tool: string; tool_use_id?: string; input?: Record<string, unknown>; text?: string; result?: unknown; isError?: true }[]
+  toolResults?: readonly { tool_use_id?: string; text: string }[]
 }
 
 /**
+ * The engine's answer to a command that went to the background, at its start: "Command … ID: <id> … Output is being
+ * written to: <path>.", whether the agent asked for the background or the call was moved there. Anchored, as a command
+ * that prints this very line (one that reads this mod, or a transcript) launched nothing.
+ */
+const LAUNCH = /^Command [^\n]*?\bID: [^\n]*?Output is being written to: (\S+?\.output)\b/
+
+/**
  * The output files of the commands an agent sent to the background, from its own conversation: the engine's answer
- * to such a Bash call names the file ("Output is being written to: <path>."), whether the agent asked for the
- * background or the call was moved there. Each file once, in the order first named. `null` when the agent started
+ * to such a Bash call names the file (`LAUNCH`). Each file once, in the order first named. `null` when the agent started
  * background work the panel cannot follow to its end: a Monitor (one the engine refused started nothing).
  */
 export function backgroundOutputsOf(rows: readonly ConversationRow[]): string[] | null {
@@ -604,9 +610,7 @@ export function backgroundOutputsOf(rows: readonly ConversationRow[]): string[] 
     }
 
     for (const text of [...row.toolUses.map(use => use.text ?? ''), ...(row.toolResults ?? []).map(result => result.text)]) {
-      for (const match of text.matchAll(/Output is being written to: (\S+?\.output)\b/g)) {
-        paths.add(match[1] ?? '')
-      }
+      paths.add(LAUNCH.exec(text)?.[1] ?? '')
     }
   }
 
@@ -623,9 +627,14 @@ export function hasHandedBack(rows: readonly ConversationRow[]): boolean {
   return at !== -1 && rows.slice(at + 1).every(row => row.toolUses.length === 0 && !(row.role === 'user' && row.text))
 }
 
-/** Whether a background command's output closes with the line the engine adds when it ends: its exit code, killed or stopped. */
+/** The line the engine adds at the end of a background command's output, without its brackets: its exit code, killed or stopped. */
+export function commandEndingOf(output: string): string | undefined {
+  return /\[(exited with code [^\]\n]*|killed|stopped[^\]\n]*)\]\s*$/.exec(output)?.[1]
+}
+
+/** Whether a background command's output closes with that line. */
 export function hasCommandEnded(output: string): boolean {
-  return /\[(?:exited with code [^\]\n]*|killed|stopped[^\]\n]*)\]\s*$/.test(output)
+  return commandEndingOf(output) !== undefined
 }
 
 /**

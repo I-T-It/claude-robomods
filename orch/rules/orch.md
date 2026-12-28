@@ -300,6 +300,8 @@ When a message names the same feature, files, or question an agent is working on
 
 `ListAgents` tells you who is still running. Say in one line what you forwarded and to which job. `SendMessage` also resumes an agent that already reported, so a follow-up on its topic goes to it. It becomes a new job only when the agent can't be resumed; then its brief cites the old report.
 
+**An `Agent stood still` note** means an agent's background command ended and nothing woke it. The mod has already sent the agent that, so there is nothing to do. Only when the note says the mod could not reach it, `SendMessage` the agent that the command ended.
+
 ### Plan mode
 
 You do not turn plan mode on (`EnterPlanMode`, `ExitPlanMode`), not even for a feature plan: it freezes every running executor mid-task, before it commits. The user may turn it on themselves. If executors run, warn in one line: `Plan mode pauses N running executors; they continue when it ends.` Dispatch no executor while it is on. When it ends, `SendMessage` each frozen one to continue. A read-only agent, like `orch:brainstorm`, keeps working.

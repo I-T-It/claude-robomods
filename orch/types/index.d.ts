@@ -366,6 +366,8 @@ declare module 'claude-code' {
       /** The ids of the background tasks that ran when the main session's last turn ended, or that it started since; not the agents' own. */
       backgroundTasks: string[]
       agentHomes: Record<string, AgentHome>
+      /** The output files of the commands whose missed end the mod already told an agent and the orchestrator about. */
+      wokenFor: string[]
       /** The Accepts the user pressed, by repo root; the store key `accepts:<root>` keeps them across sessions. */
       accepts: Record<string, Accept[]>
       /** When the panel first saw each PR's line under "Accept again", by repo root and PR number; a PR leaves it with its line. */
